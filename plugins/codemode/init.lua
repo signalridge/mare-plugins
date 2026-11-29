@@ -1,6 +1,4 @@
 -- Independent implementation of bounded Lua codemode orchestration; public mare APIs only.
-local validate_integer_option = require("codemode.validation").validate_integer_option
-
 return {
 	name = "codemode",
 	tags = {},
@@ -36,6 +34,7 @@ return {
 		},
 	},
 	apply = function(ctx, cfg)
+		local validate_integer_option = require("codemode.validation").validate_integer_option
 		local view = require("codemode.view")
 		require("mare_lib").service(ctx, "codemode", {
 			available = function()
