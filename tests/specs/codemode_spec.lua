@@ -6,7 +6,8 @@ local before_each = mare.test.before_each
 local after_each = mare.test.after_each
 local expect = mare.test.expect
 
-local plugin = support.load_plugin("codemode", { "codemode.source", "codemode.present", "codemode.view" })
+local plugin =
+	support.load_plugin("codemode", { "codemode.source", "codemode.present", "codemode.view", "codemode.validation" })
 local source = require("codemode.source")
 local present = require("codemode.present")
 local view = require("codemode.view")

@@ -1,3 +1,5 @@
+local validate_integer_option = require("codemode.validation").validate_integer_option
+
 return function(input, args)
 	assert(
 		type(input) == "string" and input:match("%S") and #input <= 65536,
@@ -25,17 +27,11 @@ return function(input, args)
 	end
 	assert(not input:match("\n%s*%-%- @exec:"), "exec options are only accepted on the first line")
 	args = args or {}
-	local limits = { yield_time_ms = 600000, max_output_tokens = 1000000 }
 	for _, key in ipairs({ "yield_time_ms", "max_output_tokens" }) do
 		if args[key] ~= nil then
 			options[key] = args[key]
 		end
-		if options[key] ~= nil then
-			assert(
-				math.type(options[key]) == "integer" and options[key] >= 0 and options[key] <= limits[key],
-				"invalid exec option: " .. key
-			)
-		end
+		validate_integer_option(options, key, "exec")
 	end
 	if args.timeout_ms ~= nil and args.timeout_ms ~= false then
 		assert(

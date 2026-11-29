@@ -271,7 +271,7 @@ local function constrain_tools(s)
 		return nil
 	end
 	if def.tools_list and not def.denylist_list and not table.concat(def.tools_list):find("[*?]") then
-		return D.copy(def.tools_list)
+		return table.copy(def.tools_list)
 	end
 	local allowed = {}
 	for _, tool in ipairs(s.ctx.tools:list()) do
@@ -345,16 +345,14 @@ end
 
 local function with_serial_lock(s, fn)
 	local mine = { granted = false, cancelled = false }
-	local guard <close> = setmetatable({}, {
-		__close = function()
-			if mine.granted then
-				mine.granted = false
-				release_lock(s)
-			else
-				mine.cancelled = true
-			end
-		end,
-	})
+	local guard <close> = require("mare_lib").guard(function()
+		if mine.granted then
+			mine.granted = false
+			release_lock(s)
+		else
+			mine.cancelled = true
+		end
+	end)
 	if s.lock_held then
 		if mare and mare.task and type(mare.task.channel) == "function" then
 			local rx

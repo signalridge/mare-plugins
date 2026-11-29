@@ -125,23 +125,14 @@ function M.new(ctx)
 		local item = { token = token, tx = tx, session_epoch = owner.session_epoch, session_id = owner.session_id }
 		local function close()
 			token:cancel()
-			for i, q in ipairs(queue) do
-				if q == item then
-					table.remove(queue, i)
-					break
-				end
+			local index = table.find(queue, item)
+			if index then
+				table.remove(queue, index)
 			end
 			advance(item)
 		end
 		local lease = setmetatable({ token = token }, { __close = close })
-		local handed_off = false
-		local cleanup <close> = setmetatable({}, {
-			__close = function()
-				if not handed_off then
-					close()
-				end
-			end,
-		})
+		local cleanup <close> = require("mare_lib").guard(close)
 		if not current then
 			current = item
 		else
@@ -160,7 +151,7 @@ function M.new(ctx)
 		end
 		lease.session_epoch = item.session_epoch
 		lease.session_id = item.session_id
-		handed_off = true
+		cleanup:disarm()
 		return lease
 	end
 	function runtime:restore(lease, execution_id, questions)

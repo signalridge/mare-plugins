@@ -194,6 +194,22 @@ return function(ctx, cfg)
 	local function emit(reason)
 		ctx.bus:emit("session-title/changed", { state = snapshot(), reason = reason })
 	end
+	local function updated_name_revision(res, title)
+		local updated_rev = type(res) == "table" and tonumber(res.name_revision)
+		local updated_name = type(res) == "table" and res.name or title
+		if updated_rev == nil then
+			local info = ctx.session:info()
+			if info and info.session_id then
+				local gok, live = pcall(ctx.session.get, ctx.session, info.session_id)
+				if gok and type(live) == "table" then
+					updated_rev = tonumber(live.name_revision)
+					updated_name = live.name or updated_name
+				end
+			end
+			updated_rev = updated_rev or 0
+		end
+		return updated_name, updated_rev
+	end
 	local function commit(title, kind, expected, details, cancel_tok)
 		title = text.normalize(title, cfg.max_title_bytes)
 		if title == "" then
@@ -229,19 +245,7 @@ return function(ctx, cfg)
 		if not ok then
 			return nil, error_message(res)
 		end
-		local updated_rev = type(res) == "table" and tonumber(res.name_revision)
-		local updated_name = type(res) == "table" and res.name or title
-		if updated_rev == nil then
-			local info = ctx.session:info()
-			if info and info.session_id then
-				local gok, live = pcall(ctx.session.get, ctx.session, info.session_id)
-				if gok and type(live) == "table" then
-					updated_rev = tonumber(live.name_revision)
-					updated_name = live.name or updated_name
-				end
-			end
-			updated_rev = updated_rev or 0
-		end
+		local updated_name, updated_rev = updated_name_revision(res, title)
 		local meta_ok, meta_err = persist_meta(
 			updated_name,
 			updated_rev,
@@ -322,12 +326,10 @@ return function(ctx, cfg)
 		pending = work
 		active[work] = registration
 		work.task = ctx:spawn(function()
-			local tracked <close> = setmetatable({}, {
-				__close = function()
-					active[work] = nil
-					work.cancel:cancel()
-				end,
-			})
+			local tracked <close> = mare_lib.guard(function()
+				active[work] = nil
+				work.cancel:cancel()
+			end)
 			local ok, finished, result = pcall(mare.task.timeout, cfg.timeout_ms, function()
 				return registration.generate(work)
 			end)
@@ -423,19 +425,7 @@ return function(ctx, cfg)
 		if not ok then
 			fail_title("title_unavailable", error_message(res) or "failed to rename session")
 		end
-		local updated_rev = type(res) == "table" and tonumber(res.name_revision)
-		local updated_name = type(res) == "table" and res.name or title
-		if updated_rev == nil then
-			local info = ctx.session:info()
-			if info and info.session_id then
-				local gok, live = pcall(ctx.session.get, ctx.session, info.session_id)
-				if gok and type(live) == "table" then
-					updated_rev = tonumber(live.name_revision)
-					updated_name = live.name or updated_name
-				end
-			end
-			updated_rev = updated_rev or 0
-		end
+		local updated_name, updated_rev = updated_name_revision(res, title)
 		local meta_ok, meta_err = persist_meta(
 			updated_name,
 			updated_rev,

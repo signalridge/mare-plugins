@@ -169,7 +169,6 @@ return function(ctx, cfg, on_change)
 
 	local state = {
 		active_id = nil,
-		session_id = nil,
 		model = nil,
 		turns = {},
 		turns_head = 1,
@@ -223,7 +222,6 @@ return function(ctx, cfg, on_change)
 
 	local function reset()
 		state.active_id = nil
-		state.session_id = nil
 		state.model = nil
 		state.turns = {}
 		state.turns_head = 1
@@ -239,6 +237,23 @@ return function(ctx, cfg, on_change)
 		state.pending_open_prompt = nil
 		state.cached_bytes = 0
 		state.truncated = false
+	end
+
+	local function reset_conversation(conversation_id, model)
+		local saved_prompts = state.prompt_queue
+		local saved_head = state.prompt_head
+		local saved_tail = state.prompt_tail
+		local saved_dropped = state.dropped_prompts
+		local saved_prompt_bytes = state.prompt_queue_bytes
+		reset()
+		state.active_id = conversation_id
+		state.model = model
+		state.prompt_queue = saved_prompts
+		state.prompt_head = saved_head
+		state.prompt_tail = saved_tail
+		state.dropped_prompts = saved_dropped
+		state.prompt_queue_bytes = saved_prompt_bytes
+		state.cached_bytes = saved_prompt_bytes
 	end
 
 	local function compact_prompt_queue()
@@ -447,11 +462,9 @@ return function(ctx, cfg, on_change)
 
 	local function remove_active_turn(key)
 		state.active_turns[key] = nil
-		for i, k in ipairs(state.active_order) do
-			if k == key then
-				table.remove(state.active_order, i)
-				break
-			end
+		local index = table.find(state.active_order, key)
+		if index then
+			table.remove(state.active_order, index)
 		end
 	end
 
@@ -478,21 +491,7 @@ return function(ctx, cfg, on_change)
 			return nil
 		end
 		if state.active_id ~= info.conversation_id then
-			local saved_prompts = state.prompt_queue
-			local saved_head = state.prompt_head
-			local saved_tail = state.prompt_tail
-			local saved_dropped = state.dropped_prompts
-			local saved_prompt_bytes = state.prompt_queue_bytes
-			reset()
-			state.active_id = info.conversation_id
-			state.session_id = info.session_id
-			state.model = info.model
-			state.prompt_queue = saved_prompts
-			state.prompt_head = saved_head
-			state.prompt_tail = saved_tail
-			state.dropped_prompts = saved_dropped
-			state.prompt_queue_bytes = saved_prompt_bytes
-			state.cached_bytes = saved_prompt_bytes
+			reset_conversation(info.conversation_id, info.model)
 		elseif info.model and not state.model then
 			state.model = info.model
 		end
@@ -509,22 +508,8 @@ return function(ctx, cfg, on_change)
 		if type(ev) ~= "table" then
 			return
 		end
-		local saved_prompts = state.prompt_queue
-		local saved_head = state.prompt_head
-		local saved_tail = state.prompt_tail
-		local saved_dropped = state.dropped_prompts
-		local saved_prompt_bytes = state.prompt_queue_bytes
 		local pending_open = state.pending_open_prompt
-		reset()
-		state.active_id = ev.id
-		state.session_id = ev.session_id
-		state.model = ev.model
-		state.prompt_queue = saved_prompts
-		state.prompt_head = saved_head
-		state.prompt_tail = saved_tail
-		state.dropped_prompts = saved_dropped
-		state.prompt_queue_bytes = saved_prompt_bytes
-		state.cached_bytes = saved_prompt_bytes
+		reset_conversation(ev.id, ev.model)
 		if type(pending_open) == "string" and pending_open ~= "" then
 			state.prompt_tail = state.prompt_tail + 1
 			state.prompt_queue[state.prompt_tail] = pending_open

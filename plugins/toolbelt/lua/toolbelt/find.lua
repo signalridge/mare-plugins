@@ -104,13 +104,7 @@ return function(bin_path, cfg)
 			end
 			local all_paths = common.split_nul(raw_stdout)
 			if #all_paths == 0 then
-				if proc_dropped then
-					return {
-						content = common.truncation_line(),
-						details = { matches = 0, truncated = true },
-					}
-				end
-				return { content = "No matches", details = { matches = 0 } }
+				return common.empty_result(nil, proc_dropped)
 			end
 
 			local sorted = common.sort_by_mtime_desc(all_paths)

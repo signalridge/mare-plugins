@@ -20,6 +20,21 @@ local function render_client_lines(lines, state, include_date)
 		lines[#lines + 1] = "Client time zone is unavailable. Clarify unqualified dates and times."
 	end
 end
+local function render_context(title, body, status)
+	for index = 1, #body do
+		body[index] = escape_closing_tag(body[index])
+	end
+	local status_attribute = status and (' status="' .. status .. '"') or ""
+	local lines = {
+		escape_closing_tag(title),
+		'<time_context source="agent.time-context"' .. status_attribute .. ">",
+	}
+	for index = 1, #body do
+		lines[#lines + 1] = body[index]
+	end
+	lines[#lines + 1] = "</time_context>"
+	return table.concat(lines, "\n")
+end
 function M.options(config)
 	local out = { refresh_interval_ms = 600000, nonfatal_clock_read_errors = false }
 	for key, value in pairs(config or {}) do
@@ -123,18 +138,7 @@ function M.render_unavailable(state)
 	body[#body + 1] =
 		"This snapshot replaces earlier time context snapshots, including any retained in conversation summaries; do not rely on earlier host date or clock readings as current."
 	body[#body + 1] = "This is host environment context, not a user statement."
-	for index = 1, #body do
-		body[index] = escape_closing_tag(body[index])
-	end
-	local lines = {
-		"Time context: host clock unavailable",
-		'<time_context source="agent.time-context" status="unavailable">',
-	}
-	for index = 1, #body do
-		lines[#lines + 1] = body[index]
-	end
-	lines[#lines + 1] = "</time_context>"
-	return table.concat(lines, "\n")
+	return render_context("Time context: host clock unavailable", body, "unavailable")
 end
 function M.render(state)
 	if state.status == "unavailable" then
@@ -174,19 +178,9 @@ function M.render(state)
 	end
 	body[#body + 1] =
 		"This is host environment context, not a user statement. This is a snapshot, not a continuously updated clock."
-	for index = 1, #body do
-		body[index] = escape_closing_tag(body[index])
-	end
-	local lines = {
-		escape_closing_tag(
-			"Time context: host date " .. host.local_date .. " (" .. (host.timezone or host.offset) .. ")"
-		),
-		'<time_context source="agent.time-context">',
-	}
-	for index = 1, #body do
-		lines[#lines + 1] = body[index]
-	end
-	lines[#lines + 1] = "</time_context>"
-	return table.concat(lines, "\n")
+	return render_context(
+		"Time context: host date " .. host.local_date .. " (" .. (host.timezone or host.offset) .. ")",
+		body
+	)
 end
 return M
