@@ -152,13 +152,7 @@ return function(bin_path, cfg)
 
 			local total = #entries
 			if total == 0 then
-				if proc_dropped then
-					return {
-						content = common.truncation_line(),
-						details = { matches = 0, truncated = true },
-					}
-				end
-				return { content = "No matches", details = { matches = 0 } }
+				return common.empty_result(nil, proc_dropped)
 			end
 
 			local content, truncated =

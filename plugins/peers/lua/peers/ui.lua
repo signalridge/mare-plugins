@@ -1,15 +1,7 @@
 local M = {}
 
 local function has_entry(list, expected)
-	if type(list) ~= "table" then
-		return false
-	end
-	for _, value in ipairs(list) do
-		if value == expected then
-			return true
-		end
-	end
-	return false
+	return type(list) == "table" and table.find(list, expected) ~= nil
 end
 
 local function join_strings(list, fallback)

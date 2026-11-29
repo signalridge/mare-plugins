@@ -61,7 +61,7 @@ function M.fixture(defs, extra_cfg, opts)
 		models = {
 			["alias-high"] = { ref = "other/model", id = "other-id" },
 		},
-		types = require("presets.definition").copy(opts.initial_types or {}),
+		types = support.copy_table(opts.initial_types or {}),
 		list_type_calls = 0,
 		available_tools = { "read", "read_file", "bash", "write" },
 	}
@@ -181,7 +181,7 @@ function M.fixture(defs, extra_cfg, opts)
 			register_type = function(_, def, options)
 				local previous = f.types[def.name]
 				assert(previous == nil or (options and options.replace), "duplicate subagent type")
-				local entry = require("presets.definition").copy(def)
+				local entry = support.copy_table(def)
 				f.types[def.name] = entry
 				return function()
 					if f.types[def.name] == entry then
@@ -193,7 +193,7 @@ function M.fixture(defs, extra_cfg, opts)
 				f.list_type_calls = f.list_type_calls + 1
 				local out = {}
 				for _, def in pairs(f.types) do
-					out[#out + 1] = require("presets.definition").copy(def)
+					out[#out + 1] = support.copy_table(def)
 				end
 				table.sort(out, function(a, b)
 					return a.name < b.name

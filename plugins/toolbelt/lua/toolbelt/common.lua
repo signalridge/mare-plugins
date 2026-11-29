@@ -183,7 +183,6 @@ function M.search_target(raw_path, tctx)
 	end
 
 	return {
-		root = root,
 		target = root,
 		run_cwd = run_cwd,
 		base_dir = base_dir,
@@ -303,6 +302,22 @@ function M.truncation_line(omitted)
 		return ("[... %d more results truncated; narrow the path, glob or pattern]"):format(omitted)
 	end
 	return "[... more results truncated; narrow the path, glob or pattern]"
+end
+
+function M.empty_result(mode, truncated)
+	local details = {}
+	if mode then
+		details.mode = mode
+	end
+	if mode == "count" and truncated then
+		details.files = 0
+	end
+	details.matches = 0
+	if truncated then
+		details.truncated = true
+		return { content = M.truncation_line(), details = details }
+	end
+	return { content = "No matches", details = details }
 end
 
 function M.join_capped(items, total_available, omitted_before, limit, max_bytes, opts)
@@ -574,13 +589,7 @@ function M.run_rg_like(bin_path, cfg, args, tctx, opts)
 		local entries = parse_rg_content(stdout, target, show_nums)
 		local total = #entries
 		if total == 0 or offset >= total then
-			if proc_dropped then
-				return {
-					content = M.truncation_line(),
-					details = { mode = mode, matches = 0, truncated = true },
-				}
-			end
-			return { content = "No matches", details = { mode = mode, matches = 0 } }
+			return M.empty_result(mode, proc_dropped)
 		end
 		local content, truncated = M.join_capped(
 			entries,
@@ -598,13 +607,7 @@ function M.run_rg_like(bin_path, cfg, args, tctx, opts)
 		local all_paths = M.split_nul(stdout)
 		local total = #all_paths
 		if total == 0 or offset >= total then
-			if proc_dropped then
-				return {
-					content = M.truncation_line(),
-					details = { mode = mode, matches = 0, truncated = true },
-				}
-			end
-			return { content = "No matches", details = { mode = mode, matches = 0 } }
+			return M.empty_result(mode, proc_dropped)
 		end
 		local sorted = M.sort_by_mtime_desc(all_paths)
 		local rels = M.map_rel_paths(sorted, target)
@@ -633,13 +636,7 @@ function M.run_rg_like(bin_path, cfg, args, tctx, opts)
 		end
 		local total_files = #entries
 		if total_files == 0 or offset >= total_files then
-			if proc_dropped then
-				return {
-					content = M.truncation_line(),
-					details = { mode = mode, files = 0, matches = 0, truncated = true },
-				}
-			end
-			return { content = "No matches", details = { mode = mode, matches = 0 } }
+			return M.empty_result(mode, proc_dropped)
 		end
 		local content, truncated = M.join_capped(entries, total_files, offset, limit, cfg.max_output_bytes, {
 			start_idx = offset + 1,

@@ -25,7 +25,7 @@ local function validate_tool_list(value, field)
 		end
 	end
 	assert(count == #value, "preset " .. field .. " must be a dense list")
-	return set, list
+	return list
 end
 
 function M.build_broken_lines(reason, def)
@@ -75,7 +75,6 @@ function M.validate(id, def)
 		)
 	end
 	local out = {
-		revision = 0,
 		description = def.description,
 		name = def.name or id,
 		order = def.order or 0,
@@ -88,23 +87,12 @@ function M.validate(id, def)
 		model = def.model,
 	}
 	if def.tools ~= nil then
-		out.tools, out.tools_list = validate_tool_list(def.tools, "tools")
+		out.tools_list = validate_tool_list(def.tools, "tools")
 	end
 	if def.denylist ~= nil then
-		out.denylist, out.denylist_list = validate_tool_list(def.denylist, "denylist")
+		out.denylist_list = validate_tool_list(def.denylist, "denylist")
 	end
 	return out
-end
-
-function M.copy(value)
-	if type(value) ~= "table" then
-		return value
-	end
-	local result = {}
-	for key, item in pairs(value) do
-		result[key] = M.copy(item)
-	end
-	return result
 end
 
 local function match_glob(name, pattern)

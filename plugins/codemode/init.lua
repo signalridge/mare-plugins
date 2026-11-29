@@ -34,6 +34,7 @@ return {
 		},
 	},
 	apply = function(ctx, cfg)
+		local validate_integer_option = require("codemode.validation").validate_integer_option
 		local view = require("codemode.view")
 		require("mare_lib").service(ctx, "codemode", {
 			available = function()
@@ -208,22 +209,8 @@ return {
 					type(args.cell_id) == "string" and #args.cell_id > 0 and #args.cell_id <= 128,
 					"cell_id must be a non-empty string up to 128 bytes"
 				)
-				if args.yield_time_ms ~= nil then
-					assert(
-						math.type(args.yield_time_ms) == "integer"
-							and args.yield_time_ms >= 0
-							and args.yield_time_ms <= 600000,
-						"invalid wait option: yield_time_ms"
-					)
-				end
-				if args.max_output_tokens ~= nil then
-					assert(
-						math.type(args.max_output_tokens) == "integer"
-							and args.max_output_tokens >= 0
-							and args.max_output_tokens <= 1000000,
-						"invalid wait option: max_output_tokens"
-					)
-				end
+				validate_integer_option(args, "yield_time_ms", "wait")
+				validate_integer_option(args, "max_output_tokens", "wait")
 				if args.terminate ~= nil then
 					assert(type(args.terminate) == "boolean", "invalid wait option: terminate")
 				end
