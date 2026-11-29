@@ -18,17 +18,6 @@ local function expected_projected(value)
 	return value
 end
 
-local function copy_table(value)
-	if type(value) ~= "table" then
-		return value
-	end
-	local out = {}
-	for k, v in pairs(value) do
-		out[k] = copy_table(v)
-	end
-	return out
-end
-
 local function merge_config(overrides)
 	local cfg = support.default_config(plugin)
 	for k, v in pairs(overrides or {}) do

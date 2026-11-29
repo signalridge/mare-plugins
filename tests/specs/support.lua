@@ -217,6 +217,14 @@ function M.copy_table(value)
 	return out
 end
 
+function M.shallow_copy(value)
+	local out = {}
+	for k, v in pairs(value) do
+		out[k] = v
+	end
+	return out
+end
+
 function M.default_config(plugin)
 	if type(plugin.config) == "table" then
 		return M.copy_table(plugin.config)

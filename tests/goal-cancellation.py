@@ -76,9 +76,6 @@ class Client:
         rows = self.call("session.list_records", {"kind": "goal/state", "session_id": self.session_id})["data"]
         return rows[-1]["goal"]
 
-    def sid(self):
-        return self.call("status.get", {})["session"]["session_id"]
-
     def busy(self):
         return self.call("agent.get", {"session_id": self.session_id})["busy"]
 
@@ -139,9 +136,6 @@ class Client:
                 assert value is not None, "RPC closed unexpectedly"
                 if value.get("method") == "event":
                     self._record_event(value["params"])
-
-    def completed_turns(self):
-        return len([event for event in self.events if event["type"] == "turn/completed"])
 
     def close(self):
         try:

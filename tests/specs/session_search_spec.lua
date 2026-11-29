@@ -15,14 +15,6 @@ local spill_plugin =
 local schema = require("session_search.schema")
 local view = require("session_search.view")
 
-local function clone(t)
-	local out = {}
-	for k, v in pairs(t) do
-		out[k] = v
-	end
-	return out
-end
-
 describe("session-search", function()
 	local tools, section, events, invalidations
 	local spilled_items, removed_handles, output_counter
@@ -133,7 +125,7 @@ describe("session-search", function()
 		expect.eq(plugin.config_schema.backend.type, "string")
 		expect.eq(plugin.config_schema.backend.default, "")
 
-		local bad_ctx = clone(ctx)
+		local bad_ctx = support.shallow_copy(ctx)
 		bad_ctx.agent = {}
 		expect.error(function()
 			plugin.apply(bad_ctx, { max_search_results = 3, search_timeout_ms = 5000, backend = "" })

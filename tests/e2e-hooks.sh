@@ -5,9 +5,7 @@ if ! command -v rg >/dev/null 2>&1; then rg() { grep -E "$@"; }; fi
 # line never stops the script - this one exits
 refute_rg() { if rg -q "$@"; then printf 'unexpected match: rg -q %s\n' "$*" >&2; exit 1; fi; }
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-mare_bin="${MARE_BIN:-$repo_root/../mare/target/debug/mare}"
-if [[ "$mare_bin" != */* ]]; then mare_bin="$(command -v "$mare_bin")"; fi
-[[ -x "$mare_bin" ]] || { printf 'Set MARE_BIN to an existing mare executable\n' >&2; exit 1; }
+. "$repo_root/tests/e2e-init.sh"
 export MARE_BIN="$mare_bin"
 tmp_root="$(mktemp -d "${TMPDIR:-/tmp}/mare-hooks-e2e.XXXXXX")"
 host_tmp_root="$tmp_root"

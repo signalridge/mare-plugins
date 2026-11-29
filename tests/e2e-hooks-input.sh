@@ -2,9 +2,7 @@
 set -euo pipefail
 if ! command -v rg >/dev/null 2>&1; then rg() { grep -E "$@"; }; fi
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-mare_bin="${MARE_BIN:-$repo_root/../mare/target/debug/mare}"
-if [[ "$mare_bin" != */* ]]; then mare_bin="$(command -v "$mare_bin")"; fi
-[[ -x "$mare_bin" ]] || { printf 'Set MARE_BIN to an existing mare executable\n' >&2; exit 1; }
+. "$repo_root/tests/e2e-init.sh"
 export MARE_BIN="$mare_bin"
 tmp_root="$(mktemp -d "${TMPDIR:-/tmp}/mare-hooks-input.XXXXXX")"
 trap 'if [[ "${KEEP_HOOK_TEST:-0}" == 1 ]]; then printf "hooks input fixture: %s\n" "$tmp_root"; else rm -rf "$tmp_root"; fi' EXIT

@@ -8,24 +8,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import threading
+
+from rpc_helpers import send_rpc_message, start_line_reader
 
 repo = pathlib.Path(__file__).resolve().parents[1]
 binary = pathlib.Path(os.environ.get("MARE_BIN", repo.parent / "mare/target/debug/mare"))
-
-
-def start_line_reader(stream):
-    lines = queue.Queue()
-
-    def _read():
-        while True:
-            line = stream.readline()
-            lines.put(line)
-            if not line:
-                break
-
-    threading.Thread(target=_read, daemon=True).start()
-    return lines
 
 
 def read_line_timeout(lines, timeout, timeout_msg):
@@ -181,8 +168,7 @@ def scenario(answer):
         seen = []
         events = []
         def send(message):
-            process.stdin.write((json.dumps(message) + "\n").encode())
-            process.stdin.flush()
+            send_rpc_message(process, message)
         def call(method, params, allow_error=False):
             nonlocal sequence
             sequence += 1
@@ -322,8 +308,7 @@ def queued_batch_scenario(direction):
         queued = False
 
         def send(message):
-            process.stdin.write((json.dumps(message) + "\n").encode())
-            process.stdin.flush()
+            send_rpc_message(process, message)
 
         def call(method, params):
             nonlocal sequence, queued
@@ -438,8 +423,7 @@ def clean_context_scenario():
         post_transition_end = False
 
         def send(message):
-            process.stdin.write((json.dumps(message) + "\n").encode())
-            process.stdin.flush()
+            send_rpc_message(process, message)
 
         def read_msg():
             line = read_line_timeout(lines, 20, f"RPC timeout waiting for message; seen_events={seen_events!r}")
@@ -692,8 +676,7 @@ def default_permissions_scenario():
         approval_decision = "allow"
 
         def send(message):
-            process.stdin.write((json.dumps(message) + "\n").encode())
-            process.stdin.flush()
+            send_rpc_message(process, message)
 
         def call(method, params):
             nonlocal sequence
@@ -781,8 +764,7 @@ def idle_narration_and_empty_feedback_scenario():
         sequence = 0
 
         def send(message):
-            process.stdin.write((json.dumps(message) + "\n").encode())
-            process.stdin.flush()
+            send_rpc_message(process, message)
 
         def call(method, params):
             nonlocal sequence
@@ -882,8 +864,7 @@ def clean_context_abort_scenario():
         settled = False
 
         def send(message):
-            process.stdin.write((json.dumps(message) + "\n").encode())
-            process.stdin.flush()
+            send_rpc_message(process, message)
 
         def read_msg():
             line = read_line_timeout(lines, 20, f"RPC timeout; seen_events={seen_events!r}")

@@ -13,14 +13,6 @@ local plugin = support.load_plugin("session-title", {
 })
 local text_mod = require("session_title.text")
 
-local function clone(t)
-	local out = {}
-	for k, v in pairs(t) do
-		out[k] = v
-	end
-	return out
-end
-
 describe("session-title", function()
 	local real_log = mare.log
 	mare.test.after_each(function()
@@ -108,14 +100,15 @@ describe("session-title", function()
 					return entries
 				end,
 				add_record = function(_, kind, data)
-					records_store[#records_store + 1] = { session_id = state.id, kind = kind, data = clone(data) }
+					records_store[#records_store + 1] =
+						{ session_id = state.id, kind = kind, data = support.shallow_copy(data) }
 					return { durable = true }
 				end,
 				list_records = function(_, kind)
 					local out = {}
 					for _, r in ipairs(records_store) do
 						if r.session_id == state.id and r.kind == kind then
-							out[#out + 1] = clone(r.data)
+							out[#out + 1] = support.shallow_copy(r.data)
 						end
 					end
 					return { data = out }
@@ -341,7 +334,7 @@ describe("session-title", function()
 			{ provider = "", model = "m" },
 			{ provider = "p", model = " " },
 		}) do
-			local c = clone(cfg)
+			local c = support.shallow_copy(cfg)
 			for k, v in pairs(bad) do
 				c[k] = v
 			end
@@ -350,7 +343,7 @@ describe("session-title", function()
 			end)
 		end
 
-		local oversized = clone(cfg)
+		local oversized = support.shallow_copy(cfg)
 		oversized.max_input_bytes = 1
 		local bounded = require("session_title.llm")(ctx, oversized, text_mod)
 		expect.error(function()
@@ -383,7 +376,7 @@ describe("session-title", function()
 
 		-- Explicit provider/model route resolves via ctx.llm:resolve and missing model errors.
 		local resolved_spec
-		local route_cfg = clone(cfg)
+		local route_cfg = support.shallow_copy(cfg)
 		route_cfg.provider, route_cfg.model = "anthropic", "claude-haiku"
 		local old_resolve = ctx.llm.resolve
 		ctx.llm.resolve = function(_, spec)
@@ -411,7 +404,7 @@ describe("session-title", function()
 
 		-- Unresolved explicit provider/model must never fall back to request.model, makes 0 stream calls,
 		-- reports the unresolved model once, and keeps the prompt-excerpt fallback title.
-		local unresolved_cfg = clone(cfg)
+		local unresolved_cfg = support.shallow_copy(cfg)
 		unresolved_cfg.provider, unresolved_cfg.model = "ollama-local", "qwen3:4b-typo"
 		ctx.llm.resolve = function()
 			return nil
