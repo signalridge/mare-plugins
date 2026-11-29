@@ -630,27 +630,31 @@ function M.new(deps)
 		return true
 	end
 
-	local function execute_run(params, exec_opts)
-		exec_opts = exec_opts or {}
-		local cfg = get_cfg()
+	local function validate_run_params(params)
 		if mare and mare.mode == "child" then
-			return {
-				is_error = true,
-				content = "Error: workflow run failed: subagents cannot start nested workflows (depth limit 1)",
-			}
+			return "Error: workflow run failed: subagents cannot start nested workflows (depth limit 1)"
 		end
 		if type(params) ~= "table" then
-			return { is_error = true, content = "Error: workflow run failed: arguments must be an object" }
+			return "Error: workflow run failed: arguments must be an object"
 		end
 		if type(params.script) ~= "string" or not params.script:find("%S") then
-			return { is_error = true, content = "Error: workflow run failed: script must be a non-empty string" }
+			return "Error: workflow run failed: script must be a non-empty string"
 		end
 		local ok_meta, meta_err = schema.validate_meta(params.meta)
 		if not ok_meta then
-			return { is_error = true, content = "Error: workflow run failed: " .. tostring(meta_err) }
+			return "Error: workflow run failed: " .. tostring(meta_err)
 		end
 		if params.args ~= nil and not is_plain_object(params.args) then
-			return { is_error = true, content = "Error: workflow run failed: args must be a JSON object" }
+			return "Error: workflow run failed: args must be a JSON object"
+		end
+	end
+
+	local function execute_run(params, exec_opts)
+		exec_opts = exec_opts or {}
+		local cfg = get_cfg()
+		local validation_error = validate_run_params(params)
+		if validation_error then
+			return { is_error = true, content = validation_error }
 		end
 
 		local meta = params.meta
@@ -1297,21 +1301,9 @@ function M.new(deps)
 		local cfg = get_cfg()
 		local tool_ceiling = resolve_tool_ceiling(tctx)
 		if params and params.run_in_background == true then
-			if mare and mare.mode == "child" then
-				return {
-					is_error = true,
-					content = "Error: workflow run failed: subagents cannot start nested workflows (depth limit 1)",
-				}
-			end
-			if type(params.script) ~= "string" or not params.script:find("%S") then
-				return { is_error = true, content = "Error: workflow run failed: script must be a non-empty string" }
-			end
-			local ok_meta, meta_err = schema.validate_meta(params.meta)
-			if not ok_meta then
-				return { is_error = true, content = "Error: workflow run failed: " .. tostring(meta_err) }
-			end
-			if params.args ~= nil and not is_plain_object(params.args) then
-				return { is_error = true, content = "Error: workflow run failed: args must be a JSON object" }
+			local validation_error = validate_run_params(params)
+			if validation_error then
+				return { is_error = true, content = validation_error }
 			end
 			local jobs_svc = svc.jobs
 			if not jobs_svc or type(jobs_svc.track) ~= "function" then

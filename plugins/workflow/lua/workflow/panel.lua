@@ -125,6 +125,7 @@ end
 local function clean_text(s)
 	return tostring(s or ""):gsub("[%c]+", " "):gsub("%s+", " "):match("^%s*(.-)%s*$") or ""
 end
+M.clean_text = clean_text
 
 local function status_symbol(status, frame_idx, bar_mode)
 	local utf8_ok = bar_mode ~= "ascii"

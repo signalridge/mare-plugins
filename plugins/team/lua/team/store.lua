@@ -377,15 +377,11 @@ function M.create(ctx, cfg, svc, on_change)
 	local function apply_disk_doc_to(target_board, doc)
 		local ops = type(doc.ops) == "table" and doc.ops or {}
 		local board = target_board
-		if type(doc.board) == "table" and (doc.board.journal_seq or 0) > (board.journal_seq or 0) then
-			local adopted = board_mod.clone_board(doc.board)
-			for _, op in ipairs(ops) do
-				if type(op) == "table" and (op.seq or 0) > (adopted.journal_seq or 0) then
-					board_mod.apply_record(adopted, op)
-				end
-			end
-			board = adopted
-		elseif #ops > 0 then
+		local use_snapshot = type(doc.board) == "table" and (doc.board.journal_seq or 0) > (board.journal_seq or 0)
+		if use_snapshot then
+			board = board_mod.clone_board(doc.board)
+		end
+		if use_snapshot or #ops > 0 then
 			for _, op in ipairs(ops) do
 				if type(op) == "table" and (op.seq or 0) > (board.journal_seq or 0) then
 					board_mod.apply_record(board, op)
@@ -735,13 +731,6 @@ function M.create(ctx, cfg, svc, on_change)
 			unblocked_count = #(unblocked or {}),
 		})
 		return { task = task, unblocked = unblocked or mare.json.array({}) }
-	end
-
-	function S.release_owner(owner_id, reason)
-		if not owner_id or owner_id == "" then
-			return 0
-		end
-		return S.release_owners({ owner_id }, reason)
 	end
 
 	function S.release_owners(owner_ids, reason, expected_parent)

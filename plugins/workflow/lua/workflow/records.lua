@@ -1,5 +1,28 @@
 local M = {}
 
+function M.count_agents(agents)
+	agents = agents or {}
+	local completed, failed, cancelled, interrupted = 0, 0, 0, 0
+	for _, agent in ipairs(agents) do
+		if agent.status == "completed" then
+			completed = completed + 1
+		elseif agent.status == "cancelled" then
+			cancelled = cancelled + 1
+		elseif agent.status == "interrupted" or agent.status == "stop_unconfirmed" then
+			interrupted = interrupted + 1
+		else
+			failed = failed + 1
+		end
+	end
+	return {
+		total = #agents,
+		completed = completed,
+		failed = failed,
+		cancelled = cancelled,
+		interrupted = interrupted,
+	}
+end
+
 local function session_writable(session)
 	if
 		not session
@@ -298,25 +321,7 @@ function M.reconstruct(session)
 		table.sort(run.agents, function(a, b)
 			return (tonumber(a.seq) or 0) < (tonumber(b.seq) or 0)
 		end)
-		local completed, failed, cancelled, interrupted = 0, 0, 0, 0
-		for _, a in ipairs(run.agents) do
-			if a.status == "completed" then
-				completed = completed + 1
-			elseif a.status == "cancelled" then
-				cancelled = cancelled + 1
-			elseif a.status == "interrupted" or a.status == "stop_unconfirmed" then
-				interrupted = interrupted + 1
-			else
-				failed = failed + 1
-			end
-		end
-		run.counts = {
-			total = #run.agents,
-			completed = completed,
-			failed = failed,
-			cancelled = cancelled,
-			interrupted = interrupted,
-		}
+		run.counts = M.count_agents(run.agents)
 	end
 
 	return order

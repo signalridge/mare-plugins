@@ -302,14 +302,6 @@ local function validate_finished_round(state, g, previous)
 	return true
 end
 
-local function copy_keys(src)
-	local out = {}
-	for k, v in pairs(src) do
-		out[k] = v
-	end
-	return out
-end
-
 local function copy_rounds(src)
 	local out = {}
 	for k, v in pairs(src) do
@@ -318,17 +310,26 @@ local function copy_rounds(src)
 	return out
 end
 
-local function next_journal_state(state, r, g)
-	if not g then
-		return { revision = r.revision, value = nil, seen = copy_keys(state.seen), rounds = copy_rounds(state.rounds) }
+function M.apply_validated(state, r, goal)
+	state.revision = r.revision
+	state.value = goal
+	if goal then
+		state.seen[goal.id] = true
+		if r.round then
+			state.rounds[goal.last_round_id] = { goal_id = goal.id, index = goal.rounds_started }
+		end
 	end
-	local seen = copy_keys(state.seen)
-	seen[g.id] = true
-	local rounds = copy_rounds(state.rounds)
-	if r.round then
-		rounds[g.last_round_id] = { goal_id = g.id, index = g.rounds_started }
-	end
-	return { revision = r.revision, value = g, seen = seen, rounds = rounds }
+	return state
+end
+
+local function next_journal_state(state, r, goal)
+	local next_state = {
+		revision = state.revision,
+		value = state.value,
+		seen = table.copy(state.seen),
+		rounds = copy_rounds(state.rounds),
+	}
+	return M.apply_validated(next_state, r, goal)
 end
 
 function M.validate(state, r)
@@ -378,15 +379,7 @@ function M.advance(acc, r)
 	if not ok then
 		return nil, g_or_err
 	end
-	acc.revision = r.revision
-	acc.value = g_or_err
-	if g_or_err then
-		acc.seen[g_or_err.id] = true
-		if r.round then
-			acc.rounds[g_or_err.last_round_id] = { goal_id = g_or_err.id, index = g_or_err.rounds_started }
-		end
-	end
-	return acc
+	return M.apply_validated(acc, r, g_or_err)
 end
 
 function M.fold(state, r)
