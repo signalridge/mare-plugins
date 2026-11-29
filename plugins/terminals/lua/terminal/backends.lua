@@ -43,10 +43,7 @@ return function(ctx, cfg)
 	local function native(dialect)
 		return {
 			open = function(opts)
-				local effective = {}
-				for key, value in pairs(cfg) do
-					effective[key] = value
-				end
+				local effective = table.copy(cfg)
 				effective.shell_dialect = dialect
 				if dialect ~= cfg.shell_dialect then
 					effective.shell, effective.shell_args = nil, {}

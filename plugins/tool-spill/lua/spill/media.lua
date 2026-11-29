@@ -76,10 +76,7 @@ function M.build_transcript(content, session_id, storage, save_opts, suggested_b
 				if not ok_hdr then
 					return nil, hdr_err
 				end
-				local img_opts = {}
-				for k, v in pairs(save_opts) do
-					img_opts[k] = v
-				end
+				local img_opts = table.copy(save_opts)
 				img_opts.suggested_name = ("%s-image-%d.txt"):format(suggested_base, img_idx)
 				local ok, img_ref = pcall(storage.save_bytes, session_id, decoded_bytes, img_opts)
 				if not ok then

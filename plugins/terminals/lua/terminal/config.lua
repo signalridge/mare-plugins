@@ -27,15 +27,6 @@ function M.validate(cfg)
 	assert(count == #cfg.shell_args, "terminal shell_args must be a dense array")
 	assert(cfg.shell == nil or (cfg.shell ~= "" and not cfg.shell:find("\0", 1, true)), "Invalid terminal shell")
 end
-local function is_legacy_wsl_bash(path)
-	if type(path) ~= "string" then
-		return false
-	end
-	local lower = path:gsub("/", "\\"):lower()
-	return lower:match("^[a-z]:\\windows\\system32\\bash%.exe$") ~= nil
-		or lower:match("^[a-z]:\\windows\\sysnative\\bash%.exe$") ~= nil
-end
-
 local function stat_file(candidate)
 	if type(mare.fs) == "table" and type(mare.fs.stat) == "function" then
 		local ok, st = pcall(mare.fs.stat, candidate)
@@ -64,11 +55,7 @@ local function resolve_windows_bash()
 			end
 		end
 	end
-	local path = mare.proc.which("bash.exe") or mare.proc.which("bash")
-	if path and not is_legacy_wsl_bash(path) then
-		return path
-	end
-	return path
+	return mare.proc.which("bash.exe") or mare.proc.which("bash")
 end
 
 local function resolve_windows_pwsh()

@@ -15,14 +15,6 @@ local FAILURE_CANDIDATES = {
 	"",
 }
 
-local function copy_table(src)
-	local out = {}
-	for key, item in pairs(src) do
-		out[key] = item
-	end
-	return out
-end
-
 local function non_empty_string(value)
 	return type(value) == "string" and value ~= "" and value or nil
 end
@@ -105,7 +97,7 @@ end
 
 local function copy_details(result)
 	if type(result.details) == "table" then
-		return copy_table(result.details)
+		return table.copy(result.details)
 	end
 	return {}
 end
@@ -134,7 +126,7 @@ return function(result, budget, cfg, storage, llm, call)
 	local has_image, text_parts, total_text_bytes, total_text_lines, total_images = budget_mod.inspect_content(content)
 	if has_image == nil then
 		if persisted then
-			local value = copy_table(result)
+			local value = table.copy(result)
 			value.content = replay_blocks or replay_body
 			value.output_notice, value.truncated = persisted, true
 			return value
@@ -196,7 +188,7 @@ return function(result, budget, cfg, storage, llm, call)
 		if failure_text == nil then
 			error("output budget cannot fit any failure notice: " .. err_str)
 		end
-		local value = copy_table(result)
+		local value = table.copy(result)
 		value.output_notice = nil
 		value.truncated = true
 		value.is_error = true
@@ -212,7 +204,7 @@ return function(result, budget, cfg, storage, llm, call)
 	end
 
 	if persisted then
-		local value = copy_table(result)
+		local value = table.copy(result)
 		value.output_notice, value.truncated = persisted, true
 		if replay_body ~= nil then
 			if within_budget then
@@ -280,7 +272,7 @@ return function(result, budget, cfg, storage, llm, call)
 			return explicit_budget_failure(err_str)
 		end
 
-		local value = copy_table(result)
+		local value = table.copy(result)
 		value.output_notice = nil
 		value.truncated = true
 		local details = copy_details(result)
@@ -329,7 +321,7 @@ return function(result, budget, cfg, storage, llm, call)
 	local notice = notice_format.format(saved)
 
 	local function build_success_result(retained_content, used_notice)
-		local value = copy_table(result)
+		local value = table.copy(result)
 		value.content = retained_content
 		value.output_notice = used_notice
 		value.truncated = true

@@ -92,15 +92,9 @@ return {
 			save_bytes = backend_impl.save_bytes,
 			delete = backend_impl.delete,
 			read = read_with("read"),
-			read_bytes = read_with("read_bytes"),
 		}
 		local function is_excluded(tool_name)
-			for _, name in ipairs(cfg.exclude or {}) do
-				if name == tool_name then
-					return true
-				end
-			end
-			return false
+			return table.find(cfg.exclude or {}, tool_name) ~= nil
 		end
 		local function spill_result(result, call, budget)
 			-- a cancelled call keeps its output as is and saves nothing: natively this listener runs in
@@ -130,16 +124,8 @@ return {
 			local err_str = tostring(value)
 			if err_str:find("output budget cannot fit", 1, true) then
 				mare.log("error", "spill: " .. err_str)
-				local out = {}
-				for k, v in pairs(result) do
-					out[k] = v
-				end
-				local details = {}
-				if type(result.details) == "table" then
-					for k, v in pairs(result.details) do
-						details[k] = v
-					end
-				end
+				local out = table.copy(result)
+				local details = type(result.details) == "table" and table.copy(result.details) or {}
 				details.error_code = "output_budget_exceeded"
 				details.spill_error = err_str
 				out.content = type(result.content) == "table" and {} or ""

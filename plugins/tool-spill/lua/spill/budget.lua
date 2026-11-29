@@ -16,11 +16,11 @@ end
 
 local count_lines = M.count_lines
 
-local function find_token_prefix(s, max_tokens, max_bytes, measure_fn)
+local function find_token_edge(s, max_tokens, max_bytes, measure_fn, slice)
 	if max_tokens <= 0 or max_bytes <= 0 or s == "" then
 		return ""
 	end
-	local full = utf8_prefix(s, max_bytes)
+	local full = slice(s, max_bytes)
 	if full ~= "" then
 		local fm = measure_fn(full)
 		if fm and fm.tokens <= max_tokens then
@@ -31,38 +31,7 @@ local function find_token_prefix(s, max_tokens, max_bytes, measure_fn)
 	local lo, hi = 0, math.min(#s, max_bytes)
 	while lo < hi do
 		local mid = math.floor((lo + hi + 1) / 2)
-		local cand = utf8_prefix(s, mid)
-		if cand == "" then
-			lo = mid
-		else
-			local m = measure_fn(cand)
-			if m and m.tokens <= max_tokens then
-				best = cand
-				lo = mid
-			else
-				hi = #cand - 1
-			end
-		end
-	end
-	return best
-end
-
-local function find_token_suffix(s, max_tokens, max_bytes, measure_fn)
-	if max_tokens <= 0 or max_bytes <= 0 or s == "" then
-		return ""
-	end
-	local full = utf8_suffix(s, max_bytes)
-	if full ~= "" then
-		local fm = measure_fn(full)
-		if fm and fm.tokens <= max_tokens then
-			return full
-		end
-	end
-	local best = ""
-	local lo, hi = 0, math.min(#s, max_bytes)
-	while lo < hi do
-		local mid = math.floor((lo + hi + 1) / 2)
-		local cand = utf8_suffix(s, mid)
+		local cand = slice(s, mid)
 		if cand == "" then
 			lo = mid
 		else
@@ -96,9 +65,9 @@ function M.retain_text_tokens(text, notice, max_tokens, max_bytes, max_lines, me
 	local tail_tokens = content_tokens - head_tokens
 	local head_bytes = math.floor(content_bytes / 2)
 	local tail_bytes = content_bytes - head_bytes
-	local head = find_token_prefix(text, head_tokens, head_bytes, measure_fn)
+	local head = find_token_edge(text, head_tokens, head_bytes, measure_fn, utf8_prefix)
 	local remainder = text:sub(#head + 1)
-	local tail = find_token_suffix(remainder, tail_tokens, tail_bytes, measure_fn)
+	local tail = find_token_edge(remainder, tail_tokens, tail_bytes, measure_fn, utf8_suffix)
 	local function build(h, t)
 		local ob = #text - #h - #t
 		if ob == 0 then
@@ -248,7 +217,7 @@ local function collect_head_blocks(blocks, head_tokens, head_bytes, measured, me
 			else
 				local prefix
 				if h_tok_left and measure_fn then
-					prefix = find_token_prefix(b.text, h_tok_left, h_byte_left, measure_fn)
+					prefix = find_token_edge(b.text, h_tok_left, h_byte_left, measure_fn, utf8_prefix)
 				else
 					prefix = utf8_prefix(b.text, h_byte_left)
 				end
@@ -311,7 +280,7 @@ local function collect_tail_blocks(
 			else
 				local suffix
 				if t_tok_left and measure_fn then
-					suffix = find_token_suffix(txt, t_tok_left, t_byte_left, measure_fn)
+					suffix = find_token_edge(txt, t_tok_left, t_byte_left, measure_fn, utf8_suffix)
 				else
 					suffix = utf8_suffix(txt, t_byte_left)
 				end
