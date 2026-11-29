@@ -3,24 +3,11 @@
 local policy = require("schedule.policy")
 local MAX_TIMER_MS = 2147483647
 return function(ctx, plan_mode_of)
-	plan_mode_of = plan_mode_of or function()
-		return rawget(ctx, "plan_mode")
-	end
+	local planning = policy.planning(ctx, plan_mode_of)
 	local entries, serial, disposed = {}, 0, false
 	local owned_turns = {}
 	local next_timer, next_timer_gen, pump_pending = nil, 0, false
 	local pump, arm_next_timer
-	local function planning()
-		local plan_mode = plan_mode_of()
-		if not plan_mode then
-			return false
-		end
-		local ok, state = pcall(plan_mode.state, plan_mode)
-		if not ok or type(state) ~= "table" then
-			return true
-		end
-		return state.active == true or state.pending == true
-	end
 	local function cancel(handle)
 		if handle then
 			handle:abort()

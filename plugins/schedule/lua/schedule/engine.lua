@@ -172,14 +172,6 @@ return function(ctx, cfg, store)
 		end, nil, { source = "delivery", change = "submitting" })
 	end
 
-	function engine.submitting(id, reservation)
-		local res, err = engine.submitting_batch({ { id = id, reservation = reservation } })
-		if not res then
-			return nil, err
-		end
-		return res[1]
-	end
-
 	function engine.failed_batch(pairs, code, message, known_rejected)
 		return store.mutate(function(data)
 			local now = math.floor(mare.task.now())
@@ -321,14 +313,6 @@ return function(ctx, cfg, store)
 			end
 			return true, out
 		end, nil, { source = "delivery", change = "acknowledge" })
-	end
-
-	function engine.acknowledge(id, reservation, receipt)
-		local res, err = engine.acknowledge_batch({ { id = id, reservation = reservation } }, receipt)
-		if not res then
-			return nil, err
-		end
-		return res[1]
 	end
 
 	function engine.catalog()

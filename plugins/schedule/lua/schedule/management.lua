@@ -1,5 +1,4 @@
 -- Schedule model management tools; CLI is a Mare UI adapter.
-local V = require("schedule.value")
 return function(ctx, domain, engine)
 	local function invoke(method, args, tctx)
 		if mare.agent_id then

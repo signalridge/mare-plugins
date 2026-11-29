@@ -31,12 +31,7 @@ return function(ctx, cfg)
 	end
 
 	local function session_involved(involved, sid)
-		for _, entry in ipairs(involved or {}) do
-			if entry == sid then
-				return true
-			end
-		end
-		return false
+		return table.find(involved or {}, sid) ~= nil
 	end
 
 	local function deliver_notice(item)
@@ -318,10 +313,8 @@ return function(ctx, cfg)
 		if not task.involved_session_ids then
 			task.involved_session_ids = mare.json.array({})
 		end
-		for _, existing in ipairs(task.involved_session_ids) do
-			if existing == session_id then
-				return
-			end
+		if table.find(task.involved_session_ids, session_id) ~= nil then
+			return
 		end
 		task.involved_session_ids[#task.involved_session_ids + 1] = session_id
 	end

@@ -1,11 +1,10 @@
 -- Use durable input receipts; never derive ACK from snapshots or model completion.
 local V = require("schedule.value")
+local policy = require("schedule.policy")
 -- plan_mode_of(): the optional plan_mode service or nil (the plugin passes a follower-backed
 -- getter natively; without one, a plain ctx field is read raw - a native ctx has no such field)
 return function(ctx, domain, engine, plan_mode_of)
-	plan_mode_of = plan_mode_of or function()
-		return rawget(ctx, "plan_mode")
-	end
+	local planning = policy.planning(ctx, plan_mode_of)
 	local owned_turns, owned_inputs, pending_owned_inputs = {}, {}, {}
 	local in_flight, cooldown = {}, {}
 	local instance = mare.crypto.uuid()
@@ -15,17 +14,6 @@ return function(ctx, domain, engine, plan_mode_of)
 			lifetime:cancel()
 		end
 	end)
-	local function planning()
-		local plan_mode = plan_mode_of()
-		if not plan_mode then
-			return false
-		end
-		local ok, state = pcall(plan_mode.state, plan_mode)
-		if not ok or type(state) ~= "table" then
-			return true
-		end
-		return state.active == true or state.pending == true
-	end
 	local function schedule_ctx_matches(sched, reservation_id)
 		if type(sched) ~= "table" then
 			return false
@@ -34,11 +22,7 @@ return function(ctx, domain, engine, plan_mode_of)
 			return true
 		end
 		if type(sched.reservation_ids) == "table" then
-			for _, id in ipairs(sched.reservation_ids) do
-				if id == reservation_id then
-					return true
-				end
-			end
+			return table.find(sched.reservation_ids, reservation_id) ~= nil
 		end
 		return false
 	end

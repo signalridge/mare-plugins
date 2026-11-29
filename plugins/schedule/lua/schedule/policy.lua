@@ -17,6 +17,24 @@ function M.interval(text)
 	end
 	return value
 end
+
+function M.planning(ctx, plan_mode_of)
+	plan_mode_of = plan_mode_of or function()
+		return rawget(ctx, "plan_mode")
+	end
+	return function()
+		local plan_mode = plan_mode_of()
+		if not plan_mode then
+			return false
+		end
+		local ok, state = pcall(plan_mode.state, plan_mode)
+		if not ok or type(state) ~= "table" then
+			return true
+		end
+		return state.active == true or state.pending == true
+	end
+end
+
 function M.submission(args)
 	if
 		type(args) ~= "table"

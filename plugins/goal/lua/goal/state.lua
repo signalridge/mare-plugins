@@ -115,14 +115,7 @@ return function(ctx)
 			return nil, "session or goal changed while saving"
 		end
 		local committed = copy(goal_copy)
-		folded.revision = r.revision
-		folded.value = committed
-		if committed then
-			folded.seen[committed.id] = true
-			if r.round then
-				folded.rounds[committed.last_round_id] = { goal_id = committed.id, index = committed.rounds_started }
-			end
-		end
+		journal.apply_validated(folded, r, committed)
 		M.value = copy(committed)
 		M.revision = r.revision
 		ctx.context:invalidate()

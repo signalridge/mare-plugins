@@ -15,7 +15,6 @@ local __wf_raw_json_array = json.array
 local __wf_arr_mt = getmetatable(__wf_raw_json_array({}))
 
 local __wf_setTimeout = setTimeout
-local __wf_clearTimeout = clearTimeout
 local __wf_sleep = sleep
 setTimeout = nil
 clearTimeout = nil
@@ -285,6 +284,15 @@ local function __wf_check_dense_array(t, fn_name, expect_fn)
 end
 
 local function __wf_run_pool(n, worker_fn)
+	local chk = __wf_host_check_items(n)
+	if type(chk) == "table" and chk.fatal then
+		__wf_fatal(chk.error or "too many items")
+	end
+	if n == 0 then
+		local empty = { n = 0, errors = {} }
+		__wf_packed[empty] = true
+		return empty
+	end
 	local results = {}
 	local errors = {}
 	local next_idx = 1
@@ -352,15 +360,6 @@ end
 
 function parallel(fns)
 	local n = __wf_check_dense_array(fns, "parallel", true)
-	local chk = __wf_host_check_items(n)
-	if type(chk) == "table" and chk.fatal then
-		__wf_fatal(chk.error or "too many items")
-	end
-	if n == 0 then
-		local empty = { n = 0, errors = {} }
-		__wf_packed[empty] = true
-		return empty
-	end
 	return __wf_run_pool(n, function(i)
 		local co = __wf_co_key()
 		__wf_last_agent_err[co] = nil
@@ -396,15 +395,6 @@ function pipeline(items, ...)
 			__wf_fatal(("pipeline() stage %d must be a function"):format(s))
 		end
 		stages[s] = fn
-	end
-	local chk = __wf_host_check_items(n)
-	if type(chk) == "table" and chk.fatal then
-		__wf_fatal(chk.error or "too many items")
-	end
-	if n == 0 then
-		local empty = { n = 0, errors = {} }
-		__wf_packed[empty] = true
-		return empty
 	end
 	return __wf_run_pool(n, function(i)
 		local item = items[i]
