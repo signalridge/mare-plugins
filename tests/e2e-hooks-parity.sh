@@ -6,9 +6,7 @@ if ! command -v rg >/dev/null 2>&1; then rg() { grep -E "$@"; }; fi
 refute_rg() { if rg -q "$@"; then printf 'unexpected match: rg -q %s\n' "$*" >&2; exit 1; fi; }
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 export MARE_PLUGINS_PTY="$repo_root/tests/pty" # Vendored Python PTY harness.
-mare_bin="${MARE_BIN:-$repo_root/../mare/target/debug/mare}"
-if [[ "$mare_bin" != */* ]]; then mare_bin="$(command -v "$mare_bin")"; fi
-[[ -x "$mare_bin" ]] || { printf 'Set MARE_BIN to an existing mare executable\n' >&2; exit 1; }
+. "$repo_root/tests/e2e-init.sh"
 export MARE_BIN="$mare_bin"
 builtin_plugins_dir="$("$mare_bin" runtime | tail -n1)/plugins"
 tmp_root="$(mktemp -d "${TMPDIR:-/tmp}/mare-hooks-parity.XXXXXX")"

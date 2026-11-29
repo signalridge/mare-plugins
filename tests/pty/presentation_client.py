@@ -12,26 +12,19 @@ import tempfile
 import time
 import zlib
 
+from png_utils import png_chunk
 from rpc_client import Client
 
 
 def png_bytes(variant=False):
-    def chunk(kind, data):
-        return (
-            struct.pack(">I", len(data))
-            + kind
-            + data
-            + struct.pack(">I", zlib.crc32(kind + data))
-        )
-
     width, height = (16, 32) if variant else (32, 16)
     color = [200, 30, 50, 255] if variant else [30, 180, 210, 255]
     rows = b"".join(b"\0" + bytes(color) * width for _ in range(height))
     return (
         b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
-        + chunk(b"IDAT", zlib.compress(rows))
-        + chunk(b"IEND", b"")
+        + png_chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+        + png_chunk(b"IDAT", zlib.compress(rows))
+        + png_chunk(b"IEND", b"")
     )
 
 

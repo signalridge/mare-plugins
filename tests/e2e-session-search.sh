@@ -6,9 +6,7 @@ set -euo pipefail
 # (same as e2e-spill.sh; the core question is in the backlog)
 umask 022
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-mare_bin="${MARE_BIN:-$repo_root/../mare/target/debug/mare}"
-if [[ "$mare_bin" != */* ]]; then mare_bin="$(command -v "$mare_bin")"; fi
-[[ -x "$mare_bin" ]] || { printf 'Set MARE_BIN to an existing mare executable\n' >&2; exit 1; }
+. "$repo_root/tests/e2e-init.sh"
 tmp_root="$(mktemp -d "${TMPDIR:-/tmp}/mare-session-search-e2e.XXXXXX")"
 tmp_root="$(cd -- "$tmp_root" && pwd -P)"
 trap 'rm -rf "$tmp_root"' EXIT

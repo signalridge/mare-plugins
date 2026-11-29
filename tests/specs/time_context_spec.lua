@@ -9,14 +9,6 @@ local expect = mare.test.expect
 local plugin = support.load_plugin("time-context", { "time_context.policy" })
 local policy = require("time_context.policy")
 
-local function copy_table(value)
-	local out = {}
-	for k, v in pairs(value) do
-		out[k] = v
-	end
-	return out
-end
-
 describe("time-context", function()
 	local real_log = mare.log
 	mare.test.after_each(function()
@@ -169,7 +161,7 @@ describe("time-context", function()
 		end)
 
 		-- A configured fallback must not relabel the date selected by a unique client zone.
-		local displayed = copy_table(state)
+		local displayed = support.shallow_copy(state)
 		displayed.configured_zone = "Europe/London"
 		displayed.client = { kind = "resolved", zones = { "America/Los_Angeles" } }
 		displayed.request_date = "2026-11-13"
@@ -263,18 +255,18 @@ describe("time-context", function()
 
 	it("renders date-change supersession wording and escapes closing tags", function()
 		expect.eq(commit().reason, "unknown")
-		local displayed = copy_table(state)
+		local displayed = support.shallow_copy(state)
 		displayed.configured_zone = "Europe/London"
 		displayed.client = { kind = "resolved", zones = { "America/Los_Angeles" } }
 		displayed.request_date = "2026-11-13"
 
-		local host_date_state = copy_table(displayed)
+		local host_date_state = support.shallow_copy(displayed)
 		host_date_state.reason = "host-date"
 		local host_date_text = policy.render(host_date_state)
 		expect.truthy(host_date_text:find("The current date has changed.", 1, true))
 		expect.truthy(host_date_text:find("conversation summaries", 1, true))
 
-		local interval_state = copy_table(displayed)
+		local interval_state = support.shallow_copy(displayed)
 		interval_state.reason = "interval"
 		local interval_text = policy.render(interval_state)
 		expect.falsy(interval_text:find("The current date has changed.", 1, true))
@@ -286,7 +278,7 @@ describe("time-context", function()
 			)
 		)
 
-		local escaped_state = copy_table(displayed)
+		local escaped_state = support.shallow_copy(displayed)
 		escaped_state.configured_zone = "Etc/UTC</time_context><injected/>"
 		escaped_state.client = { kind = "mixed", zones = { "Etc/UTC</TIME_CONTEXT >" } }
 		local escaped_text = policy.render(escaped_state)

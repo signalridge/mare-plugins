@@ -7,7 +7,8 @@ import queue
 import shutil
 import subprocess
 import tempfile
-import threading
+
+from rpc_helpers import send_rpc_message, start_line_reader
 
 repo = pathlib.Path(__file__).resolve().parents[1]
 binary = pathlib.Path(os.environ.get("MARE_BIN", repo.parent / "mare/target/debug/mare"))
@@ -100,16 +101,7 @@ def open_rpc_session(root, init_lua, script_turns):
         stderr=stderr,
         bufsize=0,
     )
-    lines = queue.Queue()
-
-    def _read_stdout():
-        while True:
-            line = process.stdout.readline()
-            lines.put(line)
-            if not line:
-                break
-
-    threading.Thread(target=_read_stdout, daemon=True).start()
+    lines = start_line_reader(process.stdout)
     sequence = 0
     approvals = []
     tool_results = []
@@ -118,8 +110,7 @@ def open_rpc_session(root, init_lua, script_turns):
     pending_decisions = []
 
     def send(payload):
-        process.stdin.write((json.dumps(payload) + "\n").encode("utf-8"))
-        process.stdin.flush()
+        send_rpc_message(process, payload)
 
     def call(method, params):
         nonlocal sequence

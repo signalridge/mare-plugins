@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-mare_bin="${MARE_BIN:-$repo_root/../mare/target/debug/mare}"
-if [[ "$mare_bin" != */* ]]; then mare_bin="$(command -v "$mare_bin")"; fi
-[[ -x "$mare_bin" ]] || { printf 'Set MARE_BIN to an existing mare executable\n' >&2; exit 1; }
+. "$repo_root/tests/e2e-init.sh"
 tmp_root="$(mktemp -d "${TMPDIR:-/tmp}/mare-goal-e2e.XXXXXX")"
 trap 'rm -rf "$tmp_root"' EXIT
 mkdir -p "$tmp_root/package/plugins" "$tmp_root/home/config" "$tmp_root/work"

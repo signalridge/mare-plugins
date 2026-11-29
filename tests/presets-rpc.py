@@ -6,7 +6,8 @@ import pathlib
 import queue
 import subprocess
 import sys
-import threading
+
+from rpc_helpers import send_rpc_message, start_line_reader
 
 binary, work = sys.argv[1:]
 capture = pathlib.Path(os.environ["PRESETS_CAPTURE"])
@@ -28,18 +29,7 @@ pathlib.Path(os.environ["MARE_FAUX_SCRIPT"]).write_text(
     encoding="utf-8",
 )
 process = subprocess.Popen([binary, "--rpc", "-C", work], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
-lines = queue.Queue()
-
-
-def _read_stdout():
-    while True:
-        line = process.stdout.readline()
-        lines.put(line)
-        if not line:
-            break
-
-
-threading.Thread(target=_read_stdout, daemon=True).start()
+lines = start_line_reader(process.stdout)
 sequence = 0
 choice = "review"
 expected_default = "review"
@@ -48,8 +38,7 @@ seen_staged = False
 
 
 def send(message):
-    process.stdin.write((json.dumps(message) + "\n").encode())
-    process.stdin.flush()
+    send_rpc_message(process, message)
 
 
 def call(method, params):

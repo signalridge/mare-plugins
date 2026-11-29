@@ -32,17 +32,6 @@ local service_factory = require("goal.service")
 local display_factory = require("goal.display")
 local policy_mod = require("goal.policy")
 
-local function copy(v)
-	if type(v) ~= "table" then
-		return v
-	end
-	local out = {}
-	for k, x in pairs(v) do
-		out[k] = copy(x)
-	end
-	return out
-end
-
 local function make_goal(id)
 	return {
 		id = id or "goal",
@@ -191,7 +180,7 @@ describe("goal", function()
 		expect.truthy(folded)
 
 		local function rejects(change)
-			local g = copy(base)
+			local g = support.copy_table(base)
 			change(g)
 			local ok = journal.fold(folded, { version = 2, revision = 2, cleared = false, goal = g })
 			expect.falsy(ok)
@@ -256,18 +245,18 @@ describe("goal", function()
 			rejects(change)
 		end
 
-		local done = copy(base)
+		local done = support.copy_table(base)
 		done.status = "complete"
 		done.revision = 2
 		local complete = journal.fold(folded, { version = 2, revision = 2, cleared = false, goal = done })
 		expect.truthy(complete)
 
-		local invalid = copy(done)
+		local invalid = support.copy_table(done)
 		invalid.status = "paused"
 		invalid.revision = 3
 		expect.falsy(journal.fold(complete, { version = 2, revision = 3, cleared = false, goal = invalid }))
 
-		local round = copy(base)
+		local round = support.copy_table(base)
 		round.rounds_started = 1
 		round.audit_rounds = 1
 		round.last_round_id = "round-one"
@@ -282,7 +271,7 @@ describe("goal", function()
 		})
 		expect.truthy(once)
 
-		local twice = copy(round)
+		local twice = support.copy_table(round)
 		twice.rounds_started = 2
 		twice.audit_rounds = 2
 		expect.falsy(journal.fold(once, {
@@ -293,12 +282,12 @@ describe("goal", function()
 			round = { source = "goal", turn_id = "round-one", index = 2, audit_epoch = 1 },
 		}))
 
-		local measured = copy(round)
+		local measured = support.copy_table(round)
 		measured.tokens_used = 10
 		local usage = journal.fold(once, { version = 2, revision = 3, cleared = false, goal = measured })
 		expect.truthy(usage)
 
-		local finished = copy(measured)
+		local finished = support.copy_table(measured)
 		finished.last_finished_round_id = "round-one"
 		finished.time_used_seconds = 1
 		expect.truthy(journal.fold(usage, { version = 2, revision = 4, cleared = false, goal = finished }))
@@ -759,7 +748,7 @@ describe("goal", function()
 		base.max_goal_rounds = 2000
 		local recs = { { version = 2, revision = 1, cleared = false, goal = base } }
 		for i = 1, 1024 do
-			local g = copy(base)
+			local g = support.copy_table(base)
 			g.rounds_started = i
 			g.audit_rounds = i
 			g.last_round_id = "fr-" .. i
@@ -1310,7 +1299,7 @@ describe("goal", function()
 		local pre_compaction = {
 			{ version = 2, revision = 1, cleared = false, goal = make_goal("pre-compact-goal") },
 		}
-		local paused_goal = copy(pre_compaction[1].goal)
+		local paused_goal = support.copy_table(pre_compaction[1].goal)
 		paused_goal.revision = 2
 		paused_goal.status = "paused"
 		paused_goal.updated_at = 2000

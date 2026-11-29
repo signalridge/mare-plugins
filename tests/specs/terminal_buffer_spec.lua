@@ -2,13 +2,8 @@ local describe = mare.test.describe
 local it = mare.test.it
 local expect = mare.test.expect
 
-local function load_lua(path)
-	local src, err = mare.fs.read(path)
-	assert(src, err)
-	return assert(load(src, "@" .. path))()
-end
-
-local Buffer = load_lua("plugins/terminals/lua/terminal/buffer.lua")
+local support = assert(load(mare.fs.read("tests/specs/support.lua"), "@tests/specs/support.lua"))()
+local Buffer = support.load_lua("plugins/terminals/lua/terminal/buffer.lua")
 
 describe("terminal.buffer", function()
 	it("enforces budgets, returns exact delta from cursor, and truncates on UTF-8 boundaries", function()

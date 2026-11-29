@@ -2,14 +2,7 @@
 set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-mare_bin="${MARE_BIN:-$repo_root/../mare/target/debug/mare}"
-if [[ "$mare_bin" != */* ]]; then
-  mare_bin="$(command -v "$mare_bin")"
-fi
-[[ -x "$mare_bin" ]] || {
-  printf 'Set MARE_BIN to an existing mare executable\n' >&2
-  exit 1
-}
+. "$repo_root/tests/e2e-init.sh"
 
 git_clean() {
   env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git "$@"
