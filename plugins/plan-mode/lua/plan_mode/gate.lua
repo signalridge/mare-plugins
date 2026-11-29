@@ -18,18 +18,6 @@ local JOB_TOOLS = {
 	job_kill = true,
 }
 
-local function build_allowed_set(allow_tools)
-	local allowed = {}
-	if type(allow_tools) == "table" then
-		for _, name in ipairs(allow_tools) do
-			if type(name) == "string" then
-				allowed[name] = true
-			end
-		end
-	end
-	return allowed
-end
-
 local function copy_array(list)
 	if type(list) ~= "table" then
 		return nil
@@ -90,12 +78,7 @@ local function is_allowed_tool(list, name)
 	if type(list) ~= "table" or not name then
 		return false
 	end
-	for _, entry in ipairs(list) do
-		if entry == name then
-			return true
-		end
-	end
-	return false
+	return table.find(list, name) ~= nil
 end
 
 return function(cfg, state, options_of, ctx)

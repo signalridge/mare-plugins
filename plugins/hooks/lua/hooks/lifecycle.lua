@@ -1,6 +1,7 @@
 -- Real session lifecycle outputs become source-marked disclosures through the shared writer.
 -- External commands run outside the synchronous participant; commit retries reuse cached data.
 local spill = require("hooks.spill")
+local queue = require("hooks.queue")
 
 return function(ctx, run, register)
 	require("hooks.capability").step(ctx, "SessionStart")
@@ -67,14 +68,7 @@ return function(ctx, run, register)
 	ctx:on("agent/step-committed", function()
 		local state = ctx.agent:step_state("hooks.lifecycle")
 		if state and items then
-			for index, item in ipairs(items) do
-				if item.id == state.last_id then
-					for _ = 1, index do
-						table.remove(items, 1)
-					end
-					break
-				end
-			end
+			queue.remove_committed_prefix(items, state.last_id)
 		end
 	end)
 	ctx.agent:step_participant("hooks.lifecycle", function(previous)

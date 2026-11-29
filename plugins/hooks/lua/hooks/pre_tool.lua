@@ -1,5 +1,7 @@
 -- PreToolUse handler adapter: policy admission + additionalContext disclosure transaction.
 local spill = require("hooks.spill")
+local queue = require("hooks.queue")
+local session_owner = require("hooks.session_owner")
 
 return function(ctx, run, register, turn)
 	local items = {}
@@ -9,17 +11,6 @@ return function(ctx, run, register, turn)
 		while #items > 16 do
 			table.remove(items, 1)
 		end
-	end
-
-	local function session_owner()
-		if not (ctx.session and require("mare_lib").callable(ctx.session.info)) then
-			return nil, nil
-		end
-		local ok, info = pcall(ctx.session.info, ctx.session)
-		if not ok or type(info) ~= "table" then
-			return nil, nil
-		end
-		return info.session_id, info.session_epoch
 	end
 
 	local function prune_other_sessions(cur_id, cur_gen)
@@ -42,7 +33,7 @@ return function(ctx, run, register, turn)
 		if call and call.name == "call_tool" then
 			return nil
 		end
-		local owner_id, owner_gen = session_owner()
+		local owner_id, owner_gen = session_owner(ctx)
 		prune_other_sessions(owner_id, owner_gen)
 		local payload = {
 			cwd = call.cwd or mare.cwd,
@@ -51,7 +42,7 @@ return function(ctx, run, register, turn)
 			tool_use_id = call.id,
 		}
 		local vote = run("PreToolUse", call.name, payload, operation)
-		local cur_id, cur_gen = session_owner()
+		local cur_id, cur_gen = session_owner(ctx)
 		if cur_id ~= owner_id or cur_gen ~= owner_gen then
 			prune_other_sessions(cur_id, cur_gen)
 			return { decision = vote.decision, reason = vote.reason, abort = vote.abort }
@@ -89,7 +80,7 @@ return function(ctx, run, register, turn)
 	end
 
 	ctx.agent:step_participant("hooks.pre_tool", function(previous, step)
-		local cur_id, cur_gen = session_owner()
+		local cur_id, cur_gen = session_owner(ctx)
 		prune_other_sessions(cur_id, cur_gen)
 		if #items == 0 then
 			return
@@ -138,14 +129,7 @@ return function(ctx, run, register, turn)
 	ctx:on("agent/step-committed", function()
 		local state = ctx.agent:step_state("hooks.pre_tool")
 		if state and state.last_id then
-			for index, item in ipairs(items) do
-				if item.id == state.last_id then
-					for _ = 1, index do
-						table.remove(items, 1)
-					end
-					break
-				end
-			end
+			queue.remove_committed_prefix(items, state.last_id)
 		end
 	end)
 

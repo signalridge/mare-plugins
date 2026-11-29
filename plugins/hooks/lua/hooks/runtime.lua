@@ -57,6 +57,7 @@ local function matches_subject(command, event, subject)
 end
 
 local spill = require("hooks.spill")
+local session_owner = require("hooks.session_owner")
 
 local MAX_CONCURRENT_ASYNC_HOOKS = 8
 local MAX_QUEUED_ASYNC_HOOKS = 64
@@ -99,17 +100,6 @@ return function(ctx, commands, turn, state)
 		end
 	end
 
-	local function current_owner()
-		if not (ctx.session and require("mare_lib").callable(ctx.session.info)) then
-			return nil, nil
-		end
-		local ok, info = pcall(ctx.session.info, ctx.session)
-		if not ok or type(info) ~= "table" then
-			return nil, nil
-		end
-		return info.session_id, info.session_epoch
-	end
-
 	local function owner_key(id, gen)
 		return tostring(id or "") .. "\0" .. tostring(gen or "")
 	end
@@ -118,7 +108,7 @@ return function(ctx, commands, turn, state)
 		if disposed then
 			return false
 		end
-		local cur_id, cur_gen = current_owner()
+		local cur_id, cur_gen = session_owner(ctx)
 		return cur_id == expected_id and cur_gen == expected_gen
 	end
 
@@ -142,8 +132,25 @@ return function(ctx, commands, turn, state)
 		end
 	end
 
+	local function rebuild_async_queue(keep_job)
+		local kept = {}
+		local kept_tail, kept_bytes = 0, 0
+		for i = async_head, async_tail do
+			local job = async_queue[i]
+			async_queue[i] = nil
+			if job and keep_job(job) then
+				kept_tail = kept_tail + 1
+				kept[kept_tail] = job
+				kept_bytes = kept_bytes + (job.payload_bytes or 0)
+			end
+		end
+		async_queue = kept
+		async_head, async_tail = 1, kept_tail
+		async_queued_count, async_queued_bytes = kept_tail, kept_bytes
+	end
+
 	local function rotate_session_token()
-		local cur_id, cur_gen = current_owner()
+		local cur_id, cur_gen = session_owner(ctx)
 		local key = owner_key(cur_id, cur_gen)
 		if current_session_key == nil then
 			current_session_key = key
@@ -157,20 +164,9 @@ return function(ctx, commands, turn, state)
 			pcall(session_token.cancel, session_token)
 			session_token = lifetime and lifetime:child() or nil
 		end
-		local kept = {}
-		local kept_tail, kept_bytes = 0, 0
-		for i = async_head, async_tail do
-			local job = async_queue[i]
-			async_queue[i] = nil
-			if job and job.owner_id == cur_id and job.owner_gen == cur_gen and active_command_set[job.command] then
-				kept_tail = kept_tail + 1
-				kept[kept_tail] = job
-				kept_bytes = kept_bytes + (job.payload_bytes or 0)
-			end
-		end
-		async_queue = kept
-		async_head, async_tail = 1, kept_tail
-		async_queued_count, async_queued_bytes = kept_tail, kept_bytes
+		rebuild_async_queue(function(job)
+			return job.owner_id == cur_id and job.owner_gen == cur_gen and active_command_set[job.command]
+		end)
 		for run_id, item in pairs(active_runs) do
 			if item.async and (item.owner_id ~= cur_id or item.owner_gen ~= cur_gen) then
 				active_runs[run_id] = nil
@@ -182,11 +178,7 @@ return function(ctx, commands, turn, state)
 	local function copy_array(list)
 		local out = mare.json and type(mare.json.array) == "function" and mare.json.array({}) or {}
 		for i, item in ipairs(list) do
-			local row = {}
-			for k, v in pairs(item) do
-				row[k] = v
-			end
-			out[i] = row
+			out[i] = table.copy(item)
 		end
 		return out
 	end
@@ -638,20 +630,9 @@ return function(ctx, commands, turn, state)
 			next_set[cmd] = true
 		end
 		active_command_set = next_set
-		local kept = {}
-		local kept_tail, kept_bytes = 0, 0
-		for i = async_head, async_tail do
-			local job = async_queue[i]
-			async_queue[i] = nil
-			if job and active_command_set[job.command] then
-				kept_tail = kept_tail + 1
-				kept[kept_tail] = job
-				kept_bytes = kept_bytes + (job.payload_bytes or 0)
-			end
-		end
-		async_queue = kept
-		async_head, async_tail = 1, kept_tail
-		async_queued_count, async_queued_bytes = kept_tail, kept_bytes
+		rebuild_async_queue(function(job)
+			return active_command_set[job.command]
+		end)
 		ensure_async_dispatcher()
 	end
 
@@ -726,7 +707,7 @@ return function(ctx, commands, turn, state)
 					if not expected_hash and state and state.current_hash then
 						expected_hash = state.current_hash(command)
 					end
-					local owner_id, owner_gen = current_owner()
+					local owner_id, owner_gen = session_owner(ctx)
 					local payload, env = build_invocation(command, event, fields)
 					local queued_ok, queue_err = schedule_async({
 						command = command,

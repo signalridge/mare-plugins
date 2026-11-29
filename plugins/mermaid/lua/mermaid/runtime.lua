@@ -309,28 +309,23 @@ return function(ctx, cfg)
 		}
 		local started, execution_info = false, nil
 		local function state(c, phase, definition)
-			if owner.ephemeral then
-				if phase == "started" then
-					started, execution_info =
-						true, { side_effect = definition.side_effect, idempotent = definition.idempotent }
+			if not owner.ephemeral then
+				local ok, saved, err = pcall(ctx.session.record_tool_state, ctx.session, {
+					tool_call_id = c.id,
+					name = c.name,
+					state = phase,
+					side_effect = definition.side_effect,
+					idempotent = definition.idempotent,
+					durable = phase ~= "completed",
+					cancel = phase ~= "completed" and job_cancel or nil,
+					session_id = owner.session_id,
+					session_epoch = owner.session_epoch,
+				})
+				if not ok or not saved then
+					local detail = not ok and (require("mare_lib").error_message(saved) or saved)
+						or (require("mare_lib").error_message(err) or err)
+					return nil, detail or "Mermaid execution state was not acknowledged"
 				end
-				return true
-			end
-			local ok, saved, err = pcall(ctx.session.record_tool_state, ctx.session, {
-				tool_call_id = c.id,
-				name = c.name,
-				state = phase,
-				side_effect = definition.side_effect,
-				idempotent = definition.idempotent,
-				durable = phase ~= "completed",
-				cancel = phase ~= "completed" and job_cancel or nil,
-				session_id = owner.session_id,
-				session_epoch = owner.session_epoch,
-			})
-			if not ok or not saved then
-				local detail = not ok and (require("mare_lib").error_message(saved) or saved)
-					or (require("mare_lib").error_message(err) or err)
-				return nil, detail or "Mermaid execution state was not acknowledged"
 			end
 			if phase == "started" then
 				started, execution_info =
