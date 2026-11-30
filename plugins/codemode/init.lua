@@ -111,7 +111,15 @@ return {
 				or "bounded, fresh capability VM (state is not retained between runs except via store/load)"
 			local timeout_desc = cfg.timeout_ms == false and "disabled by default"
 				or ("defaults to " .. tostring(cfg.timeout_ms) .. " ms")
-			return ('Execute Lua text in a %s. Only explicit outputs and return values reach the model; long scripts yield a cell ID for codemode_wait. Await pending tool calls and timers before the script ends; unfinished calls and timers are cancelled when the run finishes. Optionally start input with a first-line pragma `-- @exec: {"yield_time_ms": 10000, "max_output_tokens": 10000}` (`yield_time_ms` defaults to 10000 ms; `max_output_tokens` defaults to 10000 tokens; `timeout_ms` %s, or `false` to disable). Call tools with tools[name](arguments); filter ALL_TOOLS by name/description and call describe_tool(name) for schemas. json.null and json.array() preserve JSON null and empty arrays. No file/network/process access except through separately authorized tools. Tool failures raise errors (use pcall). Calls already made are not rolled back. Use parallel(calls,{settled=true}) for safe batches; mutating calls run alone. text/image/audio/generatedImage/exit, notify/yield_control, and session-local store/load are available. setTimeout/clearTimeout and sleep use bounded run-local timers.'):format(
+			return ([[Execute Lua text in a %s. Only explicit outputs and return values reach the model; long scripts yield a cell ID for codemode_wait. Await pending tool calls and timers before the script ends; unfinished calls and timers are cancelled when the run finishes. Optionally start input with a first-line pragma `-- @exec: {"yield_time_ms": 10000, "max_output_tokens": 10000}` (`yield_time_ms` defaults to 10000 ms; `max_output_tokens` defaults to 10000 tokens; `timeout_ms` %s, or `false` to disable). Call tools with tools[name](arguments); filter ALL_TOOLS by name/description and call describe_tool(name) for schemas. json.null and json.array() preserve JSON null and empty arrays. No file/network/process access except through separately authorized tools. Tool failures raise errors (use pcall). Calls already made are not rolled back. `parallel(calls, opts)` takes an array of `{ name = "<tool name>", arguments = { ... } }` objects, not Lua callbacks; use it only for independent calls that are safe to run concurrently (mutating calls run alone), e.g.:
+```lua
+local results = parallel({
+  { name = "ls", arguments = { path = "." } },
+  { name = "read", arguments = { path = "README.md", limit = 5 } },
+}, { settled = true })
+text(results)
+```
+text/image/audio/generatedImage/exit, notify/yield_control, and session-local store/load are available. setTimeout/clearTimeout and sleep use bounded run-local timers.]]):format(
 				vm_kind,
 				timeout_desc
 			)

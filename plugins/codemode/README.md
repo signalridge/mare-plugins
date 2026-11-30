@@ -4,7 +4,7 @@ Executes bounded Lua scripts inside Mare capability cells (`ctx.cells`), letting
 
 ## Tools
 
-- `codemode`: required `input` (`string`, 1..65536 bytes, optionally starting with a first-line `-- @exec: {...}` pragma); optional `yield_time_ms` (`0..600000`, default `10000` ms), `max_output_tokens` (`0..1000000`, default `10000`), and `timeout_ms` (`1..600000` or `false` to disable). Long-running scripts yield early with a `cell_id`.
+- `codemode`: required `input` (`string`, 1..65536 bytes, optionally starting with a first-line `-- @exec: {...}` pragma); optional `yield_time_ms` (`0..600000`, default `10000` ms), `max_output_tokens` (`0..1000000`, default `10000`), and `timeout_ms` (`1..600000` or `false` to disable). Long-running scripts yield early with a `cell_id`. Inside a script, `parallel(calls, opts)` takes an array of `{ name = "<tool name>", arguments = { ... } }` descriptors (not Lua callbacks), with optional `{ settled = true }` for independent concurrent calls.
 - `codemode_wait`: required `cell_id` (`string`); optional `yield_time_ms` (`0..600000`, default `10000` ms), `max_output_tokens` (`0..1000000`, default `10000`), and `terminate` (`boolean`, `true` cancels the cell and confirms cleanup).
 
 ## Command and Lua service
