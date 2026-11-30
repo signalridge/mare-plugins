@@ -329,6 +329,9 @@ describe("codemode", function()
 		expect.eq(tools.codemode_wait.summary({ cell_id = "c1" }), "codemode_wait(c1)")
 		expect.eq(type(tools.codemode.description), "function")
 		expect.truthy(tools.codemode.description():find("retained capability VM", 1, true))
+		expect.truthy(tools.codemode.description():find('{ name = "<tool name>", arguments = { ... } }', 1, true))
+		expect.truthy(tools.codemode.description():find("not Lua callbacks", 1, true))
+		expect.truthy(tools.codemode.description():find("{ settled = true }", 1, true))
 		retains_state = false
 		expect.truthy(tools.codemode.description():find("fresh capability VM", 1, true))
 		retains_state = true
