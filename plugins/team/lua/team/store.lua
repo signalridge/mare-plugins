@@ -45,6 +45,7 @@ function M.create(ctx, cfg, svc, on_change)
 		fault = nil,
 		journal_flushed_seq = 0,
 	}
+	local restore_seq = 0
 
 	-- FIFO mutex queue with cancellation removal & wakeup handoff.
 	local locked = false
@@ -542,36 +543,61 @@ function M.create(ctx, cfg, svc, on_change)
 		return res.rec, res.view
 	end
 
-	local function sync_from_disk_readonly()
-		local ok_q = acquire_queue()
-		if not ok_q then
-			return
+	local function mem_stamp_now()
+		return ("%d:%d:%d"):format(restore_seq, S.board.board_gen or 1, S.board.journal_seq or 0)
+	end
+
+	local function disk_stamp_for(mirror_path)
+		if not mirror_path then
+			return "none"
 		end
-		local _guard <close> = setmetatable({}, {
-			__close = function()
-				release_queue()
-			end,
-		})
+		local st = mare and mare.fs and type(mare.fs.stat) == "function" and mare.fs.stat(mirror_path) or nil
+		if not st then
+			return "missing:" .. mirror_path
+		end
+		local id = mare and mare.fs and type(mare.fs.identity) == "function" and mare.fs.identity(mirror_path) or nil
+		return table.concat({
+			tostring(id or ""),
+			tostring(st.size or ""),
+			tostring(st.mtime or ""),
+			tostring(st.ctime or ""),
+		}, ":")
+	end
+
+	local function sync_from_disk_readonly_locked()
 		local info = session_info()
-		in_host(function()
+		local ok_sync, stamp_or_err = in_host(function()
 			local mirror_path, mirror_sid = resolve_shared_context(info)
 			if not mirror_path then
-				return
+				return true, "none"
 			end
 			if mare and mare.fs and type(mare.fs.exists) == "function" and not mare.fs.exists(mirror_path) then
-				return
+				return true, "missing:" .. mirror_path
 			end
-			with_file_lock(mirror_path, nil, function()
-				local doc = read_disk_locked(mirror_path, mirror_sid)
+			return with_file_lock(mirror_path, nil, function()
+				local doc, r_err = read_disk_locked(mirror_path, mirror_sid)
+				if r_err then
+					return nil, r_err
+				end
 				if doc then
 					S.board = apply_disk_doc_to(S.board, doc)
 				end
+				return true, disk_stamp_for(mirror_path)
 			end)
 		end)
+		if ok_sync ~= true then
+			return false, nil
+		end
+		return true, stamp_or_err
 	end
 
 	function S.cached_snapshot(opts)
-		return board_mod.snapshot(S.board, opts, now_ms())
+		return board_mod.snapshot(S.board, opts, now_ms()), mem_stamp_now()
+	end
+
+	function S.snapshot_stamp()
+		local mirror_path = resolve_shared_context(session_info())
+		return mem_stamp_now(), disk_stamp_for(mirror_path)
 	end
 
 	function S.restore()
@@ -584,6 +610,7 @@ function M.create(ctx, cfg, svc, on_change)
 				release_queue()
 			end,
 		})
+		restore_seq = restore_seq + 1
 		S.fault = nil
 		S.journal_flushed_seq = 0
 
@@ -664,8 +691,18 @@ function M.create(ctx, cfg, svc, on_change)
 	end
 
 	function S.list(opts)
-		sync_from_disk_readonly()
-		return board_mod.snapshot(S.board, opts, now_ms())
+		local ok_q = acquire_queue()
+		if not ok_q then
+			return board_mod.snapshot(S.board, opts, now_ms()), mem_stamp_now(), nil, true
+		end
+		local _guard <close> = setmetatable({}, {
+			__close = function()
+				release_queue()
+			end,
+		})
+		local ok_sync, disk_stamp = sync_from_disk_readonly_locked()
+		local snap = board_mod.snapshot(S.board, opts, now_ms())
+		return snap, mem_stamp_now(), (ok_sync and disk_stamp or nil), true
 	end
 
 	function S.create(args, cancel)

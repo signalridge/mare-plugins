@@ -12,12 +12,12 @@ local view = require("todo.view")
 
 describe("todo", function()
 	local events, tool, section, widget, cmd
-	local info, records, writes, invalidations
+	local info, records, writes, invalidations, tool_invalidations
 	local fail, switch_during_write
 	local activity_provider, provided
 	local last_select, last_notice
 	local orig_select, orig_notify, orig_mode
-	local ctx
+	local ctx, live_cfg
 
 	local function put(content)
 		return tool.execute({ todos = mare.json.array({ { content = content, status = "pending" } }) })
@@ -26,7 +26,7 @@ describe("todo", function()
 	before_each(function()
 		events, tool, section, widget, cmd = {}, nil, nil, nil, nil
 		info = { session_epoch = "one", readonly = false }
-		records, writes, invalidations = {}, 0, 0
+		records, writes, invalidations, tool_invalidations = {}, 0, 0, 0
 		fail, switch_during_write = false, false
 		activity_provider, provided = nil, nil
 		last_select, last_notice = nil, nil
@@ -51,6 +51,9 @@ describe("todo", function()
 			tools = {
 				register = function(_, _, def)
 					tool = def
+				end,
+				invalidate = function()
+					tool_invalidations = tool_invalidations + 1
 				end,
 			},
 			context = {
@@ -99,7 +102,8 @@ describe("todo", function()
 				events[name] = fn
 			end,
 		}
-		plugin.apply(ctx, { allow_parallel_in_progress = false })
+		live_cfg = { allow_parallel_in_progress = false }
+		plugin.apply(ctx, live_cfg)
 	end)
 
 	after_each(function()
@@ -363,5 +367,34 @@ describe("todo", function()
 		expect.eq(provided.snapshot().todos, mare.json.null)
 		expect.falsy(section.text():find("session-a-task", 1, true))
 		expect.truthy(#logs >= 1)
+	end)
+
+	it("keeps todo_write description synchronized with live allow_parallel_in_progress updates", function()
+		local function eval_desc()
+			if type(tool.description) == "function" then
+				return tool.description({}, "replace")
+			end
+			return tool.description
+		end
+
+		expect.eq(type(tool.description), "function")
+		expect.match(eval_desc(), "Keep at most one step in_progress")
+
+		local before_inv = tool_invalidations
+		live_cfg.allow_parallel_in_progress = true
+		events["option/changed"]({ name = "plugins.todo.allow_parallel_in_progress", value = true })
+		expect.eq(tool_invalidations, before_inv + 1)
+		expect.match(eval_desc(), "Mark all actively worked steps in_progress")
+
+		live_cfg.allow_parallel_in_progress = false
+		events["option/changed"]({ name = "plugins.todo.allow_parallel_in_progress", value = false })
+		expect.eq(tool_invalidations, before_inv + 2)
+		expect.match(eval_desc(), "Keep at most one step in_progress")
+
+		-- Stale notification carrying value = true must not overwrite live_cfg == false.
+		events["option/changed"]({ name = "plugins.todo.allow_parallel_in_progress", value = true })
+		expect.eq(live_cfg.allow_parallel_in_progress, false)
+		expect.eq(tool_invalidations, before_inv + 3)
+		expect.match(eval_desc(), "Keep at most one step in_progress")
 	end)
 end)

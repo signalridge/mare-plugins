@@ -116,9 +116,30 @@ local function make_items(tasks, filter_fn, now)
 	return items, mapped
 end
 
+local function index_tasks(snap)
+	local by_id = {}
+	for _, lt in ipairs(snap and snap.tasks or {}) do
+		by_id[lt.id] = lt
+	end
+	return by_id
+end
+
 function M.build_inspector(store)
-	local snap = store.list()
+	local has_stamp = type(store.snapshot_stamp) == "function"
+	local function load_from_list()
+		local next_snap, next_mem, next_disk, sync_known = store.list()
+		if not has_stamp then
+			return next_snap, nil, nil
+		end
+		if sync_known then
+			return next_snap, next_mem, next_disk
+		end
+		local fb_mem, fb_disk = store.snapshot_stamp()
+		return next_snap, fb_mem, fb_disk
+	end
+	local snap, loaded_mem_stamp, loaded_disk_stamp = load_from_list()
 	local now = now_ms()
+	local by_id = index_tasks(snap)
 	local tabs_def = {
 		{
 			name = "All",
@@ -174,11 +195,40 @@ function M.build_inspector(store)
 				return nil
 			end
 			local cur_now = now_ms()
-			local live_snap = store.list()
-			for _, lt in ipairs(live_snap.tasks) do
-				if lt.id == item.id then
-					return M.preview_node(lt, cur_now)
+			local lt
+			if has_stamp then
+				local cur_mem, cur_disk = store.snapshot_stamp()
+				local cached_task = by_id[item.id]
+				local lease_crossed = cached_task ~= nil
+					and cached_task.status == "in_progress"
+					and cached_task.owner ~= nil
+					and cached_task.lease_expires_at_ms ~= nil
+					and ((cur_now >= cached_task.lease_expires_at_ms) ~= (cached_task.lease_stale == true))
+				if cur_disk ~= loaded_disk_stamp then
+					snap, loaded_mem_stamp, loaded_disk_stamp = load_from_list()
+					by_id = index_tasks(snap)
+				elseif cur_mem ~= loaded_mem_stamp or lease_crossed then
+					if store.cached_snapshot then
+						local next_snap, next_mem = store.cached_snapshot()
+						snap = next_snap
+						loaded_mem_stamp = next_mem ~= nil and next_mem or cur_mem
+					else
+						snap, loaded_mem_stamp, loaded_disk_stamp = load_from_list()
+					end
+					by_id = index_tasks(snap)
 				end
+				lt = by_id[item.id]
+			else
+				local live_snap = store.list()
+				for _, task in ipairs(live_snap.tasks) do
+					if task.id == item.id then
+						lt = task
+						break
+					end
+				end
+			end
+			if lt then
+				return M.preview_node(lt, cur_now)
 			end
 			return mare.ui.Line({
 				mare.ui.Span(("Task %s is no longer on the board."):format(tostring(item.id))):hl("MareDim"),

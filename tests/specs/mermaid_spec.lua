@@ -691,4 +691,105 @@ describe("mermaid", function()
 		expect.eq(real_plugin_fiber.state, cordis.FiberState.DISPOSED)
 		expect.eq(real_root.fiber.state, cordis.FiberState.DISPOSED)
 	end)
+
+	it("honors explicit renderer command ahead of Windows PATH cli.js discovery", function()
+		local Adapter = require("mermaid.adapter")
+		local tmp_dir = mare.paths.state .. "/mermaid-win-cli-" .. mare.crypto.random_hex(4)
+		local cli_dir = tmp_dir .. "/node_modules/@mermaid-js/mermaid-cli/src"
+		mare.fs.mkdir(cli_dir)
+		local cli_js = cli_dir .. "/cli.js"
+		mare.fs.write(cli_js, "// fake cli.js\n")
+
+		local probe_js = [=[
+const vm = require('node:vm');
+const path = require('node:path');
+const { EventEmitter } = require('node:events');
+const code = process.env.MARE_ADAPTER_SRC;
+const fakeDir = process.env.MARE_FAKE_PATH;
+const cliJs = process.env.MARE_CLI_JS;
+
+function runCase(renderer, entry) {
+  let captured = null;
+  const stdin = new EventEmitter();
+  const stdout = { write: () => {} };
+  const stderr = { write: () => {} };
+  const fakeProcess = {
+    platform: 'win32',
+    execPath: '/fake/node.exe',
+    argv: ['node', renderer, entry],
+    env: { PATH: fakeDir },
+    stdin,
+    stdout,
+    stderr,
+    on: () => {},
+    exitCode: 0,
+  };
+  const fakeChild = {
+    stdout: new EventEmitter(),
+    stderr: new EventEmitter(),
+    stdin: { on: () => {}, end: () => {
+      fakeChild.stdout.emit('data', Buffer.from('12.0.0\n'));
+      fakeChild.emit('close', 0, null);
+    }},
+    on: (ev, fn) => { fakeChild['on_' + ev] = fn; },
+    kill: () => {},
+  };
+  fakeChild.on = function(ev, fn) {
+    EventEmitter.prototype.on.call(this, ev, fn);
+    return this;
+  };
+  const sandbox = {
+    require: (id) => {
+      if (id === 'node:child_process') {
+        return {
+          spawn: (exe, args) => {
+            if (!captured) captured = { exe, args };
+            throw new Error('stop_after_spawn');
+          },
+        };
+      }
+      return require(id);
+    },
+    process: fakeProcess,
+    Buffer,
+    setTimeout,
+    clearTimeout,
+  };
+  vm.runInNewContext(code, sandbox);
+  stdin.emit('data', Buffer.from(JSON.stringify({
+    source: 'graph TD\nA-->B',
+    profile: { size_px: 256, scale: 1, theme: 'dark', background: '#000000' },
+    timeout_ms: 5000,
+    max_heap_mb: 512,
+  })));
+  stdin.emit('end');
+  return new Promise((resolve) => setImmediate(() => resolve(captured)));
+}
+
+(async () => {
+  const explicitCmd = await runCase('C:\\tools\\custom-mmdc.exe', '');
+  const defaultMmdc = await runCase('mmdc', '');
+  const explicitEntry = await runCase('C:\\tools\\custom-mmdc.exe', 'C:\\custom\\cli.js');
+  process.stdout.write(JSON.stringify({ explicitCmd, defaultMmdc, explicitEntry, cliJs }));
+})();
+]=]
+		local res = mare.proc.run({
+			cmd = "node",
+			args = { "-e", probe_js },
+			env = {
+				MARE_ADAPTER_SRC = Adapter,
+				MARE_FAKE_PATH = tmp_dir,
+				MARE_CLI_JS = cli_js,
+			},
+			timeout_ms = 5000,
+		})
+		mare.fs.remove(tmp_dir, true)
+		expect.truthy(res and res.success, res and res.stderr or "node failed")
+		local out = mare.json.decode(res.stdout)
+		expect.eq(out.explicitCmd.exe, "C:\\tools\\custom-mmdc.exe")
+		expect.eq(out.defaultMmdc.exe, "/fake/node.exe")
+		expect.eq(out.defaultMmdc.args[1], cli_js)
+		expect.eq(out.explicitEntry.exe, "/fake/node.exe")
+		expect.eq(out.explicitEntry.args[1], "C:\\custom\\cli.js")
+	end)
 end)

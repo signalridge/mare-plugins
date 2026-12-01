@@ -102,11 +102,15 @@ return {
 			end
 			return ctx:on(event, fn)
 		end
+		local state = require("hooks.state").new()
+		if cfg.enabled == false then
+			require("hooks.commands")(ctx, commands, state)
+			return
+		end
 		local turn_id = ""
 		ctx:on("turn/started", function(event)
 			turn_id = event.turn_id or ""
 		end)
-		local state = require("hooks.state").new()
 		local turn = function()
 			if ctx.agent and require("mare_lib").callable(ctx.agent.get) then
 				return (ctx.agent:get() or {}).turn_id or ""
@@ -114,15 +118,19 @@ return {
 			return turn_id
 		end
 		local run, sync_runtime = require("hooks.runtime")(ctx, commands, turn, state)
-		require("hooks.commands")(ctx, commands, state)
-		require("hooks.pre_tool")(ctx, run, on_budget, turn)
 		local mounted = {}
 		local function sync_adapters()
 			local needed = {}
 			for _, command in ipairs(commands) do
-				if not command.unsupported_type or command.decision_event then
+				local active = (command.unsupported_type and command.decision_event == true)
+					or (not command.unsupported_type and state.is_enabled(command))
+				if active then
 					needed[command.event] = true
 				end
+			end
+			if needed.PreToolUse and not mounted.PreToolUse then
+				mounted.PreToolUse = true
+				require("hooks.pre_tool")(ctx, run, on_budget, turn)
 			end
 			if needed.SessionEnd and not mounted.SessionEnd then
 				mounted.SessionEnd = true
@@ -156,6 +164,7 @@ return {
 				require("hooks.permission")(ctx, run, on_budget)
 			end
 		end
+		require("hooks.commands")(ctx, commands, state, sync_adapters)
 		sync_adapters()
 		ctx:on("trust/changed", function(ev)
 			local trusted = mare.trusted == true

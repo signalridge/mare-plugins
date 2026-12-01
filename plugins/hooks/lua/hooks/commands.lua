@@ -74,9 +74,14 @@ local function inactive_rejection(cmd)
 	}
 end
 
-return function(ctx, commands, state)
+return function(ctx, commands, state, on_state_change)
 	if not ctx.commands or not require("mare_lib").callable(ctx.commands.register) then
 		return
+	end
+	local function notify_state_change()
+		if type(on_state_change) == "function" then
+			on_state_change()
+		end
 	end
 	ctx.commands:register("hooks", {
 		description = "List, inspect, and toggle configured hooks",
@@ -99,12 +104,15 @@ return function(ctx, commands, state)
 				end
 				if action == "toggle" then
 					local enabled = state.toggle(cmd)
+					notify_state_change()
 					notify("Hook " .. cmd.label .. (enabled and " enabled" or " disabled"), "info")
 				elseif action == "enable" then
 					state.set_enabled(cmd, true)
+					notify_state_change()
 					notify("Hook " .. cmd.label .. " enabled", "info")
 				elseif action == "disable" then
 					state.set_enabled(cmd, false)
+					notify_state_change()
 					notify("Hook " .. cmd.label .. " disabled", "info")
 				elseif action == "trust" then
 					local ok, hash_or_err = state.trust(cmd, true)
@@ -161,6 +169,7 @@ return function(ctx, commands, state)
 				return rej
 			end
 			local enabled = state.toggle(chosen)
+			notify_state_change()
 			notify("Hook " .. chosen.label .. (enabled and " enabled" or " disabled"), "info")
 			return { status = "completed" }
 		end,

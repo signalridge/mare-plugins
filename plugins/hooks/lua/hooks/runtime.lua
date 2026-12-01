@@ -1,61 +1,5 @@
 -- Both dialects share process, matching and failure rules; adapters own event semantics.
-local TOOL_ALIAS_GROUPS = {
-	{ "bash", "Bash", "shell", "exec_command", "run_command" },
-	{ "read", "Read", "read_file", "view_file" },
-	{ "edit", "Edit", "edit_file", "apply_patch", "MultiEdit" },
-	{ "write", "Write", "write_file", "create_file" },
-	{ "glob", "Glob", "find_by_name", "list_dir" },
-	{ "grep", "Grep", "grep_search", "search" },
-	{ "web_fetch", "WebFetch", "fetch" },
-	{ "web_search", "WebSearch", "search_web" },
-}
-local TOOL_ALIASES = {}
-local CLAUDE_TOOL_NAMES = {}
-for _, group in ipairs(TOOL_ALIAS_GROUPS) do
-	local canonical = group[2]
-	for _, name in ipairs(group) do
-		TOOL_ALIASES[name] = group
-		if name ~= "MultiEdit" then
-			CLAUDE_TOOL_NAMES[name] = canonical
-		end
-	end
-end
-
-local function matches_single(command, target)
-	if command.literal then
-		-- exact alternatives split on "|", empty ones included
-		for alternative in (command.matcher .. "|"):gmatch("([^|]*)|") do
-			if alternative == target then
-				return true
-			end
-		end
-		return false
-	elseif command.regex then
-		return command.regex:is_match(target)
-	end
-	return true
-end
-
-local function matches_subject(command, event, subject)
-	if command.matcher == nil or command.matcher == "" or command.matcher == "*" then
-		return true
-	end
-	if matches_single(command, subject) then
-		return true
-	end
-	if event == "PreToolUse" or event == "PostToolUse" or event == "PermissionRequest" then
-		local aliases = TOOL_ALIASES[subject]
-		if aliases then
-			for _, alias in ipairs(aliases) do
-				if alias ~= subject and matches_single(command, alias) then
-					return true
-				end
-			end
-		end
-	end
-	return false
-end
-
+local matcher_mod = require("hooks.matcher")
 local spill = require("hooks.spill")
 local session_owner = require("hooks.session_owner")
 
@@ -84,9 +28,23 @@ return function(ctx, commands, turn, state)
 	local drain_tx, drain_rx
 	local async_initialized = false
 	local active_command_set = {}
-	for _, cmd in ipairs(commands) do
-		active_command_set[cmd] = true
+	local commands_by_event = {}
+	local function index_commands()
+		local next_set = {}
+		local by_event = {}
+		for _, cmd in ipairs(commands) do
+			next_set[cmd] = true
+			local list = by_event[cmd.event]
+			if not list then
+				list = {}
+				by_event[cmd.event] = list
+			end
+			list[#list + 1] = cmd
+		end
+		active_command_set = next_set
+		commands_by_event = by_event
 	end
+	index_commands()
 
 	local function now_ms()
 		if mare.task and type(mare.task.now) == "function" then
@@ -450,7 +408,7 @@ return function(ctx, commands, turn, state)
 			end
 		end
 		if command.source.dialect == "claude-code" and type(payload.tool_name) == "string" then
-			payload.tool_name = CLAUDE_TOOL_NAMES[payload.tool_name] or payload.tool_name
+			payload.tool_name = matcher_mod.CLAUDE_TOOL_NAMES[payload.tool_name] or payload.tool_name
 		end
 		local env = {}
 		if command.source.dialect == "codex" then
@@ -712,11 +670,7 @@ return function(ctx, commands, turn, state)
 	end
 
 	local function sync_commands()
-		local next_set = {}
-		for _, cmd in ipairs(commands) do
-			next_set[cmd] = true
-		end
-		active_command_set = next_set
+		index_commands()
 		rebuild_async_queue(function(job)
 			return active_command_set[job.command]
 		end)
@@ -726,6 +680,10 @@ return function(ctx, commands, turn, state)
 	ensure_async_dispatcher()
 
 	local function dispatch(event, subject, fields, operation)
+		local event_commands = commands_by_event[event]
+		if not event_commands or #event_commands == 0 then
+			return { decision = "allow", decided = false }
+		end
 		rotate_session_token()
 		local final, contexts, seen_handlers = { decision = "allow", decided = false }, {}, {}
 		local observer = event == "Stop"
@@ -734,13 +692,12 @@ return function(ctx, commands, turn, state)
 			or event == "PreCompact"
 			or event == "PostCompact"
 		local sync_commands, async_commands = {}, {}
-		for _, command in ipairs(commands) do
+		for _, command in ipairs(event_commands) do
 			if
-				command.event == event
-				and (not command.unsupported_type or command.decision_event)
+				(not command.unsupported_type or command.decision_event)
 				and (not state or state.is_enabled(command))
 			then
-				local match_ok, matched = pcall(matches_subject, command, event, subject)
+				local match_ok, matched = pcall(matcher_mod.matches, command, event, subject)
 				if not match_ok then
 					local reason = tostring(matched):match("[^\n]+")
 					if observer then

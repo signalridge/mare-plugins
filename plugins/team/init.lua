@@ -520,7 +520,8 @@ return {
 				return unwrap_or_fail(store.create(args, options and options.cancel))
 			end,
 			list = function(_, _, opts)
-				return store.list(normalize_null(opts))
+				local snap = store.list(normalize_null(opts))
+				return snap
 			end,
 			snapshot = function()
 				local PANEL_MAX_PAYLOAD_BYTES = 512 * 1024

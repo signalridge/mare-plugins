@@ -121,10 +121,13 @@ return {
 			end
 			changed(value, explanation)
 		end
-		ctx.tools:register("todo_write", {
-			description = "Replace the COMPLETE task checklist for multi-step work; skip trivial single-step tasks. Mark each task completed promptly. "
+		local function todo_write_description()
+			return "Replace the COMPLETE task checklist for multi-step work; skip trivial single-step tasks. Mark each task completed promptly. "
 				.. (cfg.allow_parallel_in_progress and "Mark all actively worked steps in_progress; use several only when work runs in parallel. " or "Keep at most one step in_progress. ")
-				.. "Use an empty list to clear it. Optionally explain a change to the plan.",
+				.. "Use an empty list to clear it. Optionally explain a change to the plan."
+		end
+		ctx.tools:register("todo_write", {
+			description = todo_write_description,
 			side_effect = "write",
 			idempotent = true,
 			parameters = {
@@ -221,6 +224,13 @@ return {
 			state.collapsed = true
 			changed(nil, nil)
 			restore()
+		end)
+		ctx:on("option/changed", function(ev)
+			if type(ev) == "table" and ev.name == "plugins.todo.allow_parallel_in_progress" then
+				if ctx.tools and require("mare_lib").callable(ctx.tools.invalidate) then
+					pcall(ctx.tools.invalidate, ctx.tools)
+				end
+			end
 		end)
 		ctx:on("turn/started", function(ev)
 			local ev_compat = ev --[[@as { continue?: boolean, notification?: boolean }]]
