@@ -2585,4 +2585,185 @@ describe("plan-mode", function()
 			"deny"
 		)
 	end)
+
+	it(
+		"normalizes blank workflow tool names, handles parent/concurrent invalidation, and prefers live workflow service",
+		function()
+			local make_gate = support.load_lua("plugins/plan-mode/lua/plan_mode/gate.lua")
+			local function new_harness(opts)
+				opts = opts or {}
+				local events = {}
+				local cfg = { enforce = true, allow_tools = opts.allow_tools or {} }
+				local state = {
+					current = function()
+						return { active = true }
+					end,
+				}
+				local options_svc = opts.options_service
+				local workflow_svc = opts.workflow_service
+				local ctx = {
+					on = function(_, ev, fn)
+						events[ev] = events[ev] or {}
+						events[ev][#events[ev] + 1] = fn
+					end,
+				}
+				local gate = make_gate(
+					cfg,
+					state,
+					function()
+						return options_svc
+					end,
+					ctx,
+					function()
+						return workflow_svc
+					end
+				)
+				return {
+					gate = gate,
+					set_workflow_service = function(svc)
+						workflow_svc = svc
+					end,
+					emit = function(ev, payload)
+						for _, fn in ipairs(events[ev] or {}) do
+							fn(payload)
+						end
+					end,
+				}
+			end
+
+			-- 1. Whitespace-only values ("", "   ", "\t\n") normalize to "workflow".
+			for _, blank in ipairs({ "", "   ", "\t\n" }) do
+				local current = blank
+				local h = new_harness({
+					options_service = {
+						get = function(_, keys)
+							assert(type(keys) == "table" and keys.keys == nil)
+							return { ["plugins.workflow.tool_name"] = current }
+						end,
+					},
+				})
+				local deny_default = h.gate.vote({ name = "workflow", arguments = {} }, { side_effect = "external" })
+				expect.eq(deny_default.decision, "deny")
+				expect.eq(deny_default.reason, "Subagents cannot be spawned or steered in plan mode")
+				local allow_blank = h.gate.vote({ name = blank, arguments = {} }, { side_effect = "external" })
+				expect.eq(allow_blank.decision, "allow")
+			end
+
+			-- 2. Parent option invalidation (ev.name == "plugins.workflow") refreshes cached name.
+			local parent_wf = "wf_before_parent"
+			local parent_h = new_harness({
+				options_service = {
+					get = function(_, keys)
+						assert(type(keys) == "table" and keys.keys == nil)
+						return { ["plugins.workflow.tool_name"] = parent_wf }
+					end,
+				},
+			})
+			expect.eq(
+				parent_h.gate.vote({ name = "wf_before_parent", arguments = {} }, { side_effect = "external" }).decision,
+				"deny"
+			)
+			parent_wf = "wf_after_parent"
+			parent_h.emit("option/changed", { name = "plugins.workflow", value = { tool_name = "wf_after_parent" } })
+			expect.eq(
+				parent_h.gate.vote({ name = "wf_after_parent", arguments = {} }, { side_effect = "external" }).decision,
+				"deny"
+			)
+			expect.eq(
+				parent_h.gate.vote({ name = "wf_before_parent", arguments = {} }, { side_effect = "external" }).decision,
+				"allow"
+			)
+
+			-- 3. Concurrent option/changed or reload/completed firing while options:get is in flight
+			--    must prevent stale value write-back via monotonic cache_gen.
+			local conc_wf = "stale_wf"
+			local conc_calls = 0
+			local conc_h
+			conc_h = new_harness({
+				options_service = {
+					get = function()
+						conc_calls = conc_calls + 1
+						if conc_calls == 1 then
+							-- Simulate concurrent option/changed arriving before the in-flight get returns.
+							conc_wf = "fresh_wf"
+							conc_h.emit("option/changed", { name = "plugins.workflow.tool_name", value = "fresh_wf" })
+							return { ["plugins.workflow.tool_name"] = "stale_wf" }
+						end
+						if conc_calls == 2 then
+							-- Simulate concurrent reload/completed arriving while second get is in flight.
+							conc_wf = "reloaded_wf"
+							conc_h.emit("reload/completed", { reloaded = { "workflow" } })
+							return { ["plugins.workflow.tool_name"] = "fresh_wf" }
+						end
+						return { ["plugins.workflow.tool_name"] = conc_wf }
+					end,
+				},
+			})
+			-- First call returns stale value for the in-flight lookup, but must NOT cache "stale_wf".
+			expect.eq(
+				conc_h.gate.vote({ name = "stale_wf", arguments = {} }, { side_effect = "external" }).decision,
+				"deny"
+			)
+			-- Second call re-queries instead of reading cached "stale_wf", hits concurrent reload/completed,
+			-- so it also must NOT cache "fresh_wf".
+			expect.eq(
+				conc_h.gate.vote({ name = "fresh_wf", arguments = {} }, { side_effect = "external" }).decision,
+				"deny"
+			)
+			-- Third call resolves and caches "reloaded_wf", while "stale_wf" and "fresh_wf" revert to normal external.
+			expect.eq(
+				conc_h.gate.vote({ name = "reloaded_wf", arguments = {} }, { side_effect = "external" }).decision,
+				"deny"
+			)
+			expect.eq(
+				conc_h.gate.vote({ name = "stale_wf", arguments = {} }, { side_effect = "external" }).decision,
+				"allow"
+			)
+			expect.eq(
+				conc_h.gate.vote({ name = "fresh_wf", arguments = {} }, { side_effect = "external" }).decision,
+				"allow"
+			)
+
+			-- 4. Reload failure / busy divergence: config committed "renamed_wf", but live workflow service
+			--    still runs with registered "custom_wf" -> gate must follow active registered name ("custom_wf").
+			local cfg_wf = "custom_wf"
+			local live_wf = "custom_wf"
+			local div_h = new_harness({
+				options_service = {
+					get = function()
+						return { ["plugins.workflow.tool_name"] = cfg_wf }
+					end,
+				},
+				workflow_service = {
+					tool_name = function()
+						return live_wf
+					end,
+				},
+			})
+			expect.eq(
+				div_h.gate.vote({ name = "custom_wf", arguments = {} }, { side_effect = "external" }).decision,
+				"deny"
+			)
+
+			-- Config updates to "renamed_wf" and option/changed fires, but workflow reload fails/is busy so live_wf remains "custom_wf".
+			cfg_wf = "renamed_wf"
+			div_h.emit("option/changed", { name = "plugins.workflow.tool_name", value = "renamed_wf" })
+			local still_custom = div_h.gate.vote({ name = "custom_wf", arguments = {} }, { side_effect = "external" })
+			expect.eq(still_custom.decision, "deny")
+			expect.eq(still_custom.reason, "Subagents cannot be spawned or steered in plan mode")
+			local premature_new = div_h.gate.vote({ name = "renamed_wf", arguments = {} }, { side_effect = "external" })
+			expect.eq(premature_new.decision, "allow")
+
+			-- Once workflow finally reloads with "renamed_wf", gate immediately denies "renamed_wf" and allows "custom_wf".
+			live_wf = "renamed_wf"
+			div_h.emit("reload/completed", { reloaded = { "workflow" } })
+			local now_new = div_h.gate.vote({ name = "renamed_wf", arguments = {} }, { side_effect = "external" })
+			expect.eq(now_new.decision, "deny")
+			expect.eq(now_new.reason, "Subagents cannot be spawned or steered in plan mode")
+			expect.eq(
+				div_h.gate.vote({ name = "custom_wf", arguments = {} }, { side_effect = "external" }).decision,
+				"allow"
+			)
+		end
+	)
 end)

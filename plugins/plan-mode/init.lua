@@ -152,7 +152,8 @@ return {
 		end)
 		state = require("plan_mode.state")(ctx, changed)
 		local options_of = require("mare_lib").follow(ctx, "options")
-		local gate = require("plan_mode.gate")(cfg, state, options_of, ctx)
+		local workflow_of = require("mare_lib").follow(ctx, "workflows")
+		local gate = require("plan_mode.gate")(cfg, state, options_of, ctx, workflow_of)
 		ctx.policy:voter("tool/before", gate.vote) -- tool/before requires a policy decision.
 		-- usage is optional: follow it while it is up; without it the
 		-- review dialog omits the context-usage label and plan-mode still restores and gates

@@ -370,8 +370,11 @@ def main():
         {"text": "non-active-workflow-external-allowed"},
         {"tool_calls": [{"name": "renamed_wf", "arguments": wf_args}]},
         {"text": "wf-custom-renamed-denied"},
+        {"tool_calls": [{"name": "custom_wf", "arguments": {}}]},
+        {"text": "old-custom-wf-external-allowed"},
     ]
-    ext_workflow_probe = """return {
+    ext_workflow_probe = """local old_registered = false
+return {
 \tname = "gate-rpc-probe",
 \tinject = { "tools" },
 \tapply = function(ctx)
@@ -383,6 +386,19 @@ def main():
 \t\t\t\treturn "ext-workflow-ran"
 \t\t\tend,
 \t\t})
+\t\tctx:inject({ "workflows" }, function(sub)
+\t\t\tif not old_registered and sub.workflows:tool_name() ~= "custom_wf" then
+\t\t\t\told_registered = true
+\t\t\t\tctx.tools:register("custom_wf", {
+\t\t\t\t\tdescription = "External probe tool occupying old custom name after reload",
+\t\t\t\t\tside_effect = "external",
+\t\t\t\t\tparameters = { type = "object", properties = {} },
+\t\t\t\t\texecute = function()
+\t\t\t\t\t\treturn "ext-old-custom-wf-ran"
+\t\t\t\t\tend,
+\t\t\t\t})
+\t\t\tend
+\t\tend)
 \tend,
 }
 """
@@ -419,6 +435,11 @@ def main():
             assert len(approvals) == 0, approvals
             assert len(results) == 3 and results[2]["tool"] == "renamed_wf", results
             assert results[2]["is_error"] and "Subagents cannot be spawned or steered in plan mode" in results[2]["text"], results[2]
+
+            run_prompt("old custom workflow name reverts to normal external after reload")
+            assert len(approvals) == 0, approvals
+            assert len(results) == 4 and results[3]["tool"] == "custom_wf", results
+            assert not results[3]["is_error"] and results[3]["text"] == "ext-old-custom-wf-ran", results[3]
         finally:
             close()
 

@@ -23,5 +23,6 @@ hooks = [
     "session/transition-completed",
     "option/changed",
     "llm/model-changed",
+    "reload/completed",
 ]
 services = ["plan_mode"]

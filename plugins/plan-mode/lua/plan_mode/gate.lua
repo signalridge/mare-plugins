@@ -81,29 +81,54 @@ local function is_allowed_tool(list, name)
 	return table.find(list, name) ~= nil
 end
 
-return function(cfg, state, options_of, ctx)
+local function normalize_workflow_tool(name)
+	if type(name) == "string" and not name:match("^%s*$") then
+		return name
+	end
+	return "workflow"
+end
+
+return function(cfg, state, options_of, ctx, workflow_of)
 	local lib = require("mare_lib")
+	local cache_gen = 0
 	local cached_workflow_tool
+
+	local function invalidate_workflow_tool()
+		cache_gen = cache_gen + 1
+		cached_workflow_tool = nil
+	end
 
 	if ctx and lib.callable(ctx.on) then
 		ctx:on("option/changed", function(ev)
 			if type(ev) == "table" and (ev.name == "plugins.workflow.tool_name" or ev.name == "plugins.workflow") then
-				cached_workflow_tool = nil
+				invalidate_workflow_tool()
 			end
+		end)
+		ctx:on("reload/completed", function()
+			invalidate_workflow_tool()
 		end)
 	end
 
 	local function workflow_tool_name()
+		local wf = lib.callable(workflow_of) and workflow_of() or nil
+		if wf and lib.callable(wf.tool_name) then
+			local ok, name = pcall(wf.tool_name, wf)
+			if ok and type(name) == "string" and not name:match("^%s*$") then
+				return name
+			end
+		end
 		if cached_workflow_tool then
 			return cached_workflow_tool
 		end
 		local opts = lib.callable(options_of) and options_of() or nil
 		if opts and lib.callable(opts.get) then
+			local gen = cache_gen
 			local ok, values = pcall(opts.get, opts, { "plugins.workflow.tool_name" })
 			if ok and type(values) == "table" then
-				local name = values["plugins.workflow.tool_name"]
-				local resolved = (type(name) == "string" and name ~= "") and name or "workflow"
-				cached_workflow_tool = resolved
+				local resolved = normalize_workflow_tool(values["plugins.workflow.tool_name"])
+				if gen == cache_gen then
+					cached_workflow_tool = resolved
+				end
 				return resolved
 			end
 		end
