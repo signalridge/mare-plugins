@@ -617,4 +617,90 @@ describe("workflow ui", function()
 		expect.truthy(attach_widget.render(80, 20))
 		ap.clear(good_run)
 	end)
+
+	it("renders within the row budget without formatting off-screen agent rows or rebuilding passes", function()
+		local cfg = config.normalize({})
+		local many_run = {
+			run_id = "wf-many",
+			name = "scale",
+			description = "Many agents",
+			status = "running",
+			started_at_ms = 1000,
+			started_clock = mare.task.clock(),
+			total = 60,
+			completed = 10,
+			failed = 0,
+			cancelled = 0,
+			phase_order = { "Work" },
+			phases = { Work = { title = "Work", agents = {} } },
+			agents = {},
+		}
+		for i = 1, 60 do
+			local m = {
+				seq = i,
+				label = "worker-" .. i,
+				phase = "Work",
+				status = i <= 10 and "completed" or "running",
+				tool_calls = 2,
+				preview = "step " .. i,
+				duration_ms = 1000,
+				started_clock = mare.task.clock(),
+			}
+			many_run.agents[#many_run.agents + 1] = m
+			many_run.phases.Work.agents[#many_run.phases.Work.agents + 1] = m
+		end
+
+		local orig_trunc = mare.text.trunc_width
+		local trunc_calls = 0
+		mare.text.trunc_width = function(...)
+			trunc_calls = trunc_calls + 1
+			return orig_trunc(...)
+		end
+		local ok, node = pcall(panel.render_run, many_run, 60, 6, cfg, {
+			term_height = 40,
+			utf8 = true,
+			agents_hint = false,
+		})
+		mare.text.trunc_width = orig_trunc
+		expect.truthy(ok)
+		local decoded = mare.json.decode(mare.json.encode(node))
+		expect.eq(#decoded.items, 6)
+		expect.match(mare.json.encode(decoded), "%+48 more")
+		-- Header (2) + at most keep=3 body rows * cols=2 cells (2) -> well under 20 trunc_width calls.
+		expect.truthy(trunc_calls <= 12, "expected bounded trunc_width calls, got " .. tostring(trunc_calls))
+
+		-- Also verify small_list layout and zero-body-budget (cap=2) skip off-screen formatting.
+		local list_cfg = config.normalize({ panel = { layout = "list", collapse_done = false } })
+		trunc_calls = 0
+		mare.text.trunc_width = function(...)
+			trunc_calls = trunc_calls + 1
+			return orig_trunc(...)
+		end
+		local ok_list, list_node = pcall(panel.render_run, many_run, 80, 5, list_cfg, {
+			term_height = 40,
+			utf8 = true,
+			agents_hint = false,
+		})
+		mare.text.trunc_width = orig_trunc
+		expect.truthy(ok_list)
+		local list_decoded = mare.json.decode(mare.json.encode(list_node))
+		expect.eq(#list_decoded.items, 5)
+		expect.match(mare.json.encode(list_decoded), "%+58 more")
+		expect.truthy(trunc_calls <= 10, "expected bounded list trunc_width calls, got " .. tostring(trunc_calls))
+
+		trunc_calls = 0
+		mare.text.trunc_width = function(...)
+			trunc_calls = trunc_calls + 1
+			return orig_trunc(...)
+		end
+		local ok_tiny, tiny_node = pcall(panel.render_run, many_run, 60, 2, cfg, {
+			term_height = 40,
+			utf8 = true,
+			agents_hint = false,
+		})
+		mare.text.trunc_width = orig_trunc
+		expect.truthy(ok_tiny)
+		expect.eq(#mare.json.decode(mare.json.encode(tiny_node)).items, 2)
+		expect.truthy(trunc_calls <= 2, "expected zero body trunc_width calls at cap=2, got " .. tostring(trunc_calls))
+	end)
 end)

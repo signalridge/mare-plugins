@@ -1,4 +1,5 @@
 local fingerprint = require("hooks.fingerprint")
+local matcher_mod = require("hooks.matcher")
 local EVENTS = {
 	"PreToolUse",
 	"PostToolUse",
@@ -324,6 +325,9 @@ return function(cfg, opts)
 	}, "hooks configuration")
 	optional_boolean(cfg.enabled, "enabled")
 	optional_boolean(cfg.requireTrust, "requireTrust")
+	if cfg.enabled == false then
+		return {}, {}, {}
+	end
 	local is_trusted = (type(opts) == "table" and opts.trusted ~= nil) and (opts.trusted == true)
 		or (mare.trusted == true)
 	local commands, warnings, ui_warnings, id_counts = {}, {}, {}, {}
@@ -485,6 +489,7 @@ return function(cfg, opts)
 				matcher = nil,
 				literal = nil,
 				regex = nil,
+				match_all = true,
 				label = label,
 			}, live_mt)
 		end
@@ -497,25 +502,9 @@ return function(cfg, opts)
 				local matcher = event ~= "Stop" and event ~= "UserPromptSubmit" and group.matcher or nil
 				optional_string(matcher, "matcher")
 				sequence(group.hooks, "group hooks")
-				-- In every dialect: empty or "*" matches everything; a pattern of only [A-Za-z0-9_|] is exact alternatives; anything else is a
-				-- regex (Rust regex syntax, unanchored is_match) - an invalid or unsupported one fails
-				-- startup.
-				local literal = matcher and matcher:match("^[A-Za-z0-9_|]+$")
-				local regex
-				if matcher and matcher ~= "" and matcher ~= "*" and not literal then
-					local re, err = mare.text.regex(matcher)
-					if not re then
-						error(
-							("hooks: %s matcher %q is not a supported regex (%s); lookaround and backreferences are not supported"):format(
-								event,
-								matcher,
-								tostring(err)
-							),
-							0
-						)
-					end
-					regex = re
-				end
+				local compiled_matcher = matcher_mod.compile(matcher, event)
+				local literal = compiled_matcher.literal
+				local regex = compiled_matcher.regex
 				for hi, hook in ipairs(group.hooks) do
 					assert(type(hook) == "table" and not mare.json.is_array(hook), "hook must be an object")
 					local hook_type = hook.type == nil and "command" or hook.type
@@ -559,6 +548,9 @@ return function(cfg, opts)
 							matcher = matcher,
 							literal = literal,
 							regex = regex,
+							match_all = compiled_matcher.match_all,
+							literal_set = compiled_matcher.literal_set,
+							matched_tools = compiled_matcher.matched_tools,
 							label = label,
 						}
 					else
@@ -685,6 +677,9 @@ return function(cfg, opts)
 							matcher = matcher,
 							literal = literal,
 							regex = regex,
+							match_all = compiled_matcher.match_all,
+							literal_set = compiled_matcher.literal_set,
+							matched_tools = compiled_matcher.matched_tools,
 							label = label,
 						}, live_mt)
 					end

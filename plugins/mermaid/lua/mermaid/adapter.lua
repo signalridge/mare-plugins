@@ -11,6 +11,7 @@ const renderer = process.argv[1];
 let entry = process.argv[2];
 function command() {
   if (entry) return [process.execPath, [entry]];
+  if (renderer && renderer !== 'mmdc') return [renderer, []];
   if (process.platform === 'win32') {
     for (const directory of (process.env.PATH || '').split(path.delimiter)) {
       const candidate = path.join(directory,'node_modules','@mermaid-js','mermaid-cli','src','cli.js');

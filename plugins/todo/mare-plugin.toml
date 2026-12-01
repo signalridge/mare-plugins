@@ -9,7 +9,7 @@ license = "MIT"
 [provides]
 tools = ["todo_write"]
 commands = ["/todos"]
-hooks = ["session/changed", "turn/started", "request/ready"]
+hooks = ["session/changed", "turn/started", "request/ready", "option/changed"]
 services = ["todo"]
 
 [web]

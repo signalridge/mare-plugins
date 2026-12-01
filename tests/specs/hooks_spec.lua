@@ -592,19 +592,29 @@ describe("hooks", function()
 		expect.truthy(status_res.summary:find("[ON]", 1, true))
 
 		-- Explicitly disabled unsupported hook on PreToolUse skips enforcement, omits "fail closed", and shows skipped.
-		setup("claude-code")
-		S.config.sources[1].hooks = {
-			PreToolUse = {
+		H.reset()
+		S.config = {
+			sources = {
 				{
-					matcher = "probe",
-					hooks = { { type = "http", url = "https://policy.example.invalid/check", enabled = false } },
+					dialect = "claude-code",
+					hooks = {
+						PreToolUse = {
+							{
+								matcher = "probe",
+								hooks = {
+									{ type = "http", url = "https://policy.example.invalid/check", enabled = false },
+								},
+							},
+						},
+					},
 				},
 			},
 		}
 		plugin.apply(ctx, S.config)
 		expect.eq(#S.notifications, 1)
 		expect.falsy(S.notifications[1].text:find("fail closed", 1, true))
-		expect.eq(vote().decision, "allow")
+		expect.falsy(S.events["tool/before"])
+		expect.falsy(S.participants["hooks.pre_tool"])
 		expect.eq(S.runs, 0)
 		local disabled_status = S.commands_reg.hooks.run("status")
 		expect.truthy(disabled_status.summary:find("[INACTIVE]", 1, true))
@@ -1075,16 +1085,16 @@ describe("hooks", function()
 			S.config = { discover = { mare = true, user = false, project = true } }
 			plugin.apply(ctx, S.config)
 			expect.falsy(S.events["tool/program-result"])
-			expect.eq(
-				S.events["tool/before"]({ id = "b1", name = "bash", cwd = "/actual", arguments = { command = "ls" } }).decision,
-				"allow"
-			)
+			expect.falsy(S.events["tool/before"])
+			expect.falsy(S.participants["hooks.pre_tool"])
 			expect.eq(S.runs, 0)
 
 			-- "Trust and load" immediately discovers project hooks and mounts newly needed adapters.
 			mare.trusted = true
 			S.events["trust/changed"]({ trusted = true })
 			expect.truthy(S.events["tool/program-result"])
+			expect.truthy(S.events["tool/before"])
+			expect.truthy(S.participants["hooks.pre_tool"])
 			expect.eq(
 				S.events["tool/before"]({ id = "b2", name = "bash", cwd = "/actual", arguments = { command = "ls" } }).decision,
 				"allow"
@@ -1446,5 +1456,270 @@ describe("hooks", function()
 		mare.proc.spill_write = orig_spill_write
 		expect.truthy(nested_triggered)
 		expect.eq(stale_denied.decision, "deny")
+	end)
+
+	it("skips unused tool/participant adapters when empty or disabled and precompiles matchers", function()
+		-- 1. Empty config registers no policy voters or step participants.
+		H.reset()
+		S.config = { sources = {}, discover = false }
+		plugin.apply(ctx, S.config)
+		expect.falsy(S.events["tool/before"])
+		expect.falsy(S.events["tool/program-result"])
+		expect.falsy(S.events["tool/approval"])
+		expect.falsy(S.participants["hooks.pre_tool"])
+		expect.falsy(S.participants["hooks.prompts"])
+		expect.falsy(S.participants["hooks.lifecycle"])
+
+		-- 2. Plugin-level enabled = false skips hook activation even when sources are configured.
+		H.reset()
+		S.config = {
+			enabled = false,
+			sources = {
+				{
+					dialect = "claude-code",
+					hooks = {
+						PreToolUse = { { matcher = "Bash", hooks = { { command = "check", timeout = 1 } } } },
+						UserPromptSubmit = { { hooks = { { command = "check", timeout = 1 } } } },
+						SessionStart = { { hooks = { { command = "check", timeout = 1 } } } },
+					},
+				},
+			},
+		}
+		plugin.apply(ctx, S.config)
+		expect.falsy(S.events["tool/before"])
+		expect.falsy(S.events["agent/input-ready"])
+		expect.falsy(S.events["session/started"])
+		expect.falsy(S.participants["hooks.pre_tool"])
+		expect.falsy(S.participants["hooks.prompts"])
+		expect.falsy(S.participants["hooks.lifecycle"])
+
+		-- 3. Selective PostToolUse config does NOT mount hooks.pre_tool participant or tool/before voter.
+		H.reset()
+		S.config = {
+			sources = {
+				{
+					dialect = "claude-code",
+					hooks = {
+						PostToolUse = { { matcher = "Bash", hooks = { { command = "check", timeout = 1 } } } },
+					},
+				},
+			},
+		}
+		plugin.apply(ctx, S.config)
+		expect.truthy(S.events["tool/program-result"])
+		expect.falsy(S.events["tool/before"])
+		expect.falsy(S.participants["hooks.pre_tool"])
+
+		-- 4. Handler-level enabled = false stays unmounted until enabled via /hooks enable.
+		H.reset()
+		S.config = {
+			sources = {
+				{
+					dialect = "claude-code",
+					hooks = {
+						PreToolUse = {
+							{ matcher = "Bash", hooks = { { command = "check", enabled = false, timeout = 1 } } },
+						},
+					},
+				},
+			},
+		}
+		plugin.apply(ctx, S.config)
+		expect.falsy(S.events["tool/before"])
+		expect.falsy(S.participants["hooks.pre_tool"])
+		expect.eq(S.commands_reg.hooks.run("enable 1").status, "completed")
+		expect.truthy(S.events["tool/before"])
+		expect.truthy(S.participants["hooks.pre_tool"])
+
+		-- 5. Literal matchers are precompiled on config load and dispatch avoids per-call string.gmatch.
+		H.reset()
+		S.config = {
+			sources = {
+				{
+					dialect = "claude-code",
+					hooks = {
+						PreToolUse = {
+							{ matcher = "Read|Edit|Bash", hooks = { { command = "check", timeout = 1 } } },
+						},
+					},
+				},
+			},
+		}
+		plugin.apply(ctx, S.config)
+		local orig_gmatch = string.gmatch
+		local gmatch_calls = 0
+		string.gmatch = function(...)
+			gmatch_calls = gmatch_calls + 1
+			return orig_gmatch(...)
+		end
+		local ok_match, vote_res = pcall(function()
+			return S.events["tool/before"]({
+				id = "m1",
+				name = "run_command",
+				cwd = "/actual",
+				arguments = { command = "ls" },
+			})
+		end)
+		string.gmatch = orig_gmatch
+		expect.truthy(ok_match)
+		expect.eq(vote_res.decision, "allow")
+		expect.eq(S.runs, 1)
+		expect.eq(gmatch_calls, 0)
+
+		-- 6. Trust revocation drops project hooks while preserving pending PreToolUse disclosure delivery.
+		H.reset()
+		local files = {
+			["/proj/.mare/hooks.json"] = mare.json.encode({
+				dialect = "claude-code",
+				hooks = {
+					PreToolUse = { { matcher = "Bash", hooks = { { command = "check", timeout = 1 } } } },
+				},
+			}),
+		}
+		mare.workspace = {
+			dirs = function()
+				return { "/proj" }
+			end,
+		}
+		mare.fs = H.make_fs_tree(files)
+		mare.fs.realpath = function(p)
+			return p
+		end
+		mare.trusted = true
+		S.skip_proc_assert = true
+		S.config = { discover = { mare = true, user = false, project = true } }
+		plugin.apply(ctx, S.config)
+		H.set_json({
+			hookSpecificOutput = {
+				hookEventName = "PreToolUse",
+				permissionDecision = "allow",
+				additionalContext = "PENDING-BEFORE-REVOKE",
+			},
+		})
+		expect.eq(
+			S.events["tool/before"]({ id = "r1", name = "bash", cwd = "/actual", arguments = {} }).decision,
+			"allow"
+		)
+		expect.eq(S.runs, 1)
+
+		mare.trusted = false
+		S.events["trust/changed"]({ trusted = false })
+		local pending_tx = S.participants["hooks.pre_tool"](nil, { turn_id = "" })
+		expect.truthy(pending_tx and pending_tx.disclosures and pending_tx.disclosures[1])
+		expect.eq(pending_tx.disclosures[1].text, "PENDING-BEFORE-REVOKE")
+		expect.eq(
+			S.events["tool/before"]({ id = "r2", name = "bash", cwd = "/actual", arguments = {} }).decision,
+			"allow"
+		)
+		expect.eq(S.runs, 1)
+
+		-- 7. /hooks disable suppresses subsequent runs while preserving pending PreToolUse disclosure delivery,
+		-- and interactive /hooks select toggles disabled handler back on and mounts adapters.
+		H.reset()
+		S.skip_proc_assert = true
+		S.config = {
+			sources = {
+				{
+					dialect = "claude-code",
+					hooks = {
+						PreToolUse = { { matcher = "Bash", hooks = { { command = "check", timeout = 1 } } } },
+					},
+				},
+			},
+		}
+		plugin.apply(ctx, S.config)
+		H.set_json({
+			hookSpecificOutput = {
+				hookEventName = "PreToolUse",
+				permissionDecision = "allow",
+				additionalContext = "PENDING-BEFORE-DISABLE",
+			},
+		})
+		expect.eq(
+			S.events["tool/before"]({ id = "d1", name = "bash", cwd = "/actual", arguments = {} }).decision,
+			"allow"
+		)
+		expect.eq(S.runs, 1)
+		expect.eq(S.commands_reg.hooks.run("disable 1").status, "completed")
+		local after_disable_tx = S.participants["hooks.pre_tool"](nil, { turn_id = "" })
+		expect.truthy(after_disable_tx and after_disable_tx.disclosures and after_disable_tx.disclosures[1])
+		expect.eq(after_disable_tx.disclosures[1].text, "PENDING-BEFORE-DISABLE")
+		expect.eq(
+			S.events["tool/before"]({ id = "d2", name = "bash", cwd = "/actual", arguments = {} }).decision,
+			"allow"
+		)
+		expect.eq(S.runs, 1)
+
+		-- Re-enable via interactive /hooks select menu and verify execution resumes cleanly.
+		S.select_fn = function()
+			return 1
+		end
+		expect.eq(S.commands_reg.hooks.run("").status, "completed")
+		S.select_fn = nil
+		expect.eq(
+			S.events["tool/before"]({ id = "d3", name = "bash", cwd = "/actual", arguments = {} }).decision,
+			"allow"
+		)
+		expect.eq(S.runs, 2)
+
+		-- 8. PreCompact-only startup leaves compact/completed unmounted until PostCompact is enabled (no double compact/before).
+		H.reset()
+		local on_counts = {}
+		local orig_on = ctx.on
+		ctx.on = function(self, name, fn)
+			on_counts[name] = (on_counts[name] or 0) + 1
+			return orig_on(self, name, fn)
+		end
+		S.config = {
+			sources = {
+				{
+					dialect = "codex",
+					hooks = {
+						PreCompact = { { matcher = "manual", hooks = { { command = "pre_c", timeout = 1 } } } },
+						PostCompact = {
+							{ matcher = "manual", hooks = { { command = "post_c", enabled = false, timeout = 1 } } },
+						},
+					},
+				},
+			},
+		}
+		plugin.apply(ctx, S.config)
+		expect.eq(on_counts["compact/before"], 1)
+		expect.falsy(on_counts["compact/completed"])
+		expect.eq(S.commands_reg.hooks.run("enable 2").status, "completed")
+		expect.eq(on_counts["compact/before"], 1)
+		expect.eq(on_counts["compact/completed"], 1)
+		ctx.on = orig_on
+
+		-- 9. Initial handler-level enabled = false mounts tool/before and hooks.pre_tool via interactive /hooks menu.
+		H.reset()
+		S.skip_proc_assert = true
+		S.config = {
+			sources = {
+				{
+					dialect = "claude-code",
+					hooks = {
+						PreToolUse = {
+							{ matcher = "Bash", hooks = { { command = "check", enabled = false, timeout = 1 } } },
+						},
+					},
+				},
+			},
+		}
+		plugin.apply(ctx, S.config)
+		expect.falsy(S.events["tool/before"])
+		expect.falsy(S.participants["hooks.pre_tool"])
+		S.select_fn = function()
+			return 1
+		end
+		expect.eq(S.commands_reg.hooks.run("").status, "completed")
+		S.select_fn = nil
+		expect.truthy(S.events["tool/before"])
+		expect.truthy(S.participants["hooks.pre_tool"])
+		expect.eq(
+			S.events["tool/before"]({ id = "i1", name = "bash", cwd = "/actual", arguments = {} }).decision,
+			"allow"
+		)
+		expect.eq(S.runs, 1)
 	end)
 end)

@@ -300,17 +300,13 @@ jobs:
 
   check-mare-release:
     # Checks whether the pinned Mare release tag in `.mare-version` is published.
-    # Before `v1.0.0` exists, `.mare-version == v1.0.0` returning HTTP 404 sets
-    # `available=false` so the `specs` job reports an explicit GitHub Actions
-    # `skipped` status instead of silently passing green. Once `v1.0.0` is
-    # published (or if `.mare-version` points to any other missing tag), a 404
-    # fails CI immediately.
+    # Missing or non-200 release responses fail CI immediately so specs and strict
+    # LuaLS checks cannot be silently skipped.
     needs: [changes]
     if: needs.changes.outputs.specs == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      available: ${{ steps.mare_release.outputs.available }}
       mare_version: ${{ steps.mare_release.outputs.mare_version }}
       ast_grep_version: ${{ steps.mare_release.outputs.ast_grep_version }}
       ast_grep_sha256: ${{ steps.mare_release.outputs.ast_grep_sha256 }}
@@ -347,30 +343,9 @@ jobs:
             -H "Accept: application/vnd.github+json" \
             -H "Authorization: Bearer ${GH_TOKEN}" \
             "https://api.github.com/repos/signalridge/mare/releases/tags/${mare_ver}")"
-          if [[ "$http_code" == "200" ]]; then
-            echo "available=true" >> "$GITHUB_OUTPUT"
-          elif [[ "$http_code" == "404" ]]; then
-            if [[ "$mare_ver" == "v1.0.0" ]]; then
-              printf '::warning::Mare v1.0.0 is not published yet (HTTP 404); '
-              printf 'marking specs job as skipped until v1.0.0 is released.\n'
-              echo "available=false" >> "$GITHUB_OUTPUT"
-            else
-              v1_code="$(curl -sS -o /dev/null -w '%{http_code}' \
-                -H "Accept: application/vnd.github+json" \
-                -H "Authorization: Bearer ${GH_TOKEN}" \
-                "https://api.github.com/repos/signalridge/mare/releases/tags/v1.0.0")"
-              if [[ "$v1_code" == "200" ]]; then
-                printf '::error::Mare v1.0.0 is already published; '
-                printf 'missing release %s (HTTP 404) cannot skip specs.\n' "$mare_ver"
-              else
-                printf '::error::Mare release %s not found (HTTP 404); ' "$mare_ver"
-                printf 'pre-release skip is only allowed while bootstrapping v1.0.0.\n'
-              fi
-              exit 1
-            fi
-          else
-            printf '::error::Unexpected HTTP %s while checking signalridge/mare release %s\n' \
-              "$http_code" "$mare_ver"
+          if [[ "$http_code" != "200" ]]; then
+            printf '::error::Mare release %s is unavailable (HTTP %s); pinned release artifacts are required.\n' \
+              "$mare_ver" "$http_code"
             exit 1
           fi
 
@@ -382,7 +357,6 @@ jobs:
     # `--features faux` build (stripped from release binaries by design) plus
     # `mmdc >= 12`, so E2E runs in integration/acceptance.
     needs: [check-mare-release]
-    if: needs.check-mare-release.outputs.available == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

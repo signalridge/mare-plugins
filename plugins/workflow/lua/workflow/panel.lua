@@ -220,20 +220,6 @@ function M.render_run(run, width, max_height, cfg, opts)
 	local elapsed_ms = run.ended_at_ms and (run.ended_at_ms - run.started_at_ms)
 		or (mare.task.clock() - (run.started_clock or mare.task.clock()))
 
-	-- Header line
-	local rule_char = bar_mode == "ascii" and "-" or "─"
-	local title_text = ("%s %s %s "):format(rule_char, tostring(run.name or "workflow"), rule_char)
-	local desc_text = clean_text(run.description or "")
-	local model_suffix = run.model and (" · " .. tostring(run.model)) or ""
-	local header_left = title_text .. desc_text .. model_suffix
-	local header_fill = math.max(0, width - mare.text.width(header_left) - 1)
-	local title_w = mare.text.width(title_text)
-	local header_line = mare.ui.Line({
-		mare.ui.Span(mare.text.trunc_width(title_text, width)):hl(read_style("title", "MareAccent")),
-		mare.ui.Span(mare.text.trunc_width(desc_text .. model_suffix, math.max(0, width - title_w))):hl("MareMuted"),
-		header_fill > 0 and mare.ui.Span(" " .. string.rep(rule_char, header_fill)):hl("MareDim") or "",
-	})
-
 	-- Footer line
 	local status_label = run.status == "completed" and "Completed."
 		or run.status == "failed" and "Failed."
@@ -257,53 +243,89 @@ function M.render_run(run, width, max_height, cfg, opts)
 		mare.ui.Span(counts_str):hl("MareDim"),
 	})
 
+	if cap == 1 then
+		return mare.ui.Lines({ footer_line })
+	end
+
+	-- Header line (omitted when cap == 1)
+	local rule_char = bar_mode == "ascii" and "-" or "─"
+	local title_text = ("%s %s %s "):format(rule_char, tostring(run.name or "workflow"), rule_char)
+	local desc_text = clean_text(run.description or "")
+	local model_suffix = run.model and (" · " .. tostring(run.model)) or ""
+	local header_left = title_text .. desc_text .. model_suffix
+	local header_fill = math.max(0, width - mare.text.width(header_left) - 1)
+	local title_w = mare.text.width(title_text)
+	local header_line = mare.ui.Line({
+		mare.ui.Span(mare.text.trunc_width(title_text, width)):hl(read_style("title", "MareAccent")),
+		mare.ui.Span(mare.text.trunc_width(desc_text .. model_suffix, math.max(0, width - title_w))):hl("MareMuted"),
+		header_fill > 0 and mare.ui.Span(" " .. string.rep(rule_char, header_fill)):hl("MareDim") or "",
+	})
+
 	local body_budget = math.max(0, cap - 2)
+	if body_budget == 0 then
+		return mare.ui.Lines({ header_line, footer_line })
+	end
+
 	local small_list = (panel_cfg.layout == "list") or (total_count > 0 and total_count <= 3 and #run.phase_order == 0)
+	local allow_collapse = panel_cfg.collapse_done ~= false
 
-	local function build_body_lines(collapse_done, bar_only)
-		local lines = {}
-		local row_members = {}
+	local function make_collapsed_line(count)
+		local sym = bar_mode == "ascii" and "+" or "✓"
+		return mare.ui.Line({
+			mare.ui.Span(("  %s %d completed"):format(sym, count)):hl(read_style("bar_done", "MareSuccess")),
+		})
+	end
 
-		local function append_collapsed_done(count)
-			if count <= 0 then
-				return
+	local function partition_agents(agents, collapse_done)
+		if not collapse_done then
+			return agents, 0
+		end
+		local visible = {}
+		local done_collapsed = 0
+		for _, m in ipairs(agents) do
+			if m.status == "completed" then
+				done_collapsed = done_collapsed + 1
+			else
+				visible[#visible + 1] = m
 			end
-			local sym = bar_mode == "ascii" and "+" or "✓"
-			lines[#lines + 1] = mare.ui.Line({
-				mare.ui.Span(("  %s %d completed"):format(sym, count)):hl(read_style("bar_done", "MareSuccess")),
+		end
+		return visible, done_collapsed
+	end
+
+	local body = {}
+	local total_rows = 0
+	local total_members = 0
+	local emitted_members = 0
+
+	if small_list then
+		local agents = run.agents or {}
+		local use_collapse = allow_collapse and #agents > body_budget
+		local visible, done_collapsed = partition_agents(agents, use_collapse)
+		total_rows = (done_collapsed > 0 and 1 or 0) + #visible
+		total_members = done_collapsed + #visible
+		local keep = total_rows > body_budget and math.max(0, body_budget - 1) or total_rows
+		if done_collapsed > 0 and #body < keep then
+			body[#body + 1] = make_collapsed_line(done_collapsed)
+			emitted_members = emitted_members + done_collapsed
+		end
+		for _, m in ipairs(visible) do
+			if #body >= keep then
+				break
+			end
+			local sym, hl = status_symbol(m.status, frame_idx, bar_mode)
+			local dur = M.format_duration(m.duration_ms or (mare.task.clock() - (m.started_clock or mare.task.clock())))
+			local what = clean_text(m.preview or m.summary or m.status)
+			body[#body + 1] = mare.ui.Line({
+				mare.ui.Span(" " .. sym .. " "):hl(hl),
+				mare.ui
+					.Span(mare.text.trunc_width(m.label or ("agent-" .. tostring(m.seq)), 18) .. "  ")
+					:hl("MareText"),
+				mare.ui.Span(mare.text.trunc_width(what, math.max(8, width - 30))):hl("MareMuted"),
+				mare.ui.Span("  " .. dur):hl("MareDim"),
 			})
-			row_members[#row_members + 1] = count
+			emitted_members = emitted_members + 1
 		end
-
-		if small_list then
-			local visible = {}
-			local done_collapsed = 0
-			for _, m in ipairs(run.agents or {}) do
-				if collapse_done and m.status == "completed" then
-					done_collapsed = done_collapsed + 1
-				else
-					visible[#visible + 1] = m
-				end
-			end
-			append_collapsed_done(done_collapsed)
-			for _, m in ipairs(visible) do
-				local sym, hl = status_symbol(m.status, frame_idx, bar_mode)
-				local dur =
-					M.format_duration(m.duration_ms or (mare.task.clock() - (m.started_clock or mare.task.clock())))
-				local what = clean_text(m.preview or m.summary or m.status)
-				lines[#lines + 1] = mare.ui.Line({
-					mare.ui.Span(" " .. sym .. " "):hl(hl),
-					mare.ui
-						.Span(mare.text.trunc_width(m.label or ("agent-" .. tostring(m.seq)), 18) .. "  ")
-						:hl("MareText"),
-					mare.ui.Span(mare.text.trunc_width(what, math.max(8, width - 30))):hl("MareMuted"),
-					mare.ui.Span("  " .. dur):hl("MareDim"),
-				})
-				row_members[#row_members + 1] = 1
-			end
-			return lines, row_members
-		end
-
+	else
 		local cell_w = panel_cfg.cell_width or 30
 		local cols = math.max(1, math.floor(width / cell_w))
 		local actual_cell_w = math.floor(width / cols)
@@ -327,68 +349,73 @@ function M.render_run(run, width, max_height, cfg, opts)
 			end
 		end
 
+		local raw_rows = 0
 		for _, sec in ipairs(sections) do
-			if sec.title then
-				lines[#lines + 1] = mare.ui.Line({ mare.ui.Span(" " .. sec.title):hl("MareBold") })
-				row_members[#row_members + 1] = 0
+			raw_rows = raw_rows + (sec.title and 1 or 0) + ((#sec.agents + cols - 1) // cols)
+		end
+
+		local use_collapse = allow_collapse and raw_rows > body_budget
+		local sec_plans = {}
+		for _, sec in ipairs(sections) do
+			local visible, done_collapsed = partition_agents(sec.agents, use_collapse)
+			local sec_rows = (sec.title and 1 or 0) + (done_collapsed > 0 and 1 or 0) + ((#visible + cols - 1) // cols)
+			total_rows = total_rows + sec_rows
+			total_members = total_members + done_collapsed + #visible
+			sec_plans[#sec_plans + 1] = {
+				title = sec.title,
+				done_collapsed = done_collapsed,
+				visible = visible,
+			}
+		end
+
+		local bar_only = total_rows > body_budget
+		local keep = bar_only and math.max(0, body_budget - 1) or total_rows
+		for _, sp in ipairs(sec_plans) do
+			if #body >= keep then
+				break
 			end
-			local visible = {}
-			local done_collapsed = 0
-			for _, m in ipairs(sec.agents) do
-				if collapse_done and m.status == "completed" then
-					done_collapsed = done_collapsed + 1
-				else
-					visible[#visible + 1] = m
+			if sp.title then
+				body[#body + 1] = mare.ui.Line({ mare.ui.Span(" " .. sp.title):hl("MareBold") })
+			end
+			if #body >= keep then
+				break
+			end
+			if sp.done_collapsed > 0 then
+				body[#body + 1] = make_collapsed_line(sp.done_collapsed)
+				emitted_members = emitted_members + sp.done_collapsed
+			end
+			for idx = 1, #sp.visible, cols do
+				if #body >= keep then
+					break
 				end
-			end
-			append_collapsed_done(done_collapsed)
-			for idx = 1, #visible, cols do
 				local row_items = {}
 				for c = 0, cols - 1 do
-					local m = visible[idx + c]
+					local m = sp.visible[idx + c]
 					if m then
 						row_items[#row_items + 1] =
 							format_cell(m, actual_cell_w, bar_only, frame_idx, bar_mode, fill_frac)
 					end
 				end
 				if #row_items == 1 then
-					lines[#lines + 1] = row_items[1]
-					row_members[#row_members + 1] = 1
+					body[#body + 1] = row_items[1]
+					emitted_members = emitted_members + 1
 				elseif #row_items > 1 then
-					lines[#lines + 1] = mare.ui.Row(row_items)
-					row_members[#row_members + 1] = #row_items
+					body[#body + 1] = mare.ui.Row(row_items)
+					emitted_members = emitted_members + #row_items
 				end
 			end
 		end
-		return lines, row_members
 	end
 
-	local body, row_members = build_body_lines(false, false)
-	if #body > body_budget and panel_cfg.collapse_done ~= false then
-		body, row_members = build_body_lines(true, false)
-	end
-	if #body > body_budget then
-		body, row_members = build_body_lines(panel_cfg.collapse_done ~= false, true)
-	end
-	if #body > body_budget then
-		local folded = {}
+	if total_rows > body_budget then
 		local keep = math.max(0, body_budget - 1)
-		local hidden_members = 0
-		for i = 1, keep do
-			folded[i] = body[i]
-		end
-		for i = keep + 1, #body do
-			hidden_members = hidden_members + (row_members[i] or 0)
-		end
+		local hidden_members = total_members - emitted_members
 		if hidden_members == 0 then
-			hidden_members = #body - keep
+			hidden_members = total_rows - keep
 		end
-		if body_budget >= 1 then
-			folded[#folded + 1] = mare.ui.Line({
-				mare.ui.Span(("  +%d more"):format(hidden_members)):hl("MareDim"),
-			})
-		end
-		body = folded
+		body[#body + 1] = mare.ui.Line({
+			mare.ui.Span(("  +%d more"):format(hidden_members)):hl("MareDim"),
+		})
 	end
 
 	local out = { header_line }
@@ -396,20 +423,6 @@ function M.render_run(run, width, max_height, cfg, opts)
 		out[#out + 1] = l
 	end
 	out[#out + 1] = footer_line
-	if cap >= 1 and #out > cap then
-		if cap == 1 then
-			out = { footer_line }
-		else
-			local trimmed = { header_line }
-			for i = 2, cap - 1 do
-				if out[i] then
-					trimmed[#trimmed + 1] = out[i]
-				end
-			end
-			trimmed[#trimmed + 1] = footer_line
-			out = trimmed
-		end
-	end
 	return mare.ui.Lines(out)
 end
 

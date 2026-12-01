@@ -8,6 +8,7 @@ local plugin = support.load_plugin("hooks", {
 	"hooks.fingerprint",
 	"hooks.input",
 	"hooks.lifecycle",
+	"hooks.matcher",
 	"hooks.output",
 	"hooks.permission",
 	"hooks.post",

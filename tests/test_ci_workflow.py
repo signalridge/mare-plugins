@@ -179,21 +179,25 @@ class CiPolicyTests(unittest.TestCase):
             f"NEWS.md must contain a section for {version}",
         )
 
-    def test_specs_job_skips_explicitly_before_v1_and_enforces_after_v1_exists(self) -> None:
+    def test_specs_job_requires_published_mare_release(self) -> None:
         import os
         import stat
         import subprocess
         import tempfile
 
         ci = (WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8")
-        # specs must be gated at the job level so missing pre-v1.0.0 release marks specs explicitly skipped.
+        self.assertNotIn("available=false", ci)
+        self.assertNotIn("pre-release skip", ci)
         self.assertRegex(
             ci,
-            r"(?ms)^  check-mare-release:\n.*?^  specs:\n.*?^\s+needs:\s*\[check-mare-release\]\n.*?^\s+if:\s*needs\.check-mare-release\.outputs\.available == 'true'",
-            "specs job must depend on check-mare-release and skip at job level when available != 'true'",
+            r"(?ms)^  check-mare-release:\n.*?^  specs:\n.*?^\s+needs:\s*\[check-mare-release\]\n",
+            "specs job must depend on check-mare-release",
         )
+        specs_match = re.search(r"(?m)^  specs:\n(?:    [^\n]*\n|\n)*", ci)
+        self.assertIsNotNone(specs_match, "could not locate specs job in ci.yml")
+        self.assertNotIn("available", specs_match.group(0), "specs job must not skip on availability")
 
-        # Extract the check-mare-release run block and test its HTTP 200 / 404 / v1.0.0 enforcement contract.
+        # Extract the check-mare-release run block and verify any missing/non-200 release fails loudly.
         m = re.search(
             r"(?ms)^  check-mare-release:\n.*?^\s+run:\s*\|\n(.*?)(?=^  specs:)",
             ci,
@@ -205,14 +209,13 @@ class CiPolicyTests(unittest.TestCase):
         script = "\n".join(line[min_indent:] if len(line) >= min_indent else "" for line in raw_lines) + "\n"
 
         cases = [
-            # (name, mare_ver, target_http, v1_http, want_rc, want_avail)
-            ("bootstrap_v1_missing_skips", "v1.0.0", "404", "404", 0, "false"),
-            ("v1_published_runs", "v1.0.0", "200", "200", 0, "true"),
-            ("after_v1_published_missing_target_fails", "v1.1.0", "404", "200", 1, None),
-            ("before_v1_published_non_v1_typo_fails", "v9.9.9", "404", "404", 1, None),
-            ("api_error_fails", "v1.0.0", "500", "500", 1, None),
+            # (name, mare_ver, target_http, want_rc)
+            ("v1_published_runs", "v1.0.0", "200", 0),
+            ("v1_missing_fails", "v1.0.0", "404", 1),
+            ("missing_target_fails", "v1.1.0", "404", 1),
+            ("api_error_fails", "v1.0.0", "500", 1),
         ]
-        for name, mare_ver, target_http, v1_http, want_rc, want_avail in cases:
+        for name, mare_ver, target_http, want_rc in cases:
             with self.subTest(case=name), tempfile.TemporaryDirectory() as tmp:
                 d = pathlib.Path(tmp)
                 (d / ".mare-version").write_text(f"{mare_ver}\n", encoding="utf-8")
@@ -233,9 +236,8 @@ class CiPolicyTests(unittest.TestCase):
                     'url=""\n'
                     'for arg in "$@"; do url="$arg"; done\n'
                     'case "$url" in\n'
-                    '  */releases/tags/v1.0.0) printf "%s" "$FAKE_V1_HTTP" ;;\n'
                     '  */releases/tags/*) printf "%s" "$FAKE_TARGET_HTTP" ;;\n'
-                    '  *) exit 64 ;;\n'
+                    "  *) exit 64 ;;\n"
                     "esac\n",
                     encoding="utf-8",
                 )
@@ -248,7 +250,6 @@ class CiPolicyTests(unittest.TestCase):
                     GH_TOKEN="fake-token",
                     GITHUB_OUTPUT=str(out),
                     FAKE_TARGET_HTTP=target_http,
-                    FAKE_V1_HTTP=v1_http,
                 )
                 res = subprocess.run(
                     ["bash", "-euo", "pipefail", "-c", script],
@@ -261,7 +262,7 @@ class CiPolicyTests(unittest.TestCase):
                 )
                 if want_rc == 0:
                     self.assertEqual(res.returncode, 0, f"{name}: {res.stdout}{res.stderr}")
-                    self.assertIn(f"available={want_avail}", out.read_text(encoding="utf-8"))
+                    self.assertIn(f"mare_version={mare_ver}", out.read_text(encoding="utf-8"))
                 else:
                     self.assertNotEqual(res.returncode, 0, f"{name}: expected failure: {res.stdout}{res.stderr}")
 

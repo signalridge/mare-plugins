@@ -1094,4 +1094,305 @@ describe("team", function()
 			end
 		end
 	end)
+
+	it("reuses loaded snapshot during preview navigation and refreshes on revision or lease changes", function()
+		local support_mod = assert(load(mare.fs.read("tests/specs/support.lua"), "@tests/specs/support.lua"))()
+		support_mod.preload_modules("team", { "team.store", "team.view" })
+		local store_mod = require("team.store")
+
+		local orig_state_path = mare.paths.state
+		local orig_lock_file = mare.lock.file
+		local tmp_dir = orig_state_path .. "/team-nav-cache-" .. mare.crypto.random_hex(4)
+		mare.fs.mkdir(tmp_dir)
+		local lock_calls = 0
+		local _cleanup <close> = setmetatable({}, {
+			__close = function()
+				mare.lock.file = orig_lock_file
+				mare.paths.state = orig_state_path
+				mare.fs.remove(tmp_dir, true)
+			end,
+		})
+		mare.paths.state = tmp_dir
+		mare.lock.file = function(...)
+			lock_calls = lock_calls + 1
+			return orig_lock_file(...)
+		end
+
+		local sess = { session_id = "nav-sess", session_epoch = "g1", ephemeral = false, readonly = false }
+		local nav_ctx = {
+			session = {
+				info = function()
+					return sess
+				end,
+				list_records = function()
+					return { data = {} }
+				end,
+				add_record = function()
+					return { durable = true }
+				end,
+			},
+			on = function() end,
+			effect = function() end,
+			spawn = function(_, fn)
+				return mare.task.spawn(fn)
+			end,
+		}
+		local nav_store = store_mod.create(nav_ctx, { shared_file = true, default_lease_ms = 5000 }, {
+			session = nav_ctx.session,
+		})
+		nav_store.create({ title = "Alpha task" })
+		nav_store.create({ title = "Leased task", owner = "alice", lease_ms = 1000 })
+		nav_store.create({ title = "Gamma task" })
+
+		local list_calls, cached_calls = 0, 0
+		local orig_list = nav_store.list
+		local orig_cached = nav_store.cached_snapshot
+		nav_store.list = function(...)
+			list_calls = list_calls + 1
+			return orig_list(...)
+		end
+		nav_store.cached_snapshot = function(...)
+			cached_calls = cached_calls + 1
+			return orig_cached(...)
+		end
+
+		lock_calls = 0
+		local insp = view_mod.build_inspector(nav_store)
+		expect.eq(list_calls, 1)
+		expect.eq(lock_calls, 1)
+
+		-- Navigating across tasks reuses loaded snapshot with zero store.list() or file locks.
+		local p1 = mare.json.encode(insp.on_highlight(1, 1))
+		local p2 = mare.json.encode(insp.on_highlight(2, 1))
+		local p3 = mare.json.encode(insp.on_highlight(3, 1))
+		local p1_again = mare.json.encode(insp.on_highlight(1, 1))
+		expect.match(p1, "Alpha task")
+		expect.match(p2, "Leased task")
+		expect.match(p2, "in_progress")
+		expect.match(p3, "Gamma task")
+		expect.match(p1_again, "Alpha task")
+		expect.eq(list_calls, 1)
+		expect.eq(lock_calls, 1)
+
+		-- Cross-VM / shared mirror update triggers a refresh on the next preview.
+		local peer_orig_mode = mare.mode
+		mare.mode = "child"
+		local peer_store = store_mod.create(nav_ctx, { shared_file = true, session_id = "nav-sess" }, {
+			session = {
+				info = function()
+					return { session_id = "peer-vm", session_epoch = "g1", ephemeral = true, readonly = false }
+				end,
+			},
+		})
+		peer_store.restore()
+		peer_store.update({ id = "T-1", note = "peer note update" })
+		mare.mode = peer_orig_mode
+
+		local lock_before_peer = lock_calls
+		local list_before_peer = list_calls
+		local p1_updated = mare.json.encode(insp.on_highlight(1, 1))
+		expect.match(p1_updated, "peer note update")
+		expect.eq(list_calls, list_before_peer + 1)
+		expect.eq(lock_calls, lock_before_peer + 1)
+
+		-- Advancing past lease expiry refreshes lease staleness without acquiring the file lock.
+		fake_now = fake_now + 1500
+		local cached_before_exp = cached_calls
+		local lock_before_exp = lock_calls
+		local p2_expired = mare.json.encode(insp.on_highlight(2, 1))
+		expect.match(p2_expired, "stale lease")
+		expect.match(p2_expired, "expired")
+		expect.eq(lock_calls, lock_before_exp)
+		expect.eq(cached_calls, cached_before_exp + 1)
+
+		-- Subsequent highlight on the now-stale task reuses the refreshed snapshot.
+		insp.on_highlight(2, 1)
+		expect.eq(cached_calls, cached_before_exp + 1)
+		expect.eq(lock_calls, lock_before_exp)
+	end)
+
+	it("refreshes inspector preview across session restore when shared_file is false and boards match 1:1", function()
+		local support_mod = assert(load(mare.fs.read("tests/specs/support.lua"), "@tests/specs/support.lua"))()
+		support_mod.preload_modules("team", { "team.store", "team.view" })
+		local store_mod = require("team.store")
+
+		local orig_state_path = mare.paths.state
+		local tmp_dir = orig_state_path .. "/team-restore-stamp-" .. mare.crypto.random_hex(4)
+		mare.fs.mkdir(tmp_dir)
+		local _cleanup <close> = setmetatable({}, {
+			__close = function()
+				mare.paths.state = orig_state_path
+				mare.fs.remove(tmp_dir, true)
+			end,
+		})
+		mare.paths.state = tmp_dir
+
+		local active_id = "sess-a"
+		local journals = { ["sess-a"] = {}, ["sess-b"] = {} }
+		local r_ctx = {
+			session = {
+				info = function()
+					return { session_id = active_id, session_epoch = "g1", ephemeral = false, readonly = false }
+				end,
+				list_records = function(_, kind)
+					if kind ~= "team/task" then
+						return { data = {} }
+					end
+					return { data = journals[active_id] }
+				end,
+				add_record = function(_, kind, payload)
+					if kind == "team/task" then
+						local list = journals[active_id]
+						list[#list + 1] = mare.json.decode(mare.json.encode(payload))
+					end
+					return { durable = true }
+				end,
+			},
+			on = function() end,
+			effect = function() end,
+			spawn = function(_, fn)
+				return mare.task.spawn(fn)
+			end,
+		}
+
+		local st = store_mod.create(r_ctx, { shared_file = false, default_lease_ms = 5000 }, {
+			session = r_ctx.session,
+		})
+		st.restore()
+		st.create({ title = "Task in Session A" })
+		active_id = "sess-b"
+		st.restore()
+		st.create({ title = "Task in Session B" })
+
+		-- Switch back to Session A (board_gen=1, journal_seq=1) and open inspector.
+		active_id = "sess-a"
+		st.restore()
+		local insp = view_mod.build_inspector(st)
+		expect.match(mare.json.encode(insp.on_highlight(1, 1)), "Task in Session A")
+
+		-- Switch to Session B (also board_gen=1, journal_seq=1); on_highlight must refresh via restore_seq.
+		active_id = "sess-b"
+		st.restore()
+		expect.match(mare.json.encode(insp.on_highlight(1, 1)), "Task in Session B")
+
+		-- Absent shared mirror files on distinct sessions produce distinct disk stamps.
+		local st_shared = store_mod.create(r_ctx, { shared_file = true, default_lease_ms = 5000 }, {
+			session = r_ctx.session,
+		})
+		active_id = "sess-a"
+		local _, disk_a = st_shared.snapshot_stamp()
+		active_id = "sess-b"
+		local _, disk_b = st_shared.snapshot_stamp()
+		expect.match(disk_a, "^missing:")
+		expect.match(disk_b, "^missing:")
+		expect.truthy(disk_a ~= disk_b)
+	end)
+
+	it("captures disk stamp inside list lock and retries after transient lock failures", function()
+		local support_mod = assert(load(mare.fs.read("tests/specs/support.lua"), "@tests/specs/support.lua"))()
+		support_mod.preload_modules("team", { "team.store", "team.view" })
+		local store_mod = require("team.store")
+
+		local orig_state_path = mare.paths.state
+		local orig_lock_file = mare.lock.file
+		local orig_mode = mare.mode
+		local tmp_dir = orig_state_path .. "/team-lock-stamp-" .. mare.crypto.random_hex(4)
+		mare.fs.mkdir(tmp_dir)
+		local _cleanup <close> = setmetatable({}, {
+			__close = function()
+				mare.lock.file = orig_lock_file
+				mare.paths.state = orig_state_path
+				mare.mode = orig_mode
+				mare.fs.remove(tmp_dir, true)
+			end,
+		})
+		mare.paths.state = tmp_dir
+
+		local sess = { session_id = "lock-race-sess", session_epoch = "g1", ephemeral = false, readonly = false }
+		local l_ctx = {
+			session = {
+				info = function()
+					return sess
+				end,
+				list_records = function()
+					return { data = {} }
+				end,
+				add_record = function()
+					return { durable = true }
+				end,
+			},
+			on = function() end,
+			effect = function() end,
+			spawn = function(_, fn)
+				return mare.task.spawn(fn)
+			end,
+		}
+		local st = store_mod.create(l_ctx, { shared_file = true, default_lease_ms = 5000 }, {
+			session = l_ctx.session,
+		})
+		st.create({ title = "Race task" })
+
+		local peer = store_mod.create(l_ctx, { shared_file = true, session_id = "lock-race-sess" }, {
+			session = {
+				info = function()
+					return { session_id = "peer-vm", session_epoch = "g1", ephemeral = true, readonly = false }
+				end,
+			},
+		})
+		mare.mode = "child"
+		peer.restore()
+		mare.mode = orig_mode
+
+		-- (a) Peer writes revision 2 right inside guard.release() of build_inspector's store.list().
+		local hook_armed = true
+		mare.lock.file = function(path, opts)
+			local guard = orig_lock_file(path, opts)
+			if not hook_armed then
+				return guard
+			end
+			return {
+				release = function()
+					guard:release()
+					if hook_armed then
+						hook_armed = false
+						local saved_lock = mare.lock.file
+						mare.lock.file = orig_lock_file
+						mare.mode = "child"
+						peer.update({ id = "T-1", note = "race rev 2" })
+						mare.mode = orig_mode
+						mare.lock.file = saved_lock
+					end
+				end,
+			}
+		end
+
+		local insp_race = view_mod.build_inspector(st)
+		-- Must observe rev 2 on the next highlight rather than freezing at rev 1.
+		expect.match(mare.json.encode(insp_race.on_highlight(1, 1)), "race rev 2")
+		expect.falsy(hook_armed)
+
+		-- (b) Transient mare.lock.file failure during build_inspector leaves loaded_disk_stamp unset and retries on recovery.
+		mare.lock.file = orig_lock_file
+		mare.mode = "child"
+		peer.update({ id = "T-1", note = "peer rev 3 after lock recovery" })
+		mare.mode = orig_mode
+
+		mare.lock.file = function()
+			error("transient lock busy")
+		end
+		local insp_retry = view_mod.build_inspector(st)
+		expect.truthy(insp_retry)
+
+		local lock_calls = 0
+		mare.lock.file = function(path, opts)
+			lock_calls = lock_calls + 1
+			return orig_lock_file(path, opts)
+		end
+		expect.match(mare.json.encode(insp_retry.on_highlight(1, 1)), "peer rev 3 after lock recovery")
+		expect.eq(lock_calls, 1)
+
+		-- Subsequent highlight reuses the recovered snapshot without acquiring the lock again.
+		expect.match(mare.json.encode(insp_retry.on_highlight(1, 1)), "peer rev 3 after lock recovery")
+		expect.eq(lock_calls, 1)
+	end)
 end)
