@@ -426,11 +426,15 @@ describe("todo", function()
 		expect.eq(snap.todos[1].content, "keep-on-error")
 		expect.match(section.text(), "keep%-on%-error")
 
-		-- Different session identity: still clears stale prior session checklist and logs warning.
+		-- Different session identity: still clears stale prior session checklist and logs structured error message.
 		logs = {}
+		ctx.session.list_records = function()
+			return nil, { message = "structured todo failure" }
+		end
 		info.session_epoch = "new-epoch-fail"
 		events["session/changed"]()
 		expect.truthy(#logs >= 1)
+		expect.truthy(logs[1].msg:find("structured todo failure", 1, true))
 		expect.eq(provided.snapshot().todos, mare.json.null)
 	end)
 end)

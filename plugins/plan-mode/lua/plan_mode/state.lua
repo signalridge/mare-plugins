@@ -26,16 +26,29 @@ local function normalized(value)
 end
 
 --- Highest revision wins; equal revisions take the later record; `entered` is the union.
+--- Unknown/future schema versions are ignored; if no valid current record exists and
+--- at least one corrupt current-format (or non-table) record is present, fail closed.
 local function project(records)
 	local value, entered = EMPTY, false
+	local valid_count = 0
+	local corrupt_current = false
 	for _, record in ipairs(records) do
 		local restored = normalized(record)
 		if restored then
+			valid_count = valid_count + 1
 			entered = entered or restored.entered
 			if restored.revision >= value.revision then
 				value = restored
 			end
+		else
+			local is_other_version = type(record) == "table" and record.version ~= nil and record.version ~= 1
+			if not is_other_version then
+				corrupt_current = true
+			end
 		end
+	end
+	if valid_count == 0 and corrupt_current then
+		return nil, "invalid plan mode state records"
 	end
 	if entered and not value.entered then
 		value = {

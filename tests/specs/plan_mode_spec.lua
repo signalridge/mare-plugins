@@ -3049,5 +3049,27 @@ describe("plan-mode", function()
 		expect.eq(svc.active(), false)
 		expect.truthy(svc.state().fault)
 		expect.truthy(#logs >= 1)
+
+		-- P2-4 targeted: when valid_count == 0 and corrupt current-format records exist,
+		-- same-session restore preserves confirmed state and surfaces fault;
+		-- pure unknown/future schema versions still degrade to inactive without faulting.
+		fail_query = false
+		recs = { { version = 1, active = true, entered = true, revision = 1 } }
+		info = { session_id = "pm-err-3", session_epoch = "ep-1", ephemeral = false, readonly = false }
+		fire("session/changed")
+		expect.eq(svc.active(), true)
+		expect.eq(svc.state().fault, nil)
+
+		recs = { { version = 1, active = "corrupt" } }
+		fire("session/transition-completed")
+		expect.eq(svc.active(), true)
+		expect.eq(svc.state().revision, 1)
+		expect.truthy(svc.state().fault)
+
+		recs = { { version = 9, active = true } }
+		info = { session_id = "pm-err-4", session_epoch = "ep-1", ephemeral = false, readonly = false }
+		fire("session/changed")
+		expect.eq(svc.active(), false)
+		expect.eq(svc.state().fault, nil)
 	end)
 end)

@@ -162,7 +162,10 @@ describe("goal", function()
 		records[#records + 1] = { version = 900, revision = 4 }
 		state.restore()
 		expect.truthy(state.fault)
-		expect.falsy(state.get())
+		expect.falsy(state.writable())
+		expect.truthy(state.get())
+		expect.eq(state.get().objective, "full task")
+		expect.eq(state.revision, 3)
 
 		records = {}
 		state.restore()
@@ -2064,6 +2067,28 @@ describe("goal", function()
 		info = { session_id = "g-sess-1", session_epoch = "g-ep-1", ephemeral = false, readonly = false }
 		st.restore()
 		expect.eq(st.fault, nil)
+		expect.eq(st.get().objective, "Preserve me")
+		expect.eq(st.revision, 1)
+
+		-- Switching to a session whose replay is corrupt clears prior session goal and faults.
+		local saved_recs = recs
+		recs = { { version = 900, revision = 1 } }
+		info = { session_id = "g-sess-3", session_epoch = "g-ep-1", ephemeral = false, readonly = false }
+		st.restore()
+		expect.truthy(st.fault)
+		expect.falsy(st.writable())
+		expect.eq(st.get(), nil)
+		expect.eq(st.revision, 0)
+
+		-- Restoring session 1 cleanly again, then corrupting same-session replay preserves confirmed state.
+		recs = saved_recs
+		info = { session_id = "g-sess-1", session_epoch = "g-ep-1", ephemeral = false, readonly = false }
+		st.restore()
+		expect.eq(st.fault, nil)
+		recs[#recs + 1] = { version = 900, revision = 2 }
+		st.restore()
+		expect.truthy(st.fault)
+		expect.falsy(st.writable())
 		expect.eq(st.get().objective, "Preserve me")
 		expect.eq(st.revision, 1)
 	end)

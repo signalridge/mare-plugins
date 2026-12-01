@@ -98,6 +98,10 @@ function M.new()
 		return fn()
 	end
 
+	-- `session_disabled` only caches selections already committed via `update_persisted`.
+	-- Confirmed live-session overrides stay intact if `state.json` later becomes corrupt,
+	-- while uncached hooks and fresh sessions read persisted state, fail closed `(false, err)`,
+	-- and reject further enablement mutations until `state.json` is readable again.
 	function self.is_enabled(cmd)
 		if cmd.enabled == false then
 			if session_disabled[cmd.id] == false then

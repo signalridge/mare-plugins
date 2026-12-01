@@ -1850,6 +1850,56 @@ describe("workflow", function()
 			local res2, err2 = records.reconstruct(session_mock)
 			expect.eq(res2, nil)
 			expect.truthy(err2)
+
+			-- P2-4: semantically corrupt records fail closed instead of dropping history,
+			-- while legitimately interrupted runs (no end record) still reconstruct as interrupted.
+			fail_kind = nil
+			stored = {
+				{ kind = "workflow/run-start", data = { run_id = "r-int", name = "interrupted", started_at_ms = 20 } },
+				{
+					kind = "workflow/agent-start",
+					data = { run_id = "r-int", seq = 1, label = "a1", started_at_ms = 21 },
+				},
+			}
+			local int_runs = assert(records.reconstruct(session_mock))
+			expect.eq(#int_runs, 1)
+			expect.eq(int_runs[1].status, "interrupted")
+			expect.eq(int_runs[1].agents[1].status, "interrupted")
+
+			local bad_cases = {
+				{
+					{ kind = "workflow/run-start", data = { run_id = "" } },
+				},
+				{
+					{ kind = "workflow/run-start", data = { run_id = "dup" } },
+					{ kind = "workflow/run-start", data = { run_id = "dup" } },
+				},
+				{
+					{ kind = "workflow/agent-start", data = { run_id = "missing-run", seq = 1 } },
+				},
+				{
+					{ kind = "workflow/run-start", data = { run_id = "r1" } },
+					{ kind = "workflow/agent-start", data = { run_id = "r1", seq = 1 } },
+					{ kind = "workflow/agent-start", data = { run_id = "r1", seq = 1 } },
+				},
+				{
+					{ kind = "workflow/run-start", data = { run_id = "r1" } },
+					{ kind = "workflow/agent-end", data = { run_id = "r1", seq = 99 } },
+				},
+				{
+					{ kind = "workflow/run-end", data = { run_id = "orphan-run", status = "completed" } },
+				},
+				{
+					{ kind = "workflow/run-start", data = { run_id = "r1" } },
+					{ kind = "workflow/run-end", data = { run_id = "r1", status = 123 } },
+				},
+			}
+			for _, bad_recs in ipairs(bad_cases) do
+				stored = bad_recs
+				local bad_res, bad_err = records.reconstruct(session_mock)
+				expect.eq(bad_res, nil)
+				expect.truthy(bad_err)
+			end
 		end
 	)
 end)

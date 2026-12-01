@@ -1554,4 +1554,180 @@ describe("team", function()
 			expect.eq(mut_code, "persist_failed")
 		end
 	)
+
+	it(
+		"preserves child-originated board state on mirror fault, validates all mirror ops/snapshots, and keeps unack ops across child clear",
+		function()
+			local support_mod = assert(load(mare.fs.read("tests/specs/support.lua"), "@tests/specs/support.lua"))()
+			support_mod.preload_modules("team", { "team.board", "team.store" })
+			local store_mod = require("team.store")
+
+			local orig_state_path = mare.paths.state
+			local orig_mode = mare.mode
+			local orig_read, orig_write, orig_mkdir, orig_exists, orig_remove =
+				mare.fs.read, mare.fs.write, mare.fs.mkdir, mare.fs.exists, mare.fs.remove
+			local orig_lock_file = mare.lock and mare.lock.file or nil
+			local orig_log = mare.log
+			local files, journal_records = {}, {}
+			local fail_lock = false
+			local fail_add_at = nil
+			local _cleanup <close> = setmetatable({}, {
+				__close = function()
+					mare.paths.state = orig_state_path
+					mare.mode = orig_mode
+					mare.fs.read = orig_read
+					mare.fs.write = orig_write
+					mare.fs.mkdir = orig_mkdir
+					mare.fs.exists = orig_exists
+					mare.fs.remove = orig_remove
+					if mare.lock then
+						mare.lock.file = orig_lock_file
+					end
+					mare.log = orig_log
+				end,
+			})
+
+			local tmp_dir = orig_state_path .. "/team-xval-" .. mare.crypto.random_hex(4)
+			mare.paths.state = tmp_dir
+			mare.fs.mkdir = function()
+				return true
+			end
+			mare.fs.exists = function(p)
+				return files[p] ~= nil
+			end
+			mare.fs.read = function(p)
+				if not files[p] then
+					return nil, "not_found", "not_found"
+				end
+				return files[p]
+			end
+			mare.fs.write = function(p, data)
+				files[p] = data
+				return true
+			end
+			mare.fs.remove = function(p)
+				files[p] = nil
+				return true
+			end
+			if mare.lock then
+				mare.lock.file = function(path, opts)
+					if fail_lock then
+						return nil, "mirror lock denied"
+					end
+					return orig_lock_file(path, opts)
+				end
+			end
+			mare.log = function() end
+
+			local sess_info = { session_id = "sess-xval", session_epoch = "ep-1", ephemeral = false, readonly = false }
+			local sess_svc = {
+				info = function()
+					return sess_info
+				end,
+				add_record = function(_, _, rec)
+					if fail_add_at and rec.seq == fail_add_at then
+						return nil, "injected journal write error"
+					end
+					journal_records[#journal_records + 1] = mare.json.decode(mare.json.encode(rec))
+					return { durable = true }
+				end,
+				list_records = function()
+					return { data = journal_records }
+				end,
+			}
+			local mock_ctx = {
+				session = sess_svc,
+				on = function() end,
+				effect = function() end,
+				emit = function() end,
+				log = function() end,
+				spawn = function(_, fn)
+					mare.task.spawn(fn)
+				end,
+			}
+
+			-- P2-5: child clear retains prior unacknowledged ops so parent journal gets complete history.
+			mare.mode = "child"
+			local child = store_mod.create(
+				mock_ctx,
+				{ shared_file = true, session_id = "sess-xval", default_lease_ms = 5000 },
+				{ session = sess_svc }
+			)
+			assert(child.create({ title = "Pre-clear 1" }))
+			assert(child.create({ title = "Pre-clear 2" }))
+			local cleared = assert(child.clear())
+			expect.eq(cleared.cleared, 2)
+			local mirror_path = tmp_dir .. "/team/sess-xval.json"
+			local after_clear_doc = mare.json.decode(files[mirror_path])
+			expect.eq(#after_clear_doc.ops, 3)
+
+			-- Parent reconciles all 3 child ops (2 creates + clear) into parent journal.
+			mare.mode = "tui"
+			local parent = store_mod.create(
+				mock_ctx,
+				{ shared_file = true, default_lease_ms = 5000 },
+				{ session = sess_svc }
+			)
+			expect.truthy(parent.restore())
+			expect.eq(#journal_records, 3)
+
+			-- P2-2: child creates T-3 & T-4; parent observes via readonly sync (`list`) so prev_board has T-3 & T-4,
+			-- while journal only has up to seq 3 (`loaded_from_journal == true`).
+			mare.mode = "child"
+			assert(child.create({ title = "Child live 3" }))
+			assert(child.create({ title = "Child live 4" }))
+			mare.mode = "tui"
+			expect.eq(#parent.list().tasks, 2)
+
+			-- Inject lock failure (when available) and corrupt mirror op with seq <= doc.board.journal_seq (P2-3).
+			if mare.lock then
+				fail_lock = true
+				local ok_lock_fail, err_lock_fail = parent.restore()
+				expect.falsy(ok_lock_fail)
+				expect.truthy(err_lock_fail)
+				expect.truthy(parent.fault)
+				expect.eq(#parent.list().tasks, 2)
+				fail_lock = false
+			end
+
+			local bad_seq_doc = mare.json.decode(files[mirror_path])
+			local saved_mirror = files[mirror_path]
+			bad_seq_doc.ops[#bad_seq_doc.ops + 1] = { version = 1, seq = 1, op = "bogus_low_seq" }
+			files[mirror_path] = mare.json.encode(bad_seq_doc)
+			local ok_bad_op, err_bad_op = parent.restore()
+			expect.falsy(ok_bad_op)
+			expect.truthy(err_bad_op)
+			expect.truthy(parent.fault)
+			-- P2-2: child-originated tasks in prev_board survive mirror fault on same-session restore.
+			expect.eq(#parent.list().tasks, 2)
+
+			-- Malformed doc.board snapshot and invalid doc.journal_flushed_seq also fail closed.
+			local bad_board_doc = mare.json.decode(saved_mirror)
+			bad_board_doc.board.order = { 123 }
+			files[mirror_path] = mare.json.encode(bad_board_doc)
+			local ok_bad_board = parent.restore()
+			expect.falsy(ok_bad_board)
+			expect.eq(#parent.list().tasks, 2)
+
+			local bad_flushed_doc = mare.json.decode(saved_mirror)
+			bad_flushed_doc.journal_flushed_seq = "not-a-number"
+			files[mirror_path] = mare.json.encode(bad_flushed_doc)
+			local ok_bad_flushed = parent.restore()
+			expect.falsy(ok_bad_flushed)
+			expect.eq(#parent.list().tasks, 2)
+
+			-- Partial flush preservation: op seq 4 flushes, op seq 5 fails; recovery does not duplicate seq 4.
+			files[mirror_path] = saved_mirror
+			fail_add_at = 5
+			local ok_partial = parent.restore()
+			expect.falsy(ok_partial)
+			expect.truthy(parent.fault)
+			expect.eq(#journal_records, 4)
+			fail_add_at = nil
+			expect.truthy(parent.restore())
+			expect.eq(parent.fault, nil)
+			expect.eq(#journal_records, 5)
+			expect.eq(#parent.list().tasks, 2)
+		end
+	)
 end)

@@ -751,7 +751,30 @@ describe("workflow ui", function()
 		expect.eq(#sum_inst.list(), 1)
 		expect.eq(sum_inst.list()[1].run_id, "wf-keep-1")
 
+		-- Corrupt workflow records on same-session rebuild also preserve prior history instead of wiping it.
+		local inject_corrupt = false
+		local orig_list = ctx.session.list_records
+		ctx.session.list_records = function(self, kind)
+			if inject_corrupt and kind == "workflow/run-end" then
+				return { data = { { run_id = "orphan-run", status = "completed" } } }
+			end
+			return orig_list(self, kind)
+		end
+		fail_records = false
+		sess_info = { session_id = "wf-s1", session_epoch = "ep-1" }
+		expect.truthy(sum_inst.rebuild())
+		expect.eq(#sum_inst.list(), 1)
+
+		inject_corrupt = true
+		local bad_rebuilt, bad_err = sum_inst.rebuild()
+		expect.eq(bad_rebuilt, nil)
+		expect.truthy(bad_err)
+		expect.eq(#sum_inst.list(), 1)
+		expect.eq(sum_inst.list()[1].run_id, "wf-keep-1")
+		inject_corrupt = false
+
 		-- Session switch while unavailable clears prior session history.
+		fail_records = true
 		sess_info = { session_id = "wf-s2", session_epoch = "ep-1" }
 		sum_inst.rebuild()
 		expect.eq(#sum_inst.list(), 0)

@@ -105,7 +105,7 @@ return {
 			local ok, value, explanation = pcall(function()
 				local records, rec_err = require("mare_lib").all_records(ctx.session, "todo/write")
 				if type(records) ~= "table" then
-					error(rec_err or "todo history unavailable")
+					error(require("mare_lib").error_message(rec_err) or rec_err or "todo history unavailable", 0)
 				end
 				local v, expl = nil, nil
 				for _, record in ipairs(records) do
@@ -125,7 +125,8 @@ return {
 				return v, expl
 			end)
 			if not ok then
-				mare.log("warn", "todo restore failed: " .. tostring(value))
+				local detail = require("mare_lib").error_message(value) or value
+				mare.log("warn", "todo restore failed: " .. tostring(detail))
 				if not same_session then
 					pending_clear = nil
 					last_owner = { id = info.session_id, epoch = info.session_epoch }

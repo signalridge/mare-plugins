@@ -55,21 +55,31 @@ return function(ctx)
 			ctx.context:invalidate()
 			return
 		end
-		M.value, M.revision, M.fault = nil, 0, nil
-		folded = { revision = 0, value = nil, seen = {}, rounds = {} }
-		for _, r in ipairs(recs) do
-			local next, err = journal.advance(folded, r)
-			if not next then
-				M.fault = "Invalid latest goal journal: " .. err
-				M.value = nil
-				break
+		local candidate, err = journal.fold_all(recs)
+		if not candidate then
+			local failure = "Invalid latest goal journal: " .. tostring(err)
+			if mare and type(mare.log) == "function" then
+				pcall(mare.log, "warn", failure)
 			end
-			M.revision = next.revision
+			if not same_session then
+				M.value, M.revision = nil, 0
+				folded = { revision = 0, value = nil, seen = {}, rounds = {} }
+			end
+			M.fault = failure
+			owner_ref = cur_owner
+			ctx.context:invalidate()
+			return
 		end
-		if not M.fault and folded.value then
-			local detached = copy(folded.value)
-			folded.value = detached
+		M.fault = nil
+		M.revision = candidate.revision
+		if candidate.value then
+			local detached = copy(candidate.value)
+			candidate.value = detached
+			folded = candidate
 			M.value = copy(detached)
+		else
+			folded = candidate
+			M.value = nil
 		end
 		owner_ref = cur_owner
 		ctx.context:invalidate()

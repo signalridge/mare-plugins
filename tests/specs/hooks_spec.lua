@@ -1845,5 +1845,41 @@ describe("hooks", function()
 		expect.eq(ens_ok, false)
 		expect.truthy(ens_err)
 		expect.eq(st_trust.is_trusted(trust_cmd), false)
+
+		-- P3-2: confirmed live-session override stays cached if state.json later corrupts,
+		-- while uncached hooks and fresh sessions fail closed and mutations reject.
+		local backed = { hooks = { disabled = {} } }
+		mare.state = {
+			read = function()
+				return backed
+			end,
+			update = function(fn)
+				return fn(backed)
+			end,
+		}
+		local st_live = st_mod.new()
+		local cached_cmd = { id = "hook-cached", label = "hook-cached", event = "PreToolUse", enabled = false }
+		local uncached_cmd = { id = "hook-uncached", label = "hook-uncached", event = "PreToolUse" }
+		expect.truthy(st_live.set_enabled(cached_cmd, true))
+		expect.eq(st_live.is_enabled(cached_cmd), true)
+
+		mare.state = {
+			read = function()
+				return nil, "corrupt state.json"
+			end,
+			update = function()
+				error("corrupt state.json: not overwritten", 0)
+			end,
+		}
+		expect.eq(st_live.is_enabled(cached_cmd), true)
+		local unc_ok, unc_err = st_live.is_enabled(uncached_cmd)
+		expect.eq(unc_ok, false)
+		expect.truthy(unc_err)
+		local mut_ok, mut_err = st_live.set_enabled(cached_cmd, false)
+		expect.eq(mut_ok, nil)
+		expect.truthy(mut_err)
+		local fresh_ok, fresh_err = st_mod.new().is_enabled(cached_cmd)
+		expect.eq(fresh_ok, false)
+		expect.truthy(fresh_err)
 	end)
 end)

@@ -286,6 +286,68 @@ function M.create(ctx, cfg, svc, on_change)
 		return state_dir .. "/team/" .. safe_name(sid) .. ".json", sid
 	end
 
+	local function is_finite_number(v)
+		return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
+	end
+
+	local function is_array(t)
+		if type(t) ~= "table" then
+			return false
+		end
+		local count = 0
+		for k in pairs(t) do
+			if type(k) ~= "number" or k < 1 or k % 1 ~= 0 then
+				return false
+			end
+			count = count + 1
+		end
+		return count == #t
+	end
+
+	local function is_valid_snapshot_board(snap)
+		if type(snap) ~= "table" or not is_array(snap.order) or type(snap.tasks) ~= "table" then
+			return false
+		end
+		if snap.journal_seq ~= nil and not is_finite_number(snap.journal_seq) then
+			return false
+		end
+		if snap.next_seq ~= nil and not is_finite_number(snap.next_seq) then
+			return false
+		end
+		if snap.board_gen ~= nil and not is_finite_number(snap.board_gen) then
+			return false
+		end
+		for _, id in ipairs(snap.order) do
+			if type(id) ~= "string" or id == "" then
+				return false
+			end
+		end
+		for k, t in pairs(snap.tasks) do
+			if type(k) ~= "string" or type(t) ~= "table" then
+				return false
+			end
+			if t.blocked_by ~= nil and not is_array(t.blocked_by) then
+				return false
+			end
+			for _, dep in ipairs(t.blocked_by or {}) do
+				if type(dep) ~= "string" then
+					return false
+				end
+			end
+			if t.notes ~= nil then
+				if not is_array(t.notes) then
+					return false
+				end
+				for _, n in ipairs(t.notes) do
+					if type(n) ~= "table" then
+						return false
+					end
+				end
+			end
+		end
+		return true
+	end
+
 	local function read_disk_locked(path, session_id)
 		if not (path and mare and mare.fs and mare.fs.read) then
 			return nil, nil, nil
@@ -309,6 +371,9 @@ function M.create(ctx, cfg, svc, on_change)
 		end
 		if session_id and doc.session_id ~= nil and doc.session_id ~= session_id then
 			return nil, "team mirror session mismatch", "persist_failed"
+		end
+		if doc.journal_flushed_seq ~= nil and not is_finite_number(doc.journal_flushed_seq) then
+			return nil, "corrupt team mirror: invalid journal_flushed_seq", "persist_failed"
 		end
 		return doc, nil, nil
 	end
@@ -387,64 +452,77 @@ function M.create(ctx, cfg, svc, on_change)
 	end
 
 	local function apply_disk_doc_to(target_board, doc)
-		if
-			doc.board ~= nil
-			and (type(doc.board) ~= "table" or type(doc.board.order) ~= "table" or type(doc.board.tasks) ~= "table")
-		then
+		if doc.board ~= nil and not is_valid_snapshot_board(doc.board) then
 			return nil, nil, "corrupt team mirror: invalid board snapshot", "persist_failed"
 		end
-		if doc.ops ~= nil and type(doc.ops) ~= "table" then
+		if doc.journal_flushed_seq ~= nil and not is_finite_number(doc.journal_flushed_seq) then
+			return nil, nil, "corrupt team mirror: invalid journal_flushed_seq", "persist_failed"
+		end
+		if doc.ops ~= nil and not is_array(doc.ops) then
 			return nil, nil, "corrupt team mirror: invalid ops list", "persist_failed"
 		end
 		local ops = doc.ops or {}
+		local replay_check = board_mod.clone_board(target_board)
 		local board = target_board
 		local use_snapshot = type(doc.board) == "table" and (doc.board.journal_seq or 0) > (board.journal_seq or 0)
 		if use_snapshot then
 			board = board_mod.clone_board(doc.board)
 		end
-		if use_snapshot or #ops > 0 then
-			for _, op in ipairs(ops) do
-				if type(op) ~= "table" then
-					return nil, nil, "corrupt team mirror: invalid op entry", "persist_failed"
+		for _, op in ipairs(ops) do
+			if type(op) ~= "table" or not is_finite_number(op.seq) then
+				return nil, nil, "corrupt team mirror: invalid op entry", "persist_failed"
+			end
+			if op.seq > (board.journal_seq or 0) then
+				local ok_a, a_err = board_mod.apply_record(board, op)
+				if not ok_a then
+					return nil, nil, "corrupt team mirror: " .. tostring(a_err), "persist_failed"
 				end
-				if (op.seq or 0) > (board.journal_seq or 0) then
-					local ok_a, a_err = board_mod.apply_record(board, op)
-					if not ok_a then
-						return nil, nil, "corrupt team mirror: " .. tostring(a_err), "persist_failed"
-					end
+			elseif op.seq > (replay_check.journal_seq or 0) then
+				local ok_c, c_err = board_mod.apply_record(replay_check, op)
+				if not ok_c then
+					return nil, nil, "corrupt team mirror: " .. tostring(c_err), "persist_failed"
+				end
+			else
+				local ok_v, v_err = board_mod.apply_record(board_mod.new_board(), op)
+				if not ok_v then
+					return nil, nil, "corrupt team mirror: " .. tostring(v_err), "persist_failed"
 				end
 			end
 		end
 		return board, ops, nil, nil
 	end
 
-	local function reconcile_locked(path, session_id, info)
+	local function reconcile_locked(path, session_id, info, base_board, base_flushed)
+		local starting_board = base_board or S.board
+		local flushed = base_flushed or S.journal_flushed_seq
 		local doc, r_err, r_code = read_disk_locked(path, session_id)
 		if not doc then
 			if r_err then
-				return nil, false, r_err, r_code, true, 0, 0
+				return nil, false, r_err, r_code, true, 0, 0, starting_board, flushed
 			end
-			return {}, true, nil, nil, false, 0, 0
+			return {}, true, nil, nil, false, 0, 0, starting_board, flushed
 		end
 		local disk_seq = type(doc.board) == "table" and (doc.board.journal_seq or 0) or 0
 		local doc_flushed = disk_flushed_seq(doc)
-		local working, ops, a_err, a_code = apply_disk_doc_to(board_mod.clone_board(S.board), doc)
+		local working, ops, a_err, a_code = apply_disk_doc_to(board_mod.clone_board(starting_board), doc)
 		if not working or not ops then
-			return nil, false, a_err, a_code or "persist_failed", true, disk_seq, doc_flushed
+			return nil, false, a_err, a_code or "persist_failed", true, disk_seq, doc_flushed, starting_board, flushed
 		end
 		-- Flush any child-originated disk ops into parent session journal for /resume fidelity.
 		if can_record_session(info) then
 			for _, op in ipairs(ops) do
-				if type(op) == "table" and (op.seq or 0) > S.journal_flushed_seq then
+				if type(op) == "table" and (op.seq or 0) > flushed then
 					local ok_p, p_err, p_code = append_session_record(info, op)
 					if not ok_p then
-						return ops, false, p_err, p_code, true, disk_seq, doc_flushed
+						return ops, false, p_err, p_code, true, disk_seq, doc_flushed, working, flushed
+					end
+					if type(op.seq) == "number" and op.seq > flushed then
+						flushed = op.seq
 					end
 				end
 			end
 		end
-		S.board = working
-		return ops, true, nil, nil, true, disk_seq, doc_flushed
+		return ops, true, nil, nil, true, disk_seq, doc_flushed, working, flushed
 	end
 
 	local MAX_OPS_HISTORY = 256
@@ -466,8 +544,16 @@ function M.create(ctx, cfg, svc, on_change)
 	end
 
 	local function build_next_ops(existing_ops, rec, acknowledged_seq)
+		local ack = acknowledged_seq or 0
 		if rec.op == "clear" then
-			return { rec }
+			local kept = {}
+			for _, op in ipairs(existing_ops or {}) do
+				if type(op) == "table" and (op.seq or 0) > ack then
+					kept[#kept + 1] = op
+				end
+			end
+			kept[#kept + 1] = rec
+			return kept
 		end
 		local next_ops = {}
 		for _, op in ipairs(existing_ops or {}) do
@@ -502,16 +588,20 @@ function M.create(ctx, cfg, svc, on_change)
 			local function run_locked(mirror_path, mirror_sid)
 				---@type table?
 				local existing_ops = {}
-				local ok_rec, r_err, r_code, had_doc, doc_flushed = true, nil, nil, false, 0
+				local ok_rec, r_err, r_code, had_doc, doc_flushed, working_board, flushed_after =
+					true, nil, nil, false, 0, S.board, S.journal_flushed_seq
 				if mirror_path then
-					existing_ops, ok_rec, r_err, r_code, had_doc, _, doc_flushed =
-						reconcile_locked(mirror_path, mirror_sid, info)
+					existing_ops, ok_rec, r_err, r_code, had_doc, _, doc_flushed, working_board, flushed_after =
+						reconcile_locked(mirror_path, mirror_sid, info, S.board, S.journal_flushed_seq)
+					if type(flushed_after) == "number" and flushed_after > S.journal_flushed_seq then
+						S.journal_flushed_seq = flushed_after
+					end
 					if not ok_rec then
 						return nil, r_err, r_code
 					end
 				end
-				local prev_board = board_mod.clone_board(S.board)
-				local staged = board_mod.clone_board(S.board)
+				local prev_board = board_mod.clone_board(working_board)
+				local staged = board_mod.clone_board(working_board)
 				local now = now_ms()
 				local rec, err, code = fn(staged, now, info)
 				if not rec then
@@ -682,7 +772,9 @@ function M.create(ctx, cfg, svc, on_change)
 			local prev_board = S.board
 			local prev_flushed = S.journal_flushed_seq
 			local sess = svc.session
-			local loaded_from_journal = false
+			local candidate_board = board_mod.new_board()
+			local candidate_flushed_seq = 0
+			local stage1_err = nil
 			if not (mare and mare.mode == "child") and sess and require("mare_lib").callable(sess.list_records) then
 				local ok_r, recs, j_err = pcall(require("mare_lib").all_records, sess, "team/task")
 				if not ok_r or type(recs) ~= "table" then
@@ -690,105 +782,114 @@ function M.create(ctx, cfg, svc, on_change)
 					local detail = (raw_err ~= nil and require("mare_lib").error_message(raw_err))
 						or raw_err
 						or "session records unavailable"
-					S.fault = "Failed to load team journal: " .. tostring(detail)
-					if not same_session then
-						S.board = board_mod.new_board()
-						S.journal_flushed_seq = 0
-					else
-						S.board = prev_board
-						S.journal_flushed_seq = prev_flushed
-					end
+					stage1_err = "Failed to load team journal: " .. tostring(detail)
 				else
 					local rebuilt, err = board_mod.replay(recs)
 					if not rebuilt then
-						S.fault = "Invalid team journal: " .. tostring(err)
-						if not same_session then
-							S.board = board_mod.new_board()
-							S.journal_flushed_seq = 0
-						else
-							S.board = prev_board
-							S.journal_flushed_seq = prev_flushed
-						end
+						stage1_err = "Invalid team journal: " .. tostring(err)
 					else
-						S.board = rebuilt
-						S.journal_flushed_seq = rebuilt.journal_seq or 0
-						loaded_from_journal = true
+						candidate_board = rebuilt
+						candidate_flushed_seq = rebuilt.journal_seq or 0
 					end
 				end
 			end
-			if not loaded_from_journal and not S.fault then
-				S.board = board_mod.new_board()
-				S.journal_flushed_seq = 0
-			end
 
-			if not S.fault then
+			if stage1_err then
+				S.fault = stage1_err
+				if same_session then
+					S.board = prev_board
+					S.journal_flushed_seq = prev_flushed
+				else
+					S.board = board_mod.new_board()
+					S.journal_flushed_seq = 0
+				end
+			else
 				local mirror_path, mirror_sid = resolve_shared_context(info)
-				if mirror_path then
-					if info.readonly then
-						if
-							not (
-								mare
-								and mare.fs
-								and type(mare.fs.exists) == "function"
-								and not mare.fs.exists(mirror_path)
-							)
-						then
-							local doc, r_err = read_disk_locked(mirror_path, mirror_sid)
-							if doc then
-								local next_board, _, a_err = apply_disk_doc_to(board_mod.clone_board(S.board), doc)
-								if next_board then
-									S.board = next_board
-								else
-									S.fault = a_err
-									if not loaded_from_journal and same_session then
-										S.board = prev_board
-										S.journal_flushed_seq = prev_flushed
-									end
-								end
-							elseif r_err then
-								S.fault = r_err
-								if not loaded_from_journal and same_session then
-									S.board = prev_board
-									S.journal_flushed_seq = prev_flushed
-								end
+				if not mirror_path then
+					S.board = candidate_board
+					S.journal_flushed_seq = candidate_flushed_seq
+				elseif info.readonly then
+					local stage2_board = candidate_board
+					local stage2_err = nil
+					if
+						not (
+							mare
+							and mare.fs
+							and type(mare.fs.exists) == "function"
+							and not mare.fs.exists(mirror_path)
+						)
+					then
+						local doc, r_err = read_disk_locked(mirror_path, mirror_sid)
+						if doc then
+							local next_board, _, a_err = apply_disk_doc_to(board_mod.clone_board(candidate_board), doc)
+							if next_board then
+								stage2_board = next_board
+							else
+								stage2_err = a_err
 							end
+						elseif r_err then
+							stage2_err = r_err
+						end
+					end
+					if stage2_err then
+						S.fault = stage2_err
+						if same_session then
+							S.board = prev_board
+							S.journal_flushed_seq = math.max(prev_flushed, candidate_flushed_seq)
+						else
+							S.board = board_mod.new_board()
+							S.journal_flushed_seq = candidate_flushed_seq
 						end
 					else
-						local _, lerr = with_file_lock(mirror_path, nil, function()
-							local ops, ok_rec, r_err, _, had_doc, disk_seq, doc_flushed =
-								reconcile_locked(mirror_path, mirror_sid, info)
-							if not ok_rec then
-								S.fault = r_err
-								if not loaded_from_journal and same_session then
-									S.board = prev_board
-									S.journal_flushed_seq = prev_flushed
-								end
-								return nil, r_err
+						S.board = stage2_board
+						S.journal_flushed_seq = candidate_flushed_seq
+					end
+				else
+					local reconciled = false
+					local stage2_board = candidate_board
+					local stage2_flushed = candidate_flushed_seq
+					local lock_ok, lerr = with_file_lock(mirror_path, nil, function()
+						local ops, ok_rec, r_err, _, had_doc, disk_seq, doc_flushed, working, flushed =
+							reconcile_locked(mirror_path, mirror_sid, info, candidate_board, candidate_flushed_seq)
+						if type(flushed) == "number" and flushed > stage2_flushed then
+							stage2_flushed = flushed
+						end
+						if not ok_rec then
+							return nil, r_err
+						end
+						reconciled = true
+						stage2_board = working or candidate_board
+						if
+							not (mare and mare.mode == "child")
+							and (
+								(
+									(stage2_board.journal_seq or 0) > 0
+									and (not had_doc or (stage2_board.journal_seq or 0) > disk_seq)
+								) or (had_doc and stage2_flushed > (doc_flushed or 0))
+							)
+						then
+							local trimmed_ops = trim_ops(ops, stage2_flushed)
+							local ok_w, werr =
+								write_disk_locked(mirror_path, mirror_sid, stage2_board, trimmed_ops, stage2_flushed)
+							if not ok_w then
+								return nil, werr
 							end
-							if
-								not (mare and mare.mode == "child")
-								and (
-									(
-										(S.board.journal_seq or 0) > 0
-										and (not had_doc or (S.board.journal_seq or 0) > disk_seq)
-									) or (had_doc and S.journal_flushed_seq > (doc_flushed or 0))
-								)
-							then
-								local trimmed_ops = trim_ops(ops, S.journal_flushed_seq)
-								local ok_w, werr = write_disk_locked(
-									mirror_path,
-									mirror_sid,
-									S.board,
-									trimmed_ops,
-									S.journal_flushed_seq
-								)
-								if not ok_w then
-									return nil, werr
-								end
-							end
-							return true
-						end)
-						if lerr and not S.fault and mare and type(mare.log) == "function" then
+						end
+						return true
+					end)
+					if not reconciled then
+						S.fault = tostring(lerr or "team mirror restore failed")
+						if same_session then
+							S.board = prev_board
+							S.journal_flushed_seq = math.max(prev_flushed, candidate_flushed_seq, stage2_flushed)
+						else
+							S.board = board_mod.new_board()
+							S.journal_flushed_seq = math.max(candidate_flushed_seq, stage2_flushed)
+						end
+					else
+						S.board = stage2_board
+						S.journal_flushed_seq = stage2_flushed
+						if not lock_ok and lerr and mare and type(mare.log) == "function" then
 							pcall(mare.log, "warn", "team mirror seed on restore failed: " .. tostring(lerr))
 						end
 					end
