@@ -2737,4 +2737,73 @@ describe("terminal", function()
 		mare.pty.spawn = orig_spawn
 		mare.pty.capabilities = orig_caps
 	end)
+
+	it("releases terminal name and slot reservations when opening is hard-cancelled", function()
+		local cfg = copy_cfg()
+		cfg.max_sessions = 1
+		local ctx = {
+			agent = {
+				id = function()
+					return "agent-open-abort"
+				end,
+			},
+			on = function() end,
+			effect = function() end,
+			spawn = function(_, fn)
+				return mare.task.spawn(fn)
+			end,
+		}
+		local entered_tx, entered_rx = mare.task.channel()
+		local gate_tx, gate_rx = mare.task.channel()
+		local block_open = true
+		local reg = Registry(ctx, cfg, {
+			get = function()
+				return {
+					name = "bash",
+					active = true,
+					removed = mare.task.token(),
+					open = function()
+						if block_open then
+							entered_tx:send(true)
+							gate_rx:recv()
+						end
+						return {
+							write = function() end,
+							view = function()
+								return { prompt_generation = 1, screen = "" }
+							end,
+							exit_status = function()
+								return nil
+							end,
+							try_wait = function()
+								return nil
+							end,
+							read_text = function()
+								return nil
+							end,
+							kill = function() end,
+							stop = function()
+								return { stopped = true, stop_unconfirmed = false }
+							end,
+						}
+					end,
+				}
+			end,
+			on_remove = function() end,
+		})
+
+		mare.task.select(function()
+			reg:open("dev", "/tmp", { cancel = mare.task.token() }, "bash")
+		end, function()
+			entered_rx:recv()
+			return "abort"
+		end)
+		gate_rx:close()
+
+		block_open = false
+		local rec = reg:open("dev", "/tmp", { cancel = mare.task.token() }, "bash")
+		expect.truthy(rec)
+		expect.eq(rec.name, "dev")
+		reg:close(rec, 0)
+	end)
 end)

@@ -26,16 +26,29 @@ local function normalized(value)
 end
 
 --- Highest revision wins; equal revisions take the later record; `entered` is the union.
+--- Unknown/future schema versions are ignored; if no valid current record exists and
+--- at least one corrupt current-format (or non-table) record is present, fail closed.
 local function project(records)
 	local value, entered = EMPTY, false
+	local valid_count = 0
+	local corrupt_current = false
 	for _, record in ipairs(records) do
 		local restored = normalized(record)
 		if restored then
+			valid_count = valid_count + 1
 			entered = entered or restored.entered
 			if restored.revision >= value.revision then
 				value = restored
 			end
+		else
+			local is_other_version = type(record) == "table" and record.version ~= nil and record.version ~= 1
+			if not is_other_version then
+				corrupt_current = true
+			end
 		end
+	end
+	if valid_count == 0 and corrupt_current then
+		return nil, "invalid plan mode state records"
 	end
 	if entered and not value.entered then
 		value = {
@@ -105,9 +118,31 @@ return function(ctx, changed)
 		end
 	end
 
+	local function load_committed()
+		local ok, records, err = pcall(require("mare_lib").all_records, ctx.session, "plan-mode/state")
+		if not ok then
+			return nil, tostring(require("mare_lib").error_message(records) or records)
+		end
+		if type(records) ~= "table" then
+			local detail = (err ~= nil and require("mare_lib").error_message(err))
+				or err
+				or "plan mode session history is unavailable"
+			return nil, tostring(detail)
+		end
+		return project(records)
+	end
+
 	local function build(info)
-		local committed = project(require("mare_lib").all_records(ctx.session, "plan-mode/state") or {})
+		local committed, err = load_committed()
+		if not committed then
+			mare.log("warn", "Plan mode restore failed: " .. tostring(err))
+			E = Coordinator.new(info, EMPTY, 0, deps)
+			E.fault = tostring(err)
+			last_request_active = nil
+			return
+		end
 		E = Coordinator.new(info, committed, committed.revision, deps)
+		E.fault = nil
 		local has_entries = committed.active
 			and require("mare_lib").callable(ctx.session.entries)
 			and #ctx.session:entries() > 0
@@ -132,7 +167,15 @@ return function(ctx, changed)
 			if not E:converged() then
 				return
 			end
-			local committed = project(require("mare_lib").all_records(ctx.session, "plan-mode/state") or {})
+			local committed, err = load_committed()
+			if not committed then
+				mare.log("warn", "Plan mode restore failed: " .. tostring(err))
+				E.fault = tostring(err)
+				ctx.context:invalidate()
+				changed("restore")
+				return
+			end
+			E.fault = nil
 			E.committed, E.gate = committed, committed.active
 			E.rev = math.max(E.rev, committed.revision)
 		else
@@ -185,6 +228,7 @@ return function(ctx, changed)
 			entered = e.committed.entered or e.gate,
 			generation = e.generation,
 			plan = e.committed.plan,
+			fault = e.fault,
 		}
 	end
 
@@ -195,6 +239,13 @@ return function(ctx, changed)
 			return nil, "Plan mode cannot change in a read-only session", "rejected"
 		end
 		local e = current_coordinator()
+		if e.fault then
+			M.restore()
+			e = current_coordinator()
+			if e.fault then
+				return nil, "Plan mode history unavailable: " .. tostring(e.fault), "rejected"
+			end
+		end
 		if e:converged() and active == e.committed.active and plan == nil then
 			return true, "noop"
 		end

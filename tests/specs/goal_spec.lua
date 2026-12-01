@@ -162,7 +162,10 @@ describe("goal", function()
 		records[#records + 1] = { version = 900, revision = 4 }
 		state.restore()
 		expect.truthy(state.fault)
-		expect.falsy(state.get())
+		expect.falsy(state.writable())
+		expect.truthy(state.get())
+		expect.eq(state.get().objective, "full task")
+		expect.eq(state.revision, 3)
 
 		records = {}
 		state.restore()
@@ -647,7 +650,7 @@ describe("goal", function()
 			expect.eq(notified[#notified].level, "error")
 			expect.truthy(notified[#notified].msg:find("Invalid latest goal journal", 1, true))
 
-			for _, cmd in ipairs({ "clear", "edit new text", "budget 10", "rounds 10" }) do
+			for _, cmd in ipairs({ "pause", "clear", "edit new text", "budget 10", "rounds 10" }) do
 				local res = commands.goal.run(cmd, { content = {} })
 				expect.truthy(res)
 				expect.eq(res.status, "rejected")
@@ -1999,4 +2002,94 @@ describe("goal", function()
 			expect.falsy(prompts[2]:find("3 consecutive automatic goal rounds", 1, true))
 		end
 	)
+
+	it("preserves confirmed goal state and surfaces fault when all_records fails on restore", function()
+		local orig_log = mare.log
+		local logs = {}
+		local _restore <close> = setmetatable({}, {
+			__close = function()
+				mare.log = orig_log
+			end,
+		})
+		mare.log = function(level, msg)
+			logs[#logs + 1] = { level = level, msg = msg }
+		end
+
+		local recs = {}
+		local fail_query = false
+		local info = { session_id = "g-sess-1", session_epoch = "g-ep-1", ephemeral = false, readonly = false }
+		local gctx = {
+			session = {
+				info = function()
+					return info
+				end,
+				list_records = function()
+					if fail_query then
+						return nil, "goal journal unavailable"
+					end
+					return { data = recs }
+				end,
+				add_record = function(_, _, r)
+					recs[#recs + 1] = r
+					return { durable = true }
+				end,
+			},
+			context = { invalidate = function() end },
+			bus = { emit = function() end },
+		}
+		local st = state_factory(gctx)
+		st.restore()
+		local g = make_goal("preserve-me")
+		g.objective = "Preserve me"
+		expect.truthy(st.commit(g, 0, st.owner()))
+		expect.eq(st.get().objective, "Preserve me")
+		expect.eq(st.revision, 1)
+
+		-- Same-session restore failure preserves confirmed state, sets fault, and blocks writes.
+		fail_query = true
+		st.restore()
+		expect.truthy(st.fault)
+		expect.truthy(st.get())
+		expect.eq(st.get().objective, "Preserve me")
+		expect.eq(st.revision, 1)
+		expect.falsy(st.writable())
+		expect.truthy(#logs >= 1)
+
+		-- Switching to another session while history is unavailable clears old goal and surfaces fault.
+		info = { session_id = "g-sess-2", session_epoch = "g-ep-1", ephemeral = false, readonly = false }
+		st.restore()
+		expect.truthy(st.fault)
+		expect.eq(st.get(), nil)
+		expect.eq(st.revision, 0)
+
+		-- Returning to session 1 with working storage recovers cleanly.
+		fail_query = false
+		info = { session_id = "g-sess-1", session_epoch = "g-ep-1", ephemeral = false, readonly = false }
+		st.restore()
+		expect.eq(st.fault, nil)
+		expect.eq(st.get().objective, "Preserve me")
+		expect.eq(st.revision, 1)
+
+		-- Switching to a session whose replay is corrupt clears prior session goal and faults.
+		local saved_recs = recs
+		recs = { { version = 900, revision = 1 } }
+		info = { session_id = "g-sess-3", session_epoch = "g-ep-1", ephemeral = false, readonly = false }
+		st.restore()
+		expect.truthy(st.fault)
+		expect.falsy(st.writable())
+		expect.eq(st.get(), nil)
+		expect.eq(st.revision, 0)
+
+		-- Restoring session 1 cleanly again, then corrupting same-session replay preserves confirmed state.
+		recs = saved_recs
+		info = { session_id = "g-sess-1", session_epoch = "g-ep-1", ephemeral = false, readonly = false }
+		st.restore()
+		expect.eq(st.fault, nil)
+		recs[#recs + 1] = { version = 900, revision = 2 }
+		st.restore()
+		expect.truthy(st.fault)
+		expect.falsy(st.writable())
+		expect.eq(st.get().objective, "Preserve me")
+		expect.eq(st.revision, 1)
+	end)
 end)

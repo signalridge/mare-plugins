@@ -2946,4 +2946,136 @@ describe("plan-mode", function()
 			)
 		end
 	)
+
+	it("preserves confirmed prior state and surfaces error when all_records fails on restore", function()
+		local recs = { { version = 1, active = true, entered = true, revision = 2, plan = "# Saved plan" } }
+		local fail_query = false
+		local info = { session_id = "pm-err-1", session_epoch = "ep-1", ephemeral = false, readonly = false }
+		local listeners, services, sections = {}, {}, {}
+		local logs = {}
+		local orig_log = mare.log
+		local _restore <close> = setmetatable({}, {
+			__close = function()
+				mare.log = orig_log
+			end,
+		})
+		mare.log = function(level, msg)
+			logs[#logs + 1] = { level = level, msg = msg }
+		end
+
+		local ctx = support.adapt_mock({
+			session = {
+				info = function()
+					return info
+				end,
+				entries = function()
+					return { { type = "message" } }
+				end,
+				list_records = function()
+					if fail_query then
+						return nil, "session store unavailable"
+					end
+					return { data = recs }
+				end,
+				add_record = function(_, _, val)
+					recs[#recs + 1] = val
+					return true
+				end,
+			},
+			context = {
+				invalidate = function() end,
+				section = function(_, def)
+					sections[def.name] = def
+				end,
+			},
+			ui = {
+				invalidate = function() end,
+				widget = function() end,
+			},
+			tools = { register = function() end },
+			commands = { register = function() end },
+			agent = {
+				get = function()
+					return { busy = false }
+				end,
+				notify = function() end,
+				register_activity = function() end,
+			},
+			bus = { emit = function() end },
+			on = function(_, name, fn)
+				listeners[name] = listeners[name] or {}
+				listeners[name][#listeners[name] + 1] = fn
+			end,
+			provide = function(_, name, svc)
+				services[name] = svc
+			end,
+			effect = function() end,
+			spawn = function(_, fn)
+				return mare.task.spawn(fn)
+			end,
+		}, true)
+		local function fire(name)
+			for _, fn in ipairs(listeners[name] or {}) do
+				fn()
+			end
+		end
+
+		plugin.apply(ctx, support.default_config(plugin))
+		local svc = assert(services.plan_mode)
+		expect.eq(svc.active(), true)
+		expect.eq(svc.state().revision, 2)
+
+		-- Same-session restore failure must surface error and preserve confirmed active plan mode.
+		fail_query = true
+		fire("session/transition-completed")
+		expect.eq(svc.active(), true)
+		expect.eq(svc.state().revision, 2)
+		expect.truthy(svc.state().fault)
+		expect.truthy(#logs >= 1)
+
+		-- Recovery on subsequent restore clears fault and loads latest records.
+		fail_query = false
+		recs[#recs + 1] = { version = 1, active = false, entered = true, revision = 3 }
+		fire("session/transition-completed")
+		expect.eq(svc.active(), false)
+		expect.eq(svc.state().revision, 3)
+		expect.eq(svc.state().fault, nil)
+
+		-- New session restore failure clears previous session state, surfaces fault, and logs warning.
+		logs = {}
+		fail_query = true
+		info = { session_id = "pm-err-2", session_epoch = "ep-1", ephemeral = false, readonly = false }
+		fire("session/changed")
+		expect.eq(svc.active(), false)
+		expect.truthy(svc.state().fault)
+		expect.truthy(#logs >= 1)
+
+		-- P2-4 targeted: when valid_count == 0 and corrupt current-format records exist,
+		-- same-session restore preserves confirmed state and surfaces fault;
+		-- pure unknown/future schema versions still degrade to inactive without faulting.
+		fail_query = false
+		recs = { { version = 1, active = true, entered = true, revision = 1 } }
+		info = { session_id = "pm-err-3", session_epoch = "ep-1", ephemeral = false, readonly = false }
+		fire("session/changed")
+		expect.eq(svc.active(), true)
+		expect.eq(svc.state().fault, nil)
+
+		recs = { { version = 1, active = "corrupt" } }
+		fire("session/transition-completed")
+		expect.eq(svc.active(), true)
+		expect.eq(svc.state().revision, 1)
+		expect.truthy(svc.state().fault)
+
+		recs = { "bad" }
+		fire("session/transition-completed")
+		expect.eq(svc.active(), true)
+		expect.eq(svc.state().revision, 1)
+		expect.truthy(svc.state().fault)
+
+		recs = { { version = 9, active = true } }
+		info = { session_id = "pm-err-4", session_epoch = "ep-1", ephemeral = false, readonly = false }
+		fire("session/changed")
+		expect.eq(svc.active(), false)
+		expect.eq(svc.state().fault, nil)
+	end)
 end)

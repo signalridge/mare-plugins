@@ -362,4 +362,172 @@ describe("schedule durable domain", function()
 		expect.eq(notified, 1)
 		expect.eq(st.drain_notices(), true)
 	end)
+
+	it("settles drain_notices promptly when notice worker stops on cancellation or disposal", function()
+		local make_store = require("schedule.store")
+
+		local function make_notice_store(opts)
+			local disposers = {}
+			local notify_entered_tx, notify_entered_rx = mare.task.channel()
+			local notify_gate_tx, notify_gate_rx = mare.task.channel()
+			local sctx = {
+				session = {
+					info = function()
+						return {
+							session_id = "s-target",
+							session_epoch = "g1",
+							ephemeral = false,
+							readonly = false,
+							unstable = false,
+						}
+					end,
+					switching = function()
+						return false
+					end,
+				},
+				agent = {
+					notify = function()
+						notify_entered_tx:send(true)
+						if opts.block_notify then
+							notify_gate_rx:recv()
+						end
+					end,
+				},
+				spawn = function(_, fn)
+					return mare.task.spawn(fn)
+				end,
+				on = function() end,
+				effect = function(_, setup)
+					local fn = setup()
+					if type(fn) == "function" then
+						disposers[#disposers + 1] = fn
+					end
+				end,
+				emit = function() end,
+				bus = { emit = function() end },
+			}
+			local st = make_store(sctx, { cooldown_seconds = 1 })
+			local function enqueue_two()
+				for i = 1, 2 do
+					assert(st.mutate(function()
+						return true,
+							true,
+							nil,
+							{
+								change = "created",
+								task = {
+									record = { id = "t-" .. i, title = "Notice " .. i },
+									target = { session_id = "s-target" },
+									involved_session_ids = { "s-target" },
+								},
+								actor_session_id = "s-other",
+							}
+					end))
+				end
+			end
+			return st, disposers, enqueue_two, notify_entered_rx, notify_gate_tx
+		end
+
+		-- Case A: disposal happens while worker is delivering item 1 with item 2 still queued.
+		local st1, disp1, enq1, ent1_rx, gate1_tx = make_notice_store({ block_notify = true })
+		enq1()
+		ent1_rx:recv()
+		local drained1 = false
+		mare.task.spawn(function()
+			st1.drain_notices()
+			drained1 = true
+		end)
+		mare.task.yield()
+		for _, fn in ipairs(disp1) do
+			fn()
+		end
+		gate1_tx:send(true)
+		local _, winner1 = mare.task.select(function()
+			while not drained1 do
+				mare.task.sleep(5)
+			end
+			return "drained"
+		end, function()
+			mare.task.sleep(250)
+			return "timed_out"
+		end)
+		expect.eq(winner1, "drained")
+		expect.eq(st1.drain_notices(), true)
+
+		-- Case B: spawned notice worker is hard-cancelled mid-delivery with item 2 remaining in queue.
+		local spawned_workers = {}
+		local st2
+		local ent2_tx, ent2_rx = mare.task.channel()
+		local gate2_tx, gate2_rx = mare.task.channel()
+		local sctx2 = {
+			session = {
+				info = function()
+					return {
+						session_id = "s-target",
+						session_epoch = "g1",
+						ephemeral = false,
+						readonly = false,
+						unstable = false,
+					}
+				end,
+				switching = function()
+					return false
+				end,
+			},
+			agent = {
+				notify = function()
+					ent2_tx:send(true)
+					gate2_rx:recv()
+				end,
+			},
+			spawn = function(_, fn)
+				spawned_workers[#spawned_workers + 1] = fn
+			end,
+			on = function() end,
+			effect = function() end,
+			emit = function() end,
+			bus = { emit = function() end },
+		}
+		st2 = make_store(sctx2, { cooldown_seconds = 1 })
+		for i = 1, 2 do
+			assert(st2.mutate(function()
+				return true,
+					true,
+					nil,
+					{
+						change = "created",
+						task = {
+							record = { id = "tc-" .. i, title = "Cancel " .. i },
+							target = { session_id = "s-target" },
+							involved_session_ids = { "s-target" },
+						},
+						actor_session_id = "s-other",
+					}
+			end))
+		end
+		expect.eq(#spawned_workers, 1)
+		local drained2 = false
+		mare.task.spawn(function()
+			st2.drain_notices()
+			drained2 = true
+		end)
+		mare.task.select(function()
+			spawned_workers[1]()
+		end, function()
+			ent2_rx:recv()
+			return "abort_worker"
+		end)
+		gate2_rx:close()
+		local _, winner2 = mare.task.select(function()
+			while not drained2 do
+				mare.task.sleep(5)
+			end
+			return "drained"
+		end, function()
+			mare.task.sleep(250)
+			return "timed_out"
+		end)
+		expect.eq(winner2, "drained")
+		expect.eq(st2.drain_notices(), true)
+	end)
 end)

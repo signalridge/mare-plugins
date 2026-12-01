@@ -528,4 +528,118 @@ describe("schedule durable delivery", function()
 			mare.task.now = orig_now
 		end
 	)
+
+	it("recovers interrupted submitting delivery via <close> so reconciliation runs without restart", function()
+		-- Case A: interrupted before enqueue commits -> drive() reconciles absent without restart.
+		local t1 = assert(domain.create(nil, nil, {
+			title = "Interrupted absent",
+			prompt = "Ping",
+			timing = { kind = "every", every_seconds = 60 },
+			target = { kind = "session", session_id = "sess-1" },
+		}))
+		local entered_tx, entered_rx = mare.task.channel()
+		local gate_tx, gate_rx = mare.task.channel()
+		env.enqueue_behavior = function()
+			entered_tx:send(true)
+			gate_rx:recv()
+			return { status = "queued", durable = true, input_id = "never-reached", session_id = "sess-1" }
+		end
+		env.now = env.now + 60000
+		mare.task.select(function()
+			domain.run(nil, nil, { id = t1.record.id })
+		end, function()
+			entered_rx:recv()
+			return "abort"
+		end)
+		gate_rx:close()
+
+		local mid_view = assert(domain.view(nil, nil, { id = t1.record.id }))
+		expect.eq(mid_view.reservation.phase, "submitting")
+		local saw_recovery = false
+		for _, ev in ipairs(env.events) do
+			if ev.name == "schedule/changed" and type(ev.payload) == "table" and ev.payload.source == "recovery" then
+				expect.eq(math.type(ev.payload.revision), "integer")
+				saw_recovery = true
+			end
+		end
+		expect.truthy(saw_recovery)
+
+		env.enqueue_behavior = nil
+		drive()
+		local rec_view = assert(domain.view(nil, nil, { id = t1.record.id }))
+		expect.eq(rec_view.reservation, nil)
+		expect.eq(rec_view.recovery_required, false)
+
+		-- Case B: interrupted after enqueue wrote to queue -> drive() reconciles receipt without duplicate enqueue.
+		local t2 = assert(domain.create(nil, nil, {
+			title = "Interrupted committed",
+			prompt = "Ping 2",
+			timing = { kind = "every", every_seconds = 60 },
+			target = { kind = "session", session_id = "sess-1" },
+		}))
+		local before_enqueues = #env.enqueued_payloads
+		local e2_tx, e2_rx = mare.task.channel()
+		local g2_tx, g2_rx = mare.task.channel()
+		env.enqueue_behavior = function(opts)
+			env.sequence = env.sequence + 1
+			env.queued[#env.queued + 1] = {
+				input_id = "in-int-" .. env.sequence,
+				lane = "follow_up",
+				input_context = env.clone(opts.input_context),
+			}
+			e2_tx:send(true)
+			g2_rx:recv()
+			return { status = "queued", durable = true, input_id = "in-int-" .. env.sequence, session_id = "sess-1" }
+		end
+		mare.task.select(function()
+			domain.run(nil, nil, { id = t2.record.id })
+		end, function()
+			e2_rx:recv()
+			return "abort"
+		end)
+		g2_rx:close()
+
+		env.enqueue_behavior = nil
+		drive()
+		local ack_view = assert(domain.view(nil, nil, { id = t2.record.id }))
+		expect.eq(ack_view.reservation, nil)
+		expect.eq(#ack_view.delivery_history.records, 1)
+		expect.eq(#env.enqueued_payloads, before_enqueues)
+
+		-- Case C: interrupted inside engine.acknowledge_batch after enqueue returned receipt.input_id
+		-- clears pending_owned_inputs via _pending_input_guard and reconciles cleanly.
+		local t3 = assert(domain.create(nil, nil, {
+			title = "Interrupted ack",
+			prompt = "Ping 3",
+			timing = { kind = "every", every_seconds = 60 },
+			target = { kind = "session", session_id = "sess-1" },
+		}))
+		local ack_entered_tx, ack_entered_rx = mare.task.channel()
+		local ack_gate_tx, ack_gate_rx = mare.task.channel()
+		local orig_ack_batch = env.engine.acknowledge_batch
+		env.engine.acknowledge_batch = function(...)
+			ack_entered_tx:send(true)
+			ack_gate_rx:recv()
+			return orig_ack_batch(...)
+		end
+		env.enqueue_behavior = function()
+			return { status = "queued", durable = true, input_id = "in-ack-abort", session_id = "sess-1" }
+		end
+		mare.task.select(function()
+			domain.run(nil, nil, { id = t3.record.id })
+		end, function()
+			ack_entered_rx:recv()
+			return "abort"
+		end)
+		ack_gate_rx:close()
+		env.engine.acknowledge_batch = orig_ack_batch
+		env.enqueue_behavior = nil
+
+		drive()
+		env.plan_active = true
+		expect.eq(env.listeners["agent/input-ready"]({ input_id = "in-ack-abort" }), nil)
+		env.plan_active = false
+		local c_view = assert(domain.view(nil, nil, { id = t3.record.id }))
+		expect.eq(c_view.reservation, nil)
+	end)
 end)

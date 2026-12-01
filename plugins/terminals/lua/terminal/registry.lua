@@ -236,6 +236,19 @@ return function(ctx, cfg, backends)
 		if reservation then
 			reserved[reservation] = true
 		end
+		local released = false
+		local function release_reservation()
+			if not released then
+				released = true
+				pending = math.max(0, pending - 1)
+				if reservation then
+					reserved[reservation] = nil
+				end
+			end
+		end
+		local _reservation_guard <close> = setmetatable({}, {
+			__close = release_reservation,
+		})
 		local options = {
 			emulate = true,
 			cmd = launch_spec and launch_spec.cmd or nil,
@@ -271,10 +284,6 @@ return function(ctx, cfg, backends)
 			end)
 			return transport
 		end)
-		pending = pending - 1
-		if reservation then
-			reserved[reservation] = nil
-		end
 		if not opened then
 			error(pty, 0)
 		end
@@ -291,6 +300,7 @@ return function(ctx, cfg, backends)
 			last_output = mare.task.clock(),
 		}
 		records[r.id], count = r, count + 1
+		release_reservation()
 		r.reader = ctx:spawn(function()
 			local ok, err = pcall(function()
 				while true do

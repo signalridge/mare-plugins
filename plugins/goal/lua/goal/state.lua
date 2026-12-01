@@ -9,6 +9,7 @@ return function(ctx)
 	local M = { revision = 0, value = nil, fault = nil }
 	---@type { revision: integer, value: mare.GoalSnapshot?, seen: table, rounds: table }
 	local folded = { revision = 0, value = nil, seen = {}, rounds = {} }
+	local owner_ref = nil
 	local function copy(v)
 		return v and mare.json.decode(mare.json.encode(v)) or nil
 	end
@@ -33,22 +34,54 @@ return function(ctx)
 		return true
 	end
 	function M.restore()
-		M.value, M.revision, M.fault = nil, 0, nil
-		folded = { revision = 0, value = nil, seen = {}, rounds = {} }
-		for _, r in ipairs(require("mare_lib").all_records(ctx.session, "goal/state") or {}) do
-			local next, err = journal.advance(folded, r)
-			if not next then
-				M.fault = "Invalid latest goal journal: " .. err
-				M.value = nil
-				break
+		local cur_owner = M.owner()
+		local same_session = owner_ref ~= nil and M.same(owner_ref, cur_owner)
+		local ok_r, recs, r_err = pcall(require("mare_lib").all_records, ctx.session, "goal/state")
+		if not ok_r or type(recs) ~= "table" then
+			local raw_err = not ok_r and recs or r_err
+			local detail = (raw_err ~= nil and require("mare_lib").error_message(raw_err))
+				or raw_err
+				or "session records unavailable"
+			local failure = "Goal history unavailable: " .. tostring(detail)
+			if mare and type(mare.log) == "function" then
+				pcall(mare.log, "warn", failure)
 			end
-			M.revision = next.revision
+			if not same_session then
+				M.value, M.revision = nil, 0
+				folded = { revision = 0, value = nil, seen = {}, rounds = {} }
+			end
+			M.fault = failure
+			owner_ref = cur_owner
+			ctx.context:invalidate()
+			return
 		end
-		if not M.fault and folded.value then
-			local detached = copy(folded.value)
-			folded.value = detached
+		local candidate, err = journal.fold_all(recs)
+		if not candidate then
+			local failure = "Invalid latest goal journal: " .. tostring(err)
+			if mare and type(mare.log) == "function" then
+				pcall(mare.log, "warn", failure)
+			end
+			if not same_session then
+				M.value, M.revision = nil, 0
+				folded = { revision = 0, value = nil, seen = {}, rounds = {} }
+			end
+			M.fault = failure
+			owner_ref = cur_owner
+			ctx.context:invalidate()
+			return
+		end
+		M.fault = nil
+		M.revision = candidate.revision
+		if candidate.value then
+			local detached = copy(candidate.value)
+			candidate.value = detached
+			folded = candidate
 			M.value = copy(detached)
+		else
+			folded = candidate
+			M.value = nil
 		end
+		owner_ref = cur_owner
 		ctx.context:invalidate()
 	end
 	function M.get()
@@ -124,6 +157,7 @@ return function(ctx)
 		journal.apply_validated(folded, r, committed)
 		M.value = copy(committed)
 		M.revision = r.revision
+		owner_ref = owner
 		ctx.context:invalidate()
 		return true,
 			nil,

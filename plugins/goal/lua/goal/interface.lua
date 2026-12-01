@@ -191,6 +191,10 @@ return function(ctx, store, runtime, policy, cfg)
 				return
 			end
 			if action == "pause" then
+				if store.fault then
+					notify(nil, store.fault)
+					return { status = "rejected", reason = store.fault }
+				end
 				runtime.stopped = true
 				local g, err = runtime.status("paused", true)
 				if g then
@@ -213,7 +217,7 @@ return function(ctx, store, runtime, policy, cfg)
 				end
 				notify(g, err)
 			elseif action == "clear" then
-				if not store.get() then
+				if store.fault or not store.get() then
 					local reason = store.fault or "no current goal"
 					notify(nil, reason)
 					return { status = "rejected", reason = reason }
@@ -223,9 +227,12 @@ return function(ctx, store, runtime, policy, cfg)
 					return nil
 				end)
 				notify(ok, err)
+				if not ok then
+					return { status = "rejected", reason = err }
+				end
 			elseif action == "edit" then
 				local before = runtime.view().goal
-				if not before then
+				if store.fault or not before then
 					local reason = store.fault or "no current goal"
 					notify(nil, reason)
 					return { status = "rejected", reason = reason }
@@ -289,7 +296,7 @@ return function(ctx, store, runtime, policy, cfg)
 				notify(g)
 			elseif action == "budget" or action == "rounds" then
 				local g = store.get()
-				if not g then
+				if store.fault or not g then
 					local reason = store.fault or "no current goal"
 					notify(nil, reason)
 					return { status = "rejected", reason = reason }
@@ -302,6 +309,9 @@ return function(ctx, store, runtime, policy, cfg)
 				local value, err =
 					runtime.edit(g.objective, action == "budget" and n or nil, action == "rounds" and n or nil)
 				notify(value, err)
+				if not value then
+					return { status = "rejected", reason = err }
+				end
 			else
 				local g, err, outcome = display.create_user(args, nil, nil, has_references)
 				if g then

@@ -132,6 +132,19 @@ function M.create(ctx, svc)
 	local alias_by_id = {}
 	local alias_for_raw = {}
 	local ui_ref = nil
+	local restored_once = false
+	local last_owner_id, last_owner_epoch
+
+	local function current_owner()
+		if not (svc.session and require("mare_lib").callable(svc.session.info)) then
+			return nil, nil
+		end
+		local ok, info = pcall(svc.session.info, svc.session)
+		if not ok or type(info) ~= "table" then
+			return nil, nil
+		end
+		return info.session_id, info.session_epoch
+	end
 
 	local function invalidate_ui()
 		if ui_ref and type(ui_ref.invalidate) == "function" then
@@ -302,15 +315,39 @@ function M.create(ctx, svc)
 	end
 
 	function S.rebuild()
-		history = {}
-		by_id = {}
-		alias_by_id = {}
-		alias_for_raw = {}
+		local sid, sepoch = current_owner()
+		local same_session = restored_once and last_owner_id == sid and last_owner_epoch == sepoch
 		if svc.session then
-			for _, run in ipairs(records.reconstruct(svc.session)) do
+			local runs, err = records.reconstruct(svc.session)
+			if not runs then
+				if mare and type(mare.log) == "function" then
+					pcall(mare.log, "warn", "workflow history restore failed: " .. tostring(err))
+				end
+				if not same_session then
+					history = {}
+					by_id = {}
+					alias_by_id = {}
+					alias_for_raw = {}
+					restored_once = true
+					last_owner_id, last_owner_epoch = sid, sepoch
+				end
+				return nil, err
+			end
+			history = {}
+			by_id = {}
+			alias_by_id = {}
+			alias_for_raw = {}
+			for _, run in ipairs(runs) do
 				index_run(run)
 			end
+		else
+			history = {}
+			by_id = {}
+			alias_by_id = {}
+			alias_for_raw = {}
 		end
+		restored_once = true
+		last_owner_id, last_owner_epoch = sid, sepoch
 		return history
 	end
 

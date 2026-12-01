@@ -50,12 +50,16 @@ return function(ctx, cfg)
 		end
 	end
 
+	local function notices_settled()
+		return disposed or owner:is_cancelled() or (#notice_queue == 0 and not notice_running)
+	end
+
 	local function flush_notice_waiters()
-		if #notice_queue == 0 and not notice_running then
+		if notices_settled() then
 			local waiters = notice_waiters
 			notice_waiters = {}
 			for _, ch in ipairs(waiters) do
-				ch:send(true)
+				pcall(ch.send, ch, true)
 			end
 		end
 	end
@@ -64,6 +68,9 @@ return function(ctx, cfg)
 		local involved =
 			V.copy(task.involved_session_ids or (task.target.session_id and { task.target.session_id } or {}))
 		if #involved == 0 then
+			return
+		end
+		if disposed or owner:is_cancelled() then
 			return
 		end
 		local item = {
@@ -78,14 +85,18 @@ return function(ctx, cfg)
 			return
 		end
 		notice_queue[#notice_queue + 1] = item
-		if notice_running or disposed or owner:is_cancelled() then
+		if notice_running then
 			return
 		end
 		notice_running = true
 		ctx:spawn(function()
+			local finished = false
 			local _guard <close> = setmetatable({}, {
 				__close = function()
 					notice_running = false
+					if not finished or disposed or owner:is_cancelled() then
+						notice_queue = {}
+					end
 					flush_notice_waiters()
 				end,
 			})
@@ -95,17 +106,28 @@ return function(ctx, cfg)
 					mare.log("warn", "schedule notice delivery failed: " .. tostring(err))
 				end
 			end
+			finished = true
 		end)
 	end
 
 	function store.drain_notices()
-		if #notice_queue == 0 and not notice_running then
+		if notices_settled() then
 			return true
 		end
 		if type(mare.task.channel) ~= "function" then
 			return true
 		end
 		local tx, rx = mare.task.channel()
+		local _waiter_guard <close> = setmetatable({}, {
+			__close = function()
+				for i = #notice_waiters, 1, -1 do
+					if notice_waiters[i] == tx then
+						table.remove(notice_waiters, i)
+					end
+				end
+				pcall(rx.close, rx)
+			end,
+		})
 		notice_waiters[#notice_waiters + 1] = tx
 		rx:recv()
 		return true
@@ -319,6 +341,10 @@ return function(ctx, cfg)
 		task.involved_session_ids[#task.involved_session_ids + 1] = session_id
 	end
 
+	function store.revision()
+		return last_seen_revision or 0
+	end
+
 	if require("mare_lib").callable(ctx.on) then
 		ctx:on("app/shutdown", function()
 			store.drain_notices()
@@ -328,6 +354,8 @@ return function(ctx, cfg)
 		return function()
 			disposed = true
 			owner:cancel()
+			notice_queue = {}
+			flush_notice_waiters()
 		end
 	end)
 	return store

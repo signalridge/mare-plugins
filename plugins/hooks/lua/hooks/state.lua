@@ -3,25 +3,46 @@ local fingerprint = require("hooks.fingerprint")
 local M = {}
 
 local function read_persisted()
-	if mare.state and type(mare.state.read) == "function" then
-		local st = mare.state.read()
-		if type(st) == "table" then
-			return st.hooks or {}
-		end
+	if not (mare.state and type(mare.state.read) == "function") then
+		return {}
 	end
-	return {}
+	local ok, st, err = pcall(mare.state.read)
+	if not ok then
+		return nil, tostring(st)
+	end
+	if type(st) ~= "table" then
+		return nil, tostring(err or "hook state unavailable")
+	end
+	if st.hooks ~= nil and type(st.hooks) ~= "table" then
+		return nil, "invalid persisted hooks state"
+	end
+	return st.hooks or {}
 end
 
 local function update_persisted(fn)
-	if mare.state and type(mare.state.update) == "function" then
-		mare.state.update(function(st)
-			st.hooks = type(st.hooks) == "table" and st.hooks or {}
-			st.hooks.disabled = type(st.hooks.disabled) == "table" and st.hooks.disabled or {}
-			st.hooks.trusted = type(st.hooks.trusted) == "table" and st.hooks.trusted or {}
-			fn(st.hooks)
-			return st
-		end)
+	if not (mare.state and type(mare.state.update) == "function") then
+		return true
 	end
+	local ok, err = pcall(mare.state.update, function(st)
+		if st.hooks ~= nil and type(st.hooks) ~= "table" then
+			error("invalid persisted hooks state", 0)
+		end
+		st.hooks = st.hooks or {}
+		if st.hooks.disabled ~= nil and type(st.hooks.disabled) ~= "table" then
+			error("invalid persisted hooks.disabled state", 0)
+		end
+		st.hooks.disabled = st.hooks.disabled or {}
+		if st.hooks.trusted ~= nil and type(st.hooks.trusted) ~= "table" then
+			error("invalid persisted hooks.trusted state", 0)
+		end
+		st.hooks.trusted = st.hooks.trusted or {}
+		fn(st.hooks)
+		return st
+	end)
+	if not ok then
+		return false, tostring(err)
+	end
+	return true
 end
 
 function M.new()
@@ -77,12 +98,27 @@ function M.new()
 		return fn()
 	end
 
+	-- `session_disabled` only caches selections already committed via `update_persisted`.
+	-- Confirmed live-session overrides stay intact if `state.json` later becomes corrupt,
+	-- while uncached hooks and fresh sessions read persisted state, fail closed `(false, err)`,
+	-- and reject further enablement mutations until `state.json` is readable again.
 	function self.is_enabled(cmd)
 		if cmd.enabled == false then
 			if session_disabled[cmd.id] == false then
 				return true
 			end
-			local persisted = read_persisted()
+			if session_disabled[cmd.id] == true then
+				return false
+			end
+			local persisted, read_err = read_persisted()
+			if not persisted then
+				mare.log("warn", "hooks state read failed; failing closed: " .. tostring(read_err))
+				return false, read_err
+			end
+			if persisted.disabled ~= nil and type(persisted.disabled) ~= "table" then
+				mare.log("warn", "hooks state disabled table invalid; failing closed")
+				return false, "invalid persisted hooks.disabled state"
+			end
 			if type(persisted.disabled) == "table" and persisted.disabled[cmd.id] == false then
 				return true
 			end
@@ -91,7 +127,15 @@ function M.new()
 		if session_disabled[cmd.id] ~= nil then
 			return not session_disabled[cmd.id]
 		end
-		local persisted = read_persisted()
+		local persisted, read_err = read_persisted()
+		if not persisted then
+			mare.log("warn", "hooks state read failed; failing closed: " .. tostring(read_err))
+			return false, read_err
+		end
+		if persisted.disabled ~= nil and type(persisted.disabled) ~= "table" then
+			mare.log("warn", "hooks state disabled table invalid; failing closed")
+			return false, "invalid persisted hooks.disabled state"
+		end
 		if type(persisted.disabled) == "table" and persisted.disabled[cmd.id] == true then
 			return false
 		end
@@ -100,8 +144,7 @@ function M.new()
 
 	function self.set_enabled(cmd, enabled)
 		local disabled = not enabled
-		session_disabled[cmd.id] = disabled
-		update_persisted(function(hooks)
+		local ok, err = update_persisted(function(hooks)
 			if cmd.enabled == false then
 				if enabled then
 					hooks.disabled[cmd.id] = false
@@ -116,28 +159,46 @@ function M.new()
 				end
 			end
 		end)
+		if not ok then
+			mare.log("warn", "hooks state update failed: " .. tostring(err))
+			return nil, err
+		end
+		session_disabled[cmd.id] = disabled
 		return enabled
 	end
 
 	function self.toggle(cmd)
-		return self.set_enabled(cmd, not self.is_enabled(cmd))
+		local cur, read_err = self.is_enabled(cmd)
+		if read_err then
+			return nil, read_err
+		end
+		return self.set_enabled(cmd, not cur)
 	end
 
 	local function is_trusted_for_hash(cmd, effective_hash)
 		if session_trusted[cmd.id] == effective_hash then
 			return true
 		end
-		local persisted = read_persisted()
+		local persisted, read_err = read_persisted()
+		if not persisted then
+			mare.log("warn", "hooks state read failed during trust check: " .. tostring(read_err))
+			return false
+		end
 		return type(persisted.trusted) == "table" and persisted.trusted[cmd.id] == effective_hash
 	end
 
 	local function save_trust_hash(cmd, persist, effective_hash)
-		session_trusted[cmd.id] = effective_hash
 		if persist then
-			update_persisted(function(hooks)
+			local ok, err = update_persisted(function(hooks)
 				hooks.trusted[cmd.id] = effective_hash
 			end)
+			if not ok then
+				mare.log("warn", "hooks trust state update failed: " .. tostring(err))
+				return false, err
+			end
 		end
+		session_trusted[cmd.id] = effective_hash
+		return true
 	end
 
 	function self.current_hash(cmd)
@@ -163,7 +224,10 @@ function M.new()
 		if not effective_hash then
 			return false, fp_err or "plugin content verification failed"
 		end
-		save_trust_hash(cmd, persist, effective_hash)
+		local saved, err = save_trust_hash(cmd, persist, effective_hash)
+		if not saved then
+			return false, err or "failed to save hook trust state"
+		end
 		return true, effective_hash
 	end
 
@@ -204,7 +268,10 @@ function M.new()
 					if post_hash ~= effective_hash then
 						return false, "plugin contents changed during trust confirmation"
 					end
-					save_trust_hash(cmd, index == 1, post_hash)
+					local saved, save_err = save_trust_hash(cmd, index == 1, post_hash)
+					if not saved then
+						return false, "failed to save hook trust state: " .. tostring(save_err or "state update failed")
+					end
 					return true, nil, post_hash
 				end
 			end

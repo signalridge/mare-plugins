@@ -242,78 +242,144 @@ function M.reconstruct(session)
 		return {}
 	end
 	local function fetch(kind)
-		local ok, list = pcall(require("mare_lib").all_records, session, kind)
-		return ok and type(list) == "table" and list or {}
+		local ok, list, err = pcall(require("mare_lib").all_records, session, kind)
+		if not ok then
+			local detail = require("mare_lib").error_message(list) or list
+			return nil, ("failed to load %s records: %s"):format(kind, tostring(detail))
+		end
+		if type(list) ~= "table" then
+			local detail = (err ~= nil and require("mare_lib").error_message(err))
+				or err
+				or "session records unavailable"
+			return nil, ("failed to load %s records: %s"):format(kind, tostring(detail))
+		end
+		return list
+	end
+
+	local starts, err = fetch("workflow/run-start")
+	if not starts then
+		return nil, err
+	end
+	local agent_starts
+	agent_starts, err = fetch("workflow/agent-start")
+	if not agent_starts then
+		return nil, err
+	end
+	local agent_ends
+	agent_ends, err = fetch("workflow/agent-end")
+	if not agent_ends then
+		return nil, err
+	end
+	local run_ends
+	run_ends, err = fetch("workflow/run-end")
+	if not run_ends then
+		return nil, err
+	end
+
+	local function is_finite_number(v)
+		return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
+	end
+
+	local function is_nonempty_string(v)
+		return type(v) == "string" and v ~= ""
 	end
 
 	local runs_by_id = {}
 	local order = {}
 
-	for _, r in ipairs(fetch("workflow/run-start")) do
-		if type(r) == "table" and type(r.run_id) == "string" and not runs_by_id[r.run_id] then
-			local run = {
-				run_id = r.run_id,
-				name = r.name or r.run_id,
-				description = r.description or "",
-				meta = r.meta,
-				started_at_ms = r.started_at_ms,
-				ended_at_ms = nil,
-				duration_ms = nil,
-				status = "interrupted",
-				recorded_in_session = true,
-				background = r.background == true,
-				agents = {},
-				by_seq = {},
-				phases = {},
-			}
-			runs_by_id[r.run_id] = run
-			order[#order + 1] = run
+	for _, r in ipairs(starts) do
+		if type(r) ~= "table" or not is_nonempty_string(r.run_id) then
+			return nil, "corrupt workflow/run-start record"
 		end
+		if runs_by_id[r.run_id] then
+			return nil, "duplicate workflow/run-start for run_id: " .. r.run_id
+		end
+		local run = {
+			run_id = r.run_id,
+			name = r.name or r.run_id,
+			description = r.description or "",
+			meta = r.meta,
+			started_at_ms = r.started_at_ms,
+			ended_at_ms = nil,
+			duration_ms = nil,
+			status = "interrupted",
+			recorded_in_session = true,
+			background = r.background == true,
+			agents = {},
+			by_seq = {},
+			phases = {},
+		}
+		runs_by_id[r.run_id] = run
+		order[#order + 1] = run
 	end
 
-	for _, r in ipairs(fetch("workflow/agent-start")) do
-		local run = type(r) == "table" and runs_by_id[r.run_id]
-		if run and r.seq ~= nil and not run.by_seq[r.seq] then
-			local agent = {
-				seq = r.seq,
-				label = r.label or ("agent-" .. tostring(r.seq)),
-				phase = r.phase,
-				model = r.model,
-				provider = r.provider,
-				started_at_ms = r.started_at_ms,
-				status = "interrupted",
-				ok = false,
-			}
-			run.by_seq[r.seq] = agent
-			run.agents[#run.agents + 1] = agent
+	for _, r in ipairs(agent_starts) do
+		if type(r) ~= "table" or not is_nonempty_string(r.run_id) or not is_finite_number(r.seq) then
+			return nil, "corrupt workflow/agent-start record"
 		end
+		local run = runs_by_id[r.run_id]
+		if not run then
+			return nil, "orphaned workflow/agent-start for unknown run_id: " .. r.run_id
+		end
+		if run.by_seq[r.seq] then
+			return nil, "duplicate workflow/agent-start seq for run_id: " .. r.run_id
+		end
+		local agent = {
+			seq = r.seq,
+			label = r.label or ("agent-" .. tostring(r.seq)),
+			phase = r.phase,
+			model = r.model,
+			provider = r.provider,
+			started_at_ms = r.started_at_ms,
+			status = "interrupted",
+			ok = false,
+		}
+		run.by_seq[r.seq] = agent
+		run.agents[#run.agents + 1] = agent
 	end
 
-	for _, r in ipairs(fetch("workflow/agent-end")) do
-		local run = type(r) == "table" and runs_by_id[r.run_id]
+	for _, r in ipairs(agent_ends) do
+		if
+			type(r) ~= "table"
+			or not is_nonempty_string(r.run_id)
+			or not is_finite_number(r.seq)
+			or (r.status ~= nil and type(r.status) ~= "string")
+		then
+			return nil, "corrupt workflow/agent-end record"
+		end
+		local run = runs_by_id[r.run_id]
 		local agent = run and run.by_seq[r.seq]
-		if agent then
-			agent.status = r.status or (r.ok and "completed" or "failed")
-			agent.ok = r.ok == true
-			agent.error = r.error
-			agent.duration_ms = r.duration_ms
-			agent.ended_at_ms = r.ended_at_ms
-			agent.usage = r.usage
-			agent.summary = r.summary
+		if not agent then
+			return nil, "orphaned workflow/agent-end for run_id: " .. r.run_id
 		end
+		agent.status = r.status or (r.ok and "completed" or "failed")
+		agent.ok = r.ok == true
+		agent.error = r.error
+		agent.duration_ms = r.duration_ms
+		agent.ended_at_ms = r.ended_at_ms
+		agent.usage = r.usage
+		agent.summary = r.summary
 	end
 
-	for _, r in ipairs(fetch("workflow/run-end")) do
-		local run = type(r) == "table" and runs_by_id[r.run_id]
-		if run then
-			run.status = r.status or "completed"
-			run.ended_at_ms = r.ended_at_ms
-			run.duration_ms = r.duration_ms
-			run.error = r.error
-			run.stop_unconfirmed = r.stop_unconfirmed == true
-			if r.background ~= nil then
-				run.background = r.background == true
-			end
+	for _, r in ipairs(run_ends) do
+		if
+			type(r) ~= "table"
+			or not is_nonempty_string(r.run_id)
+			or (r.status ~= nil and type(r.status) ~= "string")
+		then
+			return nil, "corrupt workflow/run-end record"
+		end
+		local run = runs_by_id[r.run_id]
+		if not run then
+			return nil, "orphaned workflow/run-end for unknown run_id: " .. r.run_id
+		end
+		run.status = r.status or "completed"
+		run.ended_at_ms = r.ended_at_ms
+		run.duration_ms = r.duration_ms
+		run.error = r.error
+		run.stop_unconfirmed = r.stop_unconfirmed == true
+		if r.background ~= nil then
+			run.background = r.background == true
 		end
 	end
 

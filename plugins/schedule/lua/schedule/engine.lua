@@ -6,6 +6,7 @@ return function(ctx, cfg, store)
 	local engine = {
 		floor_end = store.floor_end,
 		drain_notices = store.drain_notices,
+		revision = store.revision,
 	}
 
 	local function is_recurring(task)

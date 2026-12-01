@@ -45,7 +45,7 @@ Hook files use `{ "hooks": { "PreToolUse": [{ "matcher": "^bash$", "hooks": [{ "
 - `timeout` is in seconds (default `defaultTimeoutMs` = `600000` ms; `SessionEnd` defaults to `1` s and clamps at `3` s).
 - Matchers follow Codex rules: empty and `*` match everything, `[A-Za-z0-9_|]` acts as exact pipe-separated alternatives, and anything else compiles as an unanchored Rust `regex` (no lookaround or backreferences). `Stop` and `UserPromptSubmit` ignore group `matcher`, so invalid-matcher rejection applies only to events that evaluate matchers.
 - Decision-point hooks (`PreToolUse` on `tool/before`, `PermissionRequest` on `tool/approval`, `UserPromptSubmit` on `agent/input-ready`, and `SessionStart`/`Stop` gating on `agent/step-ready`) register via `ctx.policy:voter`.
-- Manage and inspect configured handlers in the TUI with `/hooks` (`/hooks status`, `/hooks list`, `/hooks toggle <n>`, `/hooks enable <n>`, `/hooks disable <n>`, `/hooks trust <n>`).
+- Manage and inspect configured handlers in the TUI with `/hooks` (`/hooks status`, `/hooks list`, `/hooks toggle <n>`, `/hooks enable <n>`, `/hooks disable <n>`, `/hooks trust <n>`). Enablement and trust decisions persist in `state.json` and fail closed if state cannot be read or parsed (keeping already-confirmed live session toggles cached while disabling uncached or restarted hooks and rejecting new mutations until state is readable).
 
 ## Async hooks
 

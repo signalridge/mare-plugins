@@ -1395,4 +1395,489 @@ describe("team", function()
 		expect.match(mare.json.encode(insp_retry.on_highlight(1, 1)), "peer rev 3 after lock recovery")
 		expect.eq(lock_calls, 1)
 	end)
+
+	it(
+		"retains unacknowledged child mutations past 256 mirror cap and preserves state on journal/mirror restore errors",
+		function()
+			local support_mod = assert(load(mare.fs.read("tests/specs/support.lua"), "@tests/specs/support.lua"))()
+			support_mod.preload_modules("team", { "team.board", "team.store" })
+			local store_mod = require("team.store")
+
+			local orig_state_path = mare.paths.state
+			local orig_mode = mare.mode
+			local orig_read, orig_write, orig_mkdir, orig_exists, orig_remove =
+				mare.fs.read, mare.fs.write, mare.fs.mkdir, mare.fs.exists, mare.fs.remove
+			local orig_log = mare.log
+			local files, journal_records, logs = {}, {}, {}
+			local fail_list_records = false
+			local _cleanup <close> = setmetatable({}, {
+				__close = function()
+					mare.paths.state = orig_state_path
+					mare.mode = orig_mode
+					mare.fs.read = orig_read
+					mare.fs.write = orig_write
+					mare.fs.mkdir = orig_mkdir
+					mare.fs.exists = orig_exists
+					mare.fs.remove = orig_remove
+					mare.log = orig_log
+				end,
+			})
+
+			local tmp_dir = orig_state_path .. "/team-durability-" .. mare.crypto.random_hex(4)
+			mare.paths.state = tmp_dir
+			mare.fs.mkdir = function()
+				return true
+			end
+			mare.fs.exists = function(p)
+				return files[p] ~= nil
+			end
+			mare.fs.read = function(p)
+				if not files[p] then
+					return nil, "not_found", "not_found"
+				end
+				return files[p]
+			end
+			mare.fs.write = function(p, data)
+				files[p] = data
+				return true
+			end
+			mare.fs.remove = function(p)
+				files[p] = nil
+				return true
+			end
+			mare.log = function(level, msg)
+				logs[#logs + 1] = { level = level, msg = msg }
+			end
+
+			local sess_info = { session_id = "sess-dur", session_epoch = "ep-1", ephemeral = false, readonly = false }
+			local sess_svc = {
+				info = function()
+					return sess_info
+				end,
+				add_record = function(_, _, rec)
+					journal_records[#journal_records + 1] = mare.json.decode(mare.json.encode(rec))
+					return { durable = true }
+				end,
+				list_records = function()
+					if fail_list_records then
+						return nil, "journal read unavailable"
+					end
+					return { data = journal_records }
+				end,
+			}
+			local mock_ctx = {
+				session = sess_svc,
+				on = function() end,
+				effect = function() end,
+				emit = function() end,
+				log = function() end,
+				spawn = function(_, fn)
+					mare.task.spawn(fn)
+				end,
+			}
+
+			-- 1. Issue #38: child performs > 256 mutations before parent acknowledges them.
+			mare.mode = "child"
+			local child_store = store_mod.create(
+				mock_ctx,
+				{ shared_file = true, session_id = "sess-dur", default_lease_ms = 5000 },
+				{ session = sess_svc }
+			)
+			for i = 1, 270 do
+				local created = assert(child_store.create({ title = "Child task " .. i }))
+				expect.eq(created.id, "T-" .. i)
+			end
+			local mirror_path = tmp_dir .. "/team/sess-dur.json"
+			local mirror_doc = mare.json.decode(files[mirror_path])
+			expect.eq(#mirror_doc.ops, 270)
+
+			-- Parent restores/reconciles, flushing all 270 child mutations to parent session journal.
+			mare.mode = "tui"
+			local parent_store = store_mod.create(
+				mock_ctx,
+				{ shared_file = true, default_lease_ms = 5000 },
+				{ session = sess_svc }
+			)
+			local ok_p, err_p = parent_store.restore()
+			expect.eq(err_p, nil)
+			expect.truthy(ok_p)
+			expect.eq(#journal_records, 270)
+			expect.eq(#parent_store.list().tasks, 270)
+
+			-- Subsequent parent mutation trims acknowledged mirror ops down to cap while keeping journal intact.
+			local t271 = assert(parent_store.create({ title = "Parent task 271" }))
+			expect.eq(t271.id, "T-271")
+			expect.eq(#journal_records, 271)
+			local trimmed_doc = mare.json.decode(files[mirror_path])
+			expect.eq(#trimmed_doc.ops <= 256, true)
+
+			-- Removing mirror and resuming from parent journal reconstructs complete committed state.
+			files[mirror_path] = nil
+			local resumed_store = store_mod.create(
+				mock_ctx,
+				{ shared_file = true, default_lease_ms = 5000 },
+				{ session = sess_svc }
+			)
+			local ok_res, err_res = resumed_store.restore()
+			expect.eq(err_res, nil)
+			expect.truthy(ok_res)
+			local resumed_list = resumed_store.list()
+			expect.eq(#resumed_list.tasks, 271)
+			expect.eq(resumed_list.tasks[1].title, "Child task 1")
+			expect.eq(resumed_list.tasks[271].title, "Parent task 271")
+
+			-- 2. Issue #39: all_records error on same session surfaces fault and preserves prior confirmed state.
+			fail_list_records = true
+			local ok_fail_j, err_fail_j = resumed_store.restore()
+			expect.falsy(ok_fail_j)
+			expect.truthy(err_fail_j)
+			expect.truthy(resumed_store.fault)
+			expect.eq(#resumed_store.list().tasks, 271)
+			local blocked_create, _, blocked_code = resumed_store.create({ title = "Blocked during fault" })
+			expect.eq(blocked_create, nil)
+			expect.eq(blocked_code, "persist_failed")
+			fail_list_records = false
+			expect.truthy(resumed_store.restore())
+			expect.eq(resumed_store.fault, nil)
+
+			-- 3. Issue #39: corrupt mirror op fails closed on restore, list, and mutate without wiping journal state.
+			local seeded_doc = mare.json.decode(files[mirror_path])
+			seeded_doc.ops[#seeded_doc.ops + 1] = { version = 1, seq = 999, op = "bogus_corrupt_op" }
+			files[mirror_path] = mare.json.encode(seeded_doc)
+			local ok_corrupt_m, err_corrupt_m = resumed_store.restore()
+			expect.falsy(ok_corrupt_m)
+			expect.truthy(err_corrupt_m)
+			expect.truthy(resumed_store.fault)
+			expect.eq(#resumed_store.list().tasks, 271)
+			local mut_corrupt, _, mut_code = resumed_store.create({ title = "Blocked corrupt mirror" })
+			expect.eq(mut_corrupt, nil)
+			expect.eq(mut_code, "persist_failed")
+		end
+	)
+
+	it(
+		"preserves child-originated board state on mirror fault, validates all mirror ops/snapshots, and keeps unack ops across child clear",
+		function()
+			local support_mod = assert(load(mare.fs.read("tests/specs/support.lua"), "@tests/specs/support.lua"))()
+			support_mod.preload_modules("team", { "team.board", "team.store" })
+			local store_mod = require("team.store")
+
+			local orig_state_path = mare.paths.state
+			local orig_mode = mare.mode
+			local orig_read, orig_write, orig_mkdir, orig_exists, orig_remove =
+				mare.fs.read, mare.fs.write, mare.fs.mkdir, mare.fs.exists, mare.fs.remove
+			local orig_lock_file = mare.lock and mare.lock.file or nil
+			local orig_log = mare.log
+			local files, journal_records = {}, {}
+			local fail_lock = false
+			local fail_add_at = nil
+			local _cleanup <close> = setmetatable({}, {
+				__close = function()
+					mare.paths.state = orig_state_path
+					mare.mode = orig_mode
+					mare.fs.read = orig_read
+					mare.fs.write = orig_write
+					mare.fs.mkdir = orig_mkdir
+					mare.fs.exists = orig_exists
+					mare.fs.remove = orig_remove
+					if mare.lock then
+						mare.lock.file = orig_lock_file
+					end
+					mare.log = orig_log
+				end,
+			})
+
+			local tmp_dir = orig_state_path .. "/team-xval-" .. mare.crypto.random_hex(4)
+			mare.paths.state = tmp_dir
+			mare.fs.mkdir = function()
+				return true
+			end
+			mare.fs.exists = function(p)
+				return files[p] ~= nil
+			end
+			mare.fs.read = function(p)
+				if not files[p] then
+					return nil, "not_found", "not_found"
+				end
+				return files[p]
+			end
+			mare.fs.write = function(p, data)
+				files[p] = data
+				return true
+			end
+			mare.fs.remove = function(p)
+				files[p] = nil
+				return true
+			end
+			if mare.lock then
+				mare.lock.file = function(path, opts)
+					if fail_lock then
+						return nil, "mirror lock denied"
+					end
+					return orig_lock_file(path, opts)
+				end
+			end
+			mare.log = function() end
+
+			local sess_info = { session_id = "sess-xval", session_epoch = "ep-1", ephemeral = false, readonly = false }
+			local sess_svc = {
+				info = function()
+					return sess_info
+				end,
+				add_record = function(_, _, rec)
+					if fail_add_at and rec.seq == fail_add_at then
+						return nil, "injected journal write error"
+					end
+					journal_records[#journal_records + 1] = mare.json.decode(mare.json.encode(rec))
+					return { durable = true }
+				end,
+				list_records = function()
+					return { data = journal_records }
+				end,
+			}
+			local mock_ctx = {
+				session = sess_svc,
+				on = function() end,
+				effect = function() end,
+				emit = function() end,
+				log = function() end,
+				spawn = function(_, fn)
+					mare.task.spawn(fn)
+				end,
+			}
+
+			-- P2-5: child clear retains prior unacknowledged ops so parent journal gets complete history.
+			mare.mode = "child"
+			local child = store_mod.create(
+				mock_ctx,
+				{ shared_file = true, session_id = "sess-xval", default_lease_ms = 5000 },
+				{ session = sess_svc }
+			)
+			assert(child.create({ title = "Pre-clear 1" }))
+			assert(child.create({ title = "Pre-clear 2" }))
+			local cleared = assert(child.clear())
+			expect.eq(cleared.cleared, 2)
+			local mirror_path = tmp_dir .. "/team/sess-xval.json"
+			local after_clear_doc = mare.json.decode(files[mirror_path])
+			expect.eq(#after_clear_doc.ops, 3)
+
+			-- Parent reconciles all 3 child ops (2 creates + clear) into parent journal.
+			mare.mode = "tui"
+			local parent = store_mod.create(
+				mock_ctx,
+				{ shared_file = true, default_lease_ms = 5000 },
+				{ session = sess_svc }
+			)
+			expect.truthy(parent.restore())
+			expect.eq(#journal_records, 3)
+
+			-- P2-2: child creates T-3 & T-4; parent observes via readonly sync (`list`) so prev_board has T-3 & T-4,
+			-- while journal only has up to seq 3 (`loaded_from_journal == true`).
+			mare.mode = "child"
+			assert(child.create({ title = "Child live 3" }))
+			assert(child.create({ title = "Child live 4" }))
+			mare.mode = "tui"
+			expect.eq(#parent.list().tasks, 2)
+
+			-- Inject lock failure (when available) and corrupt mirror op with seq <= doc.board.journal_seq (P2-3).
+			if mare.lock then
+				fail_lock = true
+				local ok_lock_fail, err_lock_fail = parent.restore()
+				expect.falsy(ok_lock_fail)
+				expect.truthy(err_lock_fail)
+				expect.truthy(parent.fault)
+				expect.eq(#parent.list().tasks, 2)
+				fail_lock = false
+			end
+
+			local bad_seq_doc = mare.json.decode(files[mirror_path])
+			local saved_mirror = files[mirror_path]
+			bad_seq_doc.ops[#bad_seq_doc.ops + 1] = { version = 1, seq = 1, op = "bogus_low_seq" }
+			files[mirror_path] = mare.json.encode(bad_seq_doc)
+			local ok_bad_op, err_bad_op = parent.restore()
+			expect.falsy(ok_bad_op)
+			expect.truthy(err_bad_op)
+			expect.truthy(parent.fault)
+			-- P2-2: child-originated tasks in prev_board survive mirror fault on same-session restore.
+			expect.eq(#parent.list().tasks, 2)
+
+			-- Malformed doc.board snapshot and invalid doc.journal_flushed_seq also fail closed.
+			local bad_board_doc = mare.json.decode(saved_mirror)
+			bad_board_doc.board.order = { 123 }
+			files[mirror_path] = mare.json.encode(bad_board_doc)
+			local ok_bad_board = parent.restore()
+			expect.falsy(ok_bad_board)
+			expect.eq(#parent.list().tasks, 2)
+
+			local bad_flushed_doc = mare.json.decode(saved_mirror)
+			bad_flushed_doc.journal_flushed_seq = "not-a-number"
+			files[mirror_path] = mare.json.encode(bad_flushed_doc)
+			local ok_bad_flushed = parent.restore()
+			expect.falsy(ok_bad_flushed)
+			expect.eq(#parent.list().tasks, 2)
+
+			-- P2-3 strict snapshot & subfield op guards (never crash restore() or list()).
+			local snapshot_mutations = {
+				function(d)
+					d.board.next_seq = nil
+				end,
+				function(d)
+					d.board.tasks["T-3"].id = "wrong-id"
+				end,
+				function(d)
+					d.board.tasks["T-3"].status = "bogus_status"
+				end,
+				function(d)
+					d.board.tasks["T-3"].seq = "bad"
+				end,
+				function(d)
+					d.board.tasks["T-3"].revision = "bad"
+				end,
+				function(d)
+					d.board.tasks["T-3"].lease_expires_at_ms = "bad"
+				end,
+			}
+			for _, mutate_doc in ipairs(snapshot_mutations) do
+				local d = mare.json.decode(saved_mirror)
+				mutate_doc(d)
+				files[mirror_path] = mare.json.encode(d)
+				local ok_s, err_s = parent.restore()
+				expect.falsy(ok_s)
+				expect.truthy(err_s)
+				expect.truthy(parent.fault)
+				expect.eq(#parent.list().tasks, 2)
+			end
+
+			local snapshot_bijection_mutations = {
+				function(d)
+					d.board.order[#d.board.order + 1] = "T-3"
+				end,
+				function(d)
+					d.board.order[#d.board.order + 1] = "T-dangling"
+				end,
+				function(d)
+					d.board.tasks["T-orphan"] = {
+						id = "T-orphan",
+						seq = 99,
+						title = "Orphan",
+						status = "pending",
+						revision = 1,
+					}
+				end,
+			}
+			for _, mutate_bij in ipairs(snapshot_bijection_mutations) do
+				local d = mare.json.decode(saved_mirror)
+				mutate_bij(d)
+				files[mirror_path] = mare.json.encode(d)
+				local ok_bij, err_bij = parent.restore()
+				expect.falsy(ok_bij)
+				expect.truthy(tostring(err_bij):find("corrupt team mirror", 1, true))
+				expect.truthy(parent.fault)
+				expect.eq(#parent.list().tasks, 2)
+			end
+
+			local journal_before_bad_ops = #journal_records
+			local bad_subfields = {
+				{ version = 1, seq = 99, op = "create", task = { id = "T-bad-seq", title = "Bad seq", seq = "bad" } },
+				{
+					version = 1,
+					seq = 99,
+					op = "create",
+					task = { id = "T-bad-notes", title = "Bad notes", notes = 123 },
+				},
+				{
+					version = 1,
+					seq = 1,
+					op = "create",
+					task = { id = "T-low-notes", title = "Low notes", notes = 123 },
+				},
+				{ version = 1, seq = 99, op = "create", task = { id = "T-empty-title", title = "" } },
+				{
+					version = 1,
+					seq = 1,
+					op = "create",
+					task = { id = "T-bad-status", title = "Bad status", status = "bogus" },
+				},
+				{ version = 1, seq = 99, op = "claim", id = "T-missing" },
+				{ version = 1, seq = 1, op = "claim", id = "T-missing", owner = "a1", lease_expires_at_ms = "bad" },
+				{ version = 1, seq = 99, op = "update", snapshot = { status = "pending" } },
+				{ version = 1, seq = 1, op = "update", id = "T-missing", snapshot = { status = "bogus" } },
+				{ version = 1, seq = 99, op = "complete" },
+				{ version = 1, seq = 1, op = "complete", id = "T-missing", notes = 123 },
+				{ version = 1, seq = 99, op = "release" },
+				{ version = 1, seq = 1, op = "release", id = "T-missing", notes = 123 },
+				{ version = 1, seq = 99, op = "release_batch", releases = { 123 } },
+				{ version = 1, seq = 1, op = "release_batch", releases = { { id = "" } } },
+				{ version = 1, seq = 1, op = "release_batch", releases = { { id = "T-missing", notes = 123 } } },
+				{ version = 1, seq = 99, op = "clear", next_seq = "bad" },
+				{ version = 1, seq = 1, op = "clear", board_gen = "bad" },
+			}
+			for _, bad_op in ipairs(bad_subfields) do
+				local d = mare.json.decode(saved_mirror)
+				d.ops[#d.ops + 1] = bad_op
+				files[mirror_path] = mare.json.encode(d)
+				local ok_o, err_o = parent.restore()
+				expect.falsy(ok_o)
+				expect.truthy(err_o)
+				expect.truthy(tostring(err_o):find("corrupt team mirror", 1, true))
+				expect.truthy(parent.fault)
+				expect.eq(#parent.list().tasks, 2)
+				expect.eq(#journal_records, journal_before_bad_ops)
+			end
+
+			-- Partial flush preservation: op seq 4 flushes, op seq 5 fails; recovery does not duplicate seq 4.
+			files[mirror_path] = saved_mirror
+			fail_add_at = 5
+			local ok_partial = parent.restore()
+			expect.falsy(ok_partial)
+			expect.truthy(parent.fault)
+			expect.eq(#journal_records, 4)
+			fail_add_at = nil
+			expect.truthy(parent.restore())
+			expect.eq(parent.fault, nil)
+			expect.eq(#journal_records, 5)
+			expect.eq(#parent.list().tasks, 2)
+
+			-- P2-A: Stage-1 board_mod.replay rejects non-table input and corrupt journal subfields
+			-- via stage1_err (setting S.fault and preserving same-session prev_board / clearing cross-session).
+			local non_table_rep, non_table_err = board_mod.replay("not-a-table")
+			expect.eq(non_table_rep, nil)
+			expect.truthy(non_table_err)
+
+			local saved_journal = {}
+			for i, rec in ipairs(journal_records) do
+				saved_journal[i] = rec
+			end
+			journal_records[#journal_records + 1] =
+				{ version = 1, seq = 99, op = "create", task = { id = "T-j-bad", title = "Bad", seq = "bad" } }
+			local ok_j1, err_j1 = parent.restore()
+			expect.falsy(ok_j1)
+			expect.truthy(err_j1)
+			expect.truthy(parent.fault)
+			expect.eq(#parent.list().tasks, 2)
+
+			journal_records[#journal_records] =
+				{ version = 1, seq = 99, op = "update", id = "T-3", snapshot = { status = "bogus" } }
+			local ok_j2, err_j2 = parent.restore()
+			expect.falsy(ok_j2)
+			expect.truthy(err_j2)
+			expect.truthy(parent.fault)
+			expect.eq(#parent.list().tasks, 2)
+
+			-- Switched session with corrupt Stage-1 journal clears stale state while faulting.
+			sess_info = { session_id = "sess-xval-2", session_epoch = "ep-1", ephemeral = false, readonly = false }
+			local ok_j_sw, err_j_sw = parent.restore()
+			expect.falsy(ok_j_sw)
+			expect.truthy(err_j_sw)
+			expect.truthy(parent.fault)
+			expect.eq(#parent.list().tasks, 0)
+
+			-- Restore session 1 cleanly.
+			journal_records = saved_journal
+			sess_info = { session_id = "sess-xval", session_epoch = "ep-1", ephemeral = false, readonly = false }
+			expect.truthy(parent.restore())
+			expect.eq(parent.fault, nil)
+			expect.eq(#parent.list().tasks, 2)
+		end
+	)
 end)

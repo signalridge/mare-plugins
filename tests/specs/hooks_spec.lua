@@ -1722,4 +1722,164 @@ describe("hooks", function()
 		)
 		expect.eq(S.runs, 1)
 	end)
+
+	it("fails closed when persisted hook state is corrupt or unreadable", function()
+		setup()
+		local orig_state = mare.state
+		local logs = {}
+		local _restore <close> = setmetatable({}, {
+			__close = function()
+				mare.state = orig_state
+			end,
+		})
+		mare.log = function(level, msg)
+			logs[#logs + 1] = { level = level, msg = msg }
+		end
+
+		-- Missing state.json returns {} and keeps default-enabled hook active.
+		mare.state = {
+			read = function()
+				return {}
+			end,
+			update = function(fn)
+				return fn({})
+			end,
+		}
+		expect.eq(vote().decision, "allow")
+		expect.eq(S.runs, 1)
+
+		-- Corrupt state.json returns (nil, err): hook must fail closed (disabled) and /hooks toggle must reject.
+		mare.state = {
+			read = function()
+				return nil, "corrupt state.json"
+			end,
+			update = function()
+				error("corrupt state.json: not overwritten", 0)
+			end,
+		}
+		local st_mod = dofile("plugins/hooks/lua/hooks/state.lua")
+		local st = st_mod.new()
+		local cmd = { id = "hook-1", enabled = true }
+		local en, en_err = st.is_enabled(cmd)
+		expect.eq(en, false)
+		expect.truthy(en_err)
+
+		local tog_ok, tog_err = st.toggle(cmd)
+		expect.eq(tog_ok, nil)
+		expect.truthy(tog_err)
+
+		local set_ok, set_err = st.set_enabled(cmd, true)
+		expect.eq(set_ok, nil)
+		expect.truthy(set_err)
+
+		-- Dispatching PreToolUse while state is unreadable must NOT execute the hook handler.
+		local runs_before = S.runs
+		expect.eq(vote().decision, "allow")
+		expect.eq(S.runs, runs_before)
+		expect.eq(S.commands_reg.hooks.run("toggle 1").status, "rejected")
+		expect.truthy(#logs >= 1)
+
+		-- Thrown read error (unreadable file) also fails closed.
+		mare.state = {
+			read = function()
+				error("permission denied", 0)
+			end,
+			update = function()
+				error("permission denied", 0)
+			end,
+		}
+		local en2, en2_err = st.is_enabled(cmd)
+		expect.eq(en2, false)
+		expect.truthy(en2_err)
+
+		-- /hooks status surfaces state-unreadable indicator alongside [OFF].
+		local status_res = S.commands_reg.hooks.run("status")
+		expect.eq(status_res.status, "completed")
+		expect.truthy(status_res.summary:find("[OFF]", 1, true))
+		expect.truthy(status_res.summary:find("state unreadable", 1, true))
+
+		-- Malformed non-table st.hooks in valid JSON fails closed on update too.
+		mare.state = {
+			read = function()
+				return { hooks = "corrupt-not-table" }
+			end,
+			update = function(fn)
+				return fn({ hooks = "corrupt-not-table" })
+			end,
+		}
+		local en_bad, en_bad_err = st.is_enabled(cmd)
+		expect.eq(en_bad, false)
+		expect.truthy(en_bad_err)
+		local set_bad, set_bad_err = st.set_enabled(cmd, true)
+		expect.eq(set_bad, nil)
+		expect.truthy(set_bad_err)
+
+		-- st.trust(cmd, true), st.is_trusted(cmd), ensure_trusted("remember"), and /hooks trust fail closed on state error.
+		mare.state = {
+			read = function()
+				return nil, "corrupt state.json"
+			end,
+			update = function()
+				error("corrupt state.json: not overwritten", 0)
+			end,
+		}
+		local trust_cmd = {
+			id = "hook-trust-fail",
+			label = "hook-trust-fail",
+			event = "PreToolUse",
+			command = "echo hi",
+			require_trust = true,
+			hash = "abcdef0123456789abcdef0123456789",
+			declaration_hash = "abcdef0123456789abcdef0123456789",
+		}
+		local st_trust = st_mod.new()
+		local trust_ok, trust_err = st_trust.trust(trust_cmd, true)
+		expect.eq(trust_ok, false)
+		expect.truthy(trust_err)
+		expect.eq(st_trust.is_trusted(trust_cmd), false)
+		expect.eq(S.commands_reg.hooks.run("trust 1").status, "rejected")
+		S.select_fn = function()
+			return 1
+		end
+		local ens_ok, ens_err = st_trust.ensure_trusted(trust_cmd)
+		expect.eq(ens_ok, false)
+		expect.truthy(ens_err)
+		expect.eq(st_trust.is_trusted(trust_cmd), false)
+
+		-- P3-2: confirmed live-session override stays cached if state.json later corrupts,
+		-- while uncached hooks and fresh sessions fail closed and mutations reject.
+		local backed = { hooks = { disabled = {} } }
+		mare.state = {
+			read = function()
+				return backed
+			end,
+			update = function(fn)
+				return fn(backed)
+			end,
+		}
+		local st_live = st_mod.new()
+		local cached_cmd = { id = "hook-cached", label = "hook-cached", event = "PreToolUse", enabled = false }
+		local uncached_cmd = { id = "hook-uncached", label = "hook-uncached", event = "PreToolUse" }
+		expect.truthy(st_live.set_enabled(cached_cmd, true))
+		expect.eq(st_live.is_enabled(cached_cmd), true)
+
+		mare.state = {
+			read = function()
+				return nil, "corrupt state.json"
+			end,
+			update = function()
+				error("corrupt state.json: not overwritten", 0)
+			end,
+		}
+		expect.eq(st_live.is_enabled(cached_cmd), true)
+		local unc_ok, unc_err = st_live.is_enabled(uncached_cmd)
+		expect.eq(unc_ok, false)
+		expect.truthy(unc_err)
+		local mut_ok, mut_err = st_live.set_enabled(cached_cmd, false)
+		expect.eq(mut_ok, nil)
+		expect.truthy(mut_err)
+		local fresh_ok, fresh_err = st_mod.new().is_enabled(cached_cmd)
+		expect.eq(fresh_ok, false)
+		expect.truthy(fresh_err)
+	end)
 end)
