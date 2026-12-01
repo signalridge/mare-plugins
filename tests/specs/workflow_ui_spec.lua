@@ -548,5 +548,73 @@ describe("workflow ui", function()
 
 		mare.ui.connected = orig_connected
 		mare.task.sleep = orig_sleep
+
+		-- panel.attach failure (e.g. ctx:spawn error) cleans up active_run and resets timer_running
+		local spawn_calls = 0
+		local fail_spawn = true
+		local attach_widget = nil
+		local a_ctx = {
+			inject = function(_, deps, fn)
+				if deps[1] == "ui" then
+					fn({
+						ui = {
+							widget = function(_, name, def)
+								if name == "workflow" then
+									attach_widget = def
+								end
+							end,
+							invalidate = function() end,
+						},
+					})
+				end
+			end,
+			spawn = function(_, fn)
+				spawn_calls = spawn_calls + 1
+				if fail_spawn then
+					error("spawn failed")
+				end
+				return mare.task.spawn(fn)
+			end,
+		}
+		local ap = panel.create(a_ctx, function()
+			return config.normalize({})
+		end)
+		local bad_run = {
+			run_id = "wf-attach-err",
+			name = "attach-err",
+			status = "running",
+			started_at_ms = 1000,
+			started_clock = mare.task.clock(),
+			total = 1,
+			completed = 0,
+			failed = 0,
+			cancelled = 0,
+			phase_order = {},
+			phases = {},
+			agents = {},
+		}
+		local ok_attach = pcall(ap.attach, bad_run)
+		expect.falsy(ok_attach)
+		expect.eq(attach_widget.render(80, 20), nil)
+
+		fail_spawn = false
+		local good_run = {
+			run_id = "wf-attach-ok",
+			name = "attach-ok",
+			status = "running",
+			started_at_ms = 1000,
+			started_clock = mare.task.clock(),
+			total = 1,
+			completed = 0,
+			failed = 0,
+			cancelled = 0,
+			phase_order = {},
+			phases = {},
+			agents = {},
+		}
+		ap.attach(good_run)
+		expect.eq(spawn_calls, 2)
+		expect.truthy(attach_widget.render(80, 20))
+		ap.clear(good_run)
 	end)
 end)

@@ -1412,5 +1412,39 @@ describe("hooks", function()
 		S.result.stdout = string.rep("D", 600)
 		local denied = S.events["agent/input-ready"](make_input("in-4", "fourth"))
 		expect.eq(denied.decision, "deny")
+
+		-- Post-cap budget recheck: commit pending in-3 first, then verify spill mutating remaining
+		-- budget during cap_context rejects the stale capped result.
+		local prop3 = S.participants["hooks.prompts"](nil, {
+			turn_id = "turn-sep",
+			messages = {
+				{ input_id = "in-3", input_attempt_id = "in-3-attempt" },
+			},
+		})
+		expect.truthy(prop3)
+		S.committed["hooks.prompts"] = prop3.state
+		S.events["agent/step-committed"]({})
+
+		S.result.stdout = string.rep("E", 64000)
+		expect.eq(S.events["agent/input-ready"](make_input("in-5", "fifth")).decision, "allow")
+
+		local orig_spill_write = mare.proc.spill_write
+		local nested_triggered = false
+		mare.proc.spill_write = function(prefix, path, payload)
+			if not nested_triggered then
+				nested_triggered = true
+				local prev_stdout = S.result.stdout
+				S.result.stdout = string.rep("F", 1000)
+				expect.eq(S.events["agent/input-ready"](make_input("in-nested", "nested")).decision, "allow")
+				S.result.stdout = prev_stdout
+			end
+			return orig_spill_write(prefix, path, payload)
+		end
+
+		S.result.stdout = string.rep("G", 2000)
+		local stale_denied = S.events["agent/input-ready"](make_input("in-6", "sixth"))
+		mare.proc.spill_write = orig_spill_write
+		expect.truthy(nested_triggered)
+		expect.eq(stale_denied.decision, "deny")
 	end)
 end)

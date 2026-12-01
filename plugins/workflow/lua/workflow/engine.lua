@@ -814,8 +814,8 @@ function M.new(deps)
 		job_log(("workflow %s started: %s"):format(meta.name, meta.description))
 
 		if not run.background and panel then
-			panel.attach(run)
 			attached_panel = true
+			panel.attach(run)
 		end
 
 		local callbacks = {
@@ -1351,10 +1351,15 @@ function M.new(deps)
 				end
 				state = "exited"
 				code = final_code
-				for _, w in ipairs(waiters) do
-					w:send(true)
-				end
+				local pending = waiters
 				waiters = {}
+				for _, w in ipairs(pending) do
+					if type(w.try_send) == "function" then
+						w:try_send(true)
+					else
+						w:send(true)
+					end
+				end
 			end
 
 			local handle
@@ -1461,10 +1466,10 @@ function M.new(deps)
 			local job_id = job.job_id or job.id
 			if job.over_limit then
 				bg_cancel:cancel()
-				finalize_job(1, "too many background jobs running", false)
 				if type(jobs_svc.cancel) == "function" and job_id then
 					pcall(jobs_svc.cancel, jobs_svc, job_id, "too many background jobs running", { silent = true })
 				end
+				finalize_job(1, "too many background jobs running", false)
 				return {
 					is_error = true,
 					content = ("Error: workflow run failed: too many background jobs running (%s); stop one with job_kill first"):format(

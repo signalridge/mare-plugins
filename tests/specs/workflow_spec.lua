@@ -1439,16 +1439,49 @@ describe("workflow", function()
 			expect.falsy(bg.is_error)
 			local h = bg_handles[1]
 
-			-- Repeated timed-out/cancelled/aborted waits must not retain dead channel entries or slow down
+			-- Repeated timed-out/cancelled/aborted waits must not retain dead channel entries or slow down.
+			-- Track channel senders weakly to verify <close> actually removes them from waiters while job runs.
+			local weak_waiters = setmetatable({}, { __mode = "v" })
+			local orig_channel = mare.task.channel
+			local num_tracked_channels = 0
+			mare.task.channel = function(...)
+				local tx, rx = orig_channel(...)
+				num_tracked_channels = num_tracked_channels + 1
+				weak_waiters[num_tracked_channels] = tx
+				return tx, rx
+			end
+
 			local wtok = mare.task.token()
 			wtok:cancel()
 			h:wait({ cancel = wtok })
+
+			local cancel_mid = mare.task.token()
+			local mid_cancel_wait = mare.task.spawn(function()
+				h:wait({ cancel = cancel_mid })
+			end)
+			mare.task.sleep(5)
+			cancel_mid:cancel()
+			mid_cancel_wait:wait()
+			mid_cancel_wait = nil
+
 			h:wait({ timeout_ms = 5 })
+
 			local aborted_wait = mare.task.spawn(function()
 				h:wait({})
 			end)
 			mare.task.sleep(5)
 			aborted_wait:abort()
+			pcall(aborted_wait.wait, aborted_wait)
+			aborted_wait = nil
+
+			mare.task.channel = orig_channel
+			expect.truthy(num_tracked_channels >= 3, "expected at least 3 interrupted wait channels")
+			collectgarbage("collect")
+			collectgarbage("collect")
+			for idx = 1, num_tracked_channels do
+				expect.eq(weak_waiters[idx], nil, "interrupted waiter channel must be removed from waiters list")
+			end
+			expect.eq(h:status().state, "running")
 
 			-- stop({ grace_ms = 0 }) returns immediately without waiting for cfg.stop_grace_ms
 			local zero_res = h:stop({ grace_ms = 0 })
@@ -1595,6 +1628,189 @@ describe("workflow", function()
 			expect.truthy(u_res.stop_unconfirmed)
 			expect.eq(u_res.details.run.failed, 1)
 			expect.eq(u_res.details.run.cancelled, 0)
+
+			-- 4. Multiple concurrent waiters (>= 3) with interleaved timeout/cancel/abort + yielding fanout
+			-- a) Native Mare runtime: 5 concurrent waiters (1 timeout, 1 aborted, 3 active) all settle cleanly
+			local fan_handles = {}
+			local fan_gate = mare.task.token()
+			local fan_eng = engine_mod.new({
+				ctx = {
+					bus = {
+						emit = function()
+							return true
+						end,
+					},
+					spawn = function(_, fn)
+						return mare.task.spawn(fn)
+					end,
+				},
+				get_cfg = function()
+					return cfg
+				end,
+				svc = {
+					jobs = {
+						track = function(_, spec)
+							fan_handles[#fan_handles + 1] = spec.handle
+							return { job_id = "job-fan-" .. tostring(#fan_handles) }
+						end,
+					},
+				},
+				runner = function()
+					fan_gate:wait()
+					return { ok = true, text = "fanout-done" }
+				end,
+			})
+			fan_eng.run({
+				meta = { name = "multi-waiter", description = "Multi-waiter fanout" },
+				run_in_background = true,
+				script = [[ return agent("fan") ]],
+			})
+			local fh = fan_handles[1]
+			local results = {}
+			local t_abort = mare.task.spawn(function()
+				fh:wait({})
+			end)
+			local t_timeout = mare.task.spawn(function()
+				results.timeout = fh:wait({ timeout_ms = 10 })
+			end)
+			local active_tasks = {}
+			for idx = 1, 3 do
+				active_tasks[idx] = mare.task.spawn(function()
+					results[idx] = fh:wait({})
+				end)
+			end
+			mare.task.sleep(5)
+			t_abort:abort()
+			pcall(t_abort.wait, t_abort)
+			t_timeout:wait()
+			expect.eq(results.timeout.state, "running")
+			fan_gate:cancel()
+			for idx = 1, 3 do
+				local ok, err = mare.task.timeout(2000, function()
+					active_tasks[idx]:wait()
+				end)
+				expect.truthy(ok, "concurrent waiter " .. tostring(idx) .. " timed out: " .. tostring(err))
+				expect.eq(results[idx].state, "exited")
+				expect.eq(results[idx].code, 0)
+			end
+
+			-- b) Simulated yielding send fanout: if waiter A's <close> runs while waiter B's send yields,
+			-- waiter C must still receive completion instead of being skipped by array shifting.
+			local orig_ch_fan = mare.task.channel
+			mare.task.channel = function(cap)
+				local tx, rx = orig_ch_fan(cap)
+				return {
+					send = function(_, v)
+						local ok = tx:send(v)
+						mare.task.yield()
+						return ok
+					end,
+				},
+					rx
+			end
+			local fan2_gate = mare.task.token()
+			local fan2_handles = {}
+			local fan2_eng = engine_mod.new({
+				ctx = {
+					bus = {
+						emit = function()
+							return true
+						end,
+					},
+					spawn = function(_, fn)
+						return mare.task.spawn(fn)
+					end,
+				},
+				get_cfg = function()
+					return cfg
+				end,
+				svc = {
+					jobs = {
+						track = function(_, spec)
+							fan2_handles[#fan2_handles + 1] = spec.handle
+							return { job_id = "job-fan2-" .. tostring(#fan2_handles) }
+						end,
+					},
+				},
+				runner = function()
+					fan2_gate:wait()
+					return { ok = true, text = "fan2-done" }
+				end,
+			})
+			fan2_eng.run({
+				meta = { name = "yield-fanout", description = "Yielding send fanout" },
+				run_in_background = true,
+				script = [[ return agent("fan2") ]],
+			})
+			local fh2 = fan2_handles[1]
+			local fan2_res = {}
+			local fan2_tasks = {}
+			for idx = 1, 3 do
+				fan2_tasks[idx] = mare.task.spawn(function()
+					fan2_res[idx] = fh2:wait({})
+				end)
+			end
+			mare.task.sleep(10)
+			fan2_gate:cancel()
+			for idx = 1, 3 do
+				local ok = mare.task.timeout(2000, function()
+					fan2_tasks[idx]:wait()
+				end)
+				expect.truthy(ok, "yielding-send fanout skipped waiter " .. tostring(idx))
+				expect.eq(fan2_res[idx].state, "exited")
+				expect.eq(fan2_res[idx].code, 0)
+			end
+			mare.task.channel = orig_ch_fan
+
+			-- 5. over_limit invokes jobs_svc:cancel(job_id, ..., { silent = true }) BEFORE finalize_job exits the handle,
+			-- matching Core registry.lua where cancel ignores jobs whose status is no longer "running".
+			local ol_handle = nil
+			local ol_cancel_while_running = nil
+			local ol_silent = nil
+			local ol_eng = engine_mod.new({
+				ctx = {
+					bus = {
+						emit = function()
+							return true
+						end,
+					},
+					spawn = function(_, fn)
+						return mare.task.spawn(fn)
+					end,
+				},
+				get_cfg = function()
+					return cfg
+				end,
+				svc = {
+					jobs = {
+						track = function(_, spec)
+							ol_handle = spec.handle
+							return { job_id = "job-ol-seq", over_limit = 2 }
+						end,
+						cancel = function(_, id, reason, opts)
+							if id == "job-ol-seq" and ol_handle and ol_handle:status().state == "running" then
+								ol_cancel_while_running = true
+								ol_silent = opts and opts.silent == true
+							else
+								ol_cancel_while_running = false
+							end
+							return {}
+						end,
+					},
+				},
+				runner = function()
+					return { ok = true, text = "never" }
+				end,
+			})
+			local ol_res = ol_eng.run({
+				meta = { name = "over-limit-order", description = "Cancel before finalize" },
+				run_in_background = true,
+				script = [[ return agent("ol") ]],
+			})
+			expect.truthy(ol_res.is_error)
+			expect.eq(ol_cancel_while_running, true)
+			expect.eq(ol_silent, true)
+			expect.eq(ol_handle:status().state, "exited")
 		end
 	)
 end)

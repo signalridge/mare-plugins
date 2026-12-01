@@ -457,13 +457,21 @@ function M.create(ctx, get_cfg)
 	end
 
 	function P.attach(run)
+		local committed = false
+		local _attach_guard <close> = setmetatable({}, {
+			__close = function()
+				if not committed then
+					pcall(P.clear, run)
+				end
+			end,
+		})
 		active_run = run
 		fill_frac = nil
 		frame_idx = 0
 		invalidate()
 		if not timer_running and ctx.spawn then
 			timer_running = true
-			ctx:spawn(function()
+			local ok, err = pcall(ctx.spawn, ctx, function()
 				local _timer_guard <close> = setmetatable({}, {
 					__close = function()
 						timer_running = false
@@ -475,7 +483,12 @@ function M.create(ctx, get_cfg)
 					invalidate()
 				end
 			end)
+			if not ok then
+				timer_running = false
+				error(err, 0)
+			end
 		end
+		committed = true
 	end
 
 	function P.finish(run)
