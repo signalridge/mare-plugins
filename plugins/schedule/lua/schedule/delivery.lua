@@ -323,18 +323,27 @@ return function(ctx, domain, engine, plan_mode_of)
 			pairs[#pairs + 1] = { id = task.record.id, reservation = task.reservation.id }
 		end
 		set_in_flight(tasks, true)
+		local settled = false
+		local _in_flight_guard <close> = setmetatable({}, {
+			__close = function()
+				set_in_flight(tasks, false)
+				if not settled and ctx.bus and type(ctx.bus.emit) == "function" then
+					pcall(ctx.bus.emit, ctx.bus, "schedule/changed", { source = "recovery" })
+				end
+			end,
+		})
 		local pending, err = engine.submitting_batch(pairs)
 		if not pending then
-			set_in_flight(tasks, false)
 			if err and err.code == "recovery_required" then
 				set_cooldown(tasks, math.floor(mare.task.now()) + 5000)
 			end
+			settled = true
 			return nil, err
 		end
 		-- Recheck policy after asynchronous reservation publication, before native enqueue.
 		if planning() then
 			engine.failed_batch(pairs, "plan_mode", "Mode changed before enqueue", true)
-			set_in_flight(tasks, false)
+			settled = true
 			return V.fail("plan_mode", "Mode changed before enqueue")
 		end
 		local prompt_text, input_context, total_missed, earliest_missed, summary, task_ids = build_payload(tasks)
@@ -364,8 +373,8 @@ return function(ctx, domain, engine, plan_mode_of)
 				ok and (receipt.error or "Indeterminate enqueue outcome") or tostring(receipt),
 				false
 			)
-			set_in_flight(tasks, false)
 			set_cooldown(tasks, math.floor(mare.task.now()) + 5000)
+			settled = true
 			return V.fail("delivery_unknown", "Enqueue outcome is unknown; reconcile instead of blindly resubmitting")
 		end
 		if receipt.status ~= "queued" or receipt.durable ~= true then
@@ -375,16 +384,21 @@ return function(ctx, domain, engine, plan_mode_of)
 				receipt.error or "No durable receipt",
 				receipt.status == "rejected" or receipt.status == "stale"
 			)
-			set_in_flight(tasks, false)
 			set_cooldown(tasks, math.floor(mare.task.now()) + 5000)
+			settled = true
 			return V.fail("delivery_rejected", receipt.error or "No durable receipt")
 		end
 		pending_owned_inputs[receipt.input_id] = true
+		local _pending_input_guard <close> = setmetatable({}, {
+			__close = function()
+				pending_owned_inputs[receipt.input_id] = nil
+			end,
+		})
 		owned_inputs[receipt.input_id] = true
 		local saved
 		saved, err = engine.acknowledge_batch(pairs, receipt)
 		pending_owned_inputs[receipt.input_id] = nil
-		set_in_flight(tasks, false)
+		settled = true
 		if not saved then
 			return nil,
 				err or {

@@ -1722,4 +1722,74 @@ describe("hooks", function()
 		)
 		expect.eq(S.runs, 1)
 	end)
+
+	it("fails closed when persisted hook state is corrupt or unreadable", function()
+		setup()
+		local orig_state = mare.state
+		local logs = {}
+		local _restore <close> = setmetatable({}, {
+			__close = function()
+				mare.state = orig_state
+			end,
+		})
+		mare.log = function(level, msg)
+			logs[#logs + 1] = { level = level, msg = msg }
+		end
+
+		-- Missing state.json returns {} and keeps default-enabled hook active.
+		mare.state = {
+			read = function()
+				return {}
+			end,
+			update = function(fn)
+				return fn({})
+			end,
+		}
+		expect.eq(vote().decision, "allow")
+		expect.eq(S.runs, 1)
+
+		-- Corrupt state.json returns (nil, err): hook must fail closed (disabled) and /hooks toggle must reject.
+		mare.state = {
+			read = function()
+				return nil, "corrupt state.json"
+			end,
+			update = function()
+				error("corrupt state.json: not overwritten", 0)
+			end,
+		}
+		local st_mod = dofile("plugins/hooks/lua/hooks/state.lua")
+		local st = st_mod.new()
+		local cmd = { id = "hook-1", enabled = true }
+		local en, en_err = st.is_enabled(cmd)
+		expect.eq(en, false)
+		expect.truthy(en_err)
+
+		local tog_ok, tog_err = st.toggle(cmd)
+		expect.eq(tog_ok, nil)
+		expect.truthy(tog_err)
+
+		local set_ok, set_err = st.set_enabled(cmd, true)
+		expect.eq(set_ok, nil)
+		expect.truthy(set_err)
+
+		-- Dispatching PreToolUse while state is unreadable must NOT execute the hook handler.
+		local runs_before = S.runs
+		expect.eq(vote().decision, "allow")
+		expect.eq(S.runs, runs_before)
+		expect.eq(S.commands_reg.hooks.run("toggle 1").status, "rejected")
+		expect.truthy(#logs >= 1)
+
+		-- Thrown read error (unreadable file) also fails closed.
+		mare.state = {
+			read = function()
+				error("permission denied", 0)
+			end,
+			update = function()
+				error("permission denied", 0)
+			end,
+		}
+		local en2, en2_err = st.is_enabled(cmd)
+		expect.eq(en2, false)
+		expect.truthy(en2_err)
+	end)
 end)

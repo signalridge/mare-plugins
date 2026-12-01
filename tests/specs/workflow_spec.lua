@@ -1813,4 +1813,43 @@ describe("workflow", function()
 			expect.eq(ol_handle:status().state, "exited")
 		end
 	)
+
+	it(
+		"returns error from records.reconstruct when list_records fails instead of faking empty/interrupted state",
+		function()
+			local stored = {
+				{ kind = "workflow/run-start", data = { run_id = "r-ok", name = "audit", started_at_ms = 10 } },
+				{ kind = "workflow/run-end", data = { run_id = "r-ok", status = "completed", duration_ms = 5 } },
+			}
+			local fail_kind = nil
+			local session_mock = {
+				list_records = function(_, kind)
+					if kind == fail_kind then
+						return nil, "query failed for " .. kind
+					end
+					local out = {}
+					for _, r in ipairs(stored) do
+						if r.kind == kind then
+							out[#out + 1] = r.data
+						end
+					end
+					return { data = out }
+				end,
+			}
+			local ok_runs = assert(records.reconstruct(session_mock))
+			expect.eq(#ok_runs, 1)
+			expect.eq(ok_runs[1].status, "completed")
+
+			fail_kind = "workflow/run-end"
+			local res, err = records.reconstruct(session_mock)
+			expect.eq(res, nil)
+			expect.truthy(err)
+			expect.truthy(tostring(err):find("workflow/run-end", 1, true))
+
+			fail_kind = "workflow/run-start"
+			local res2, err2 = records.reconstruct(session_mock)
+			expect.eq(res2, nil)
+			expect.truthy(err2)
+		end
+	)
 end)

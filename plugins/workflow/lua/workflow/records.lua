@@ -242,14 +242,40 @@ function M.reconstruct(session)
 		return {}
 	end
 	local function fetch(kind)
-		local ok, list = pcall(require("mare_lib").all_records, session, kind)
-		return ok and type(list) == "table" and list or {}
+		local ok, list, err = pcall(require("mare_lib").all_records, session, kind)
+		if not ok then
+			return nil, ("failed to load %s records: %s"):format(kind, tostring(list))
+		end
+		if type(list) ~= "table" then
+			return nil, ("failed to load %s records: %s"):format(kind, tostring(err or "session records unavailable"))
+		end
+		return list
+	end
+
+	local starts, err = fetch("workflow/run-start")
+	if not starts then
+		return nil, err
+	end
+	local agent_starts
+	agent_starts, err = fetch("workflow/agent-start")
+	if not agent_starts then
+		return nil, err
+	end
+	local agent_ends
+	agent_ends, err = fetch("workflow/agent-end")
+	if not agent_ends then
+		return nil, err
+	end
+	local run_ends
+	run_ends, err = fetch("workflow/run-end")
+	if not run_ends then
+		return nil, err
 	end
 
 	local runs_by_id = {}
 	local order = {}
 
-	for _, r in ipairs(fetch("workflow/run-start")) do
+	for _, r in ipairs(starts) do
 		if type(r) == "table" and type(r.run_id) == "string" and not runs_by_id[r.run_id] then
 			local run = {
 				run_id = r.run_id,
@@ -271,7 +297,7 @@ function M.reconstruct(session)
 		end
 	end
 
-	for _, r in ipairs(fetch("workflow/agent-start")) do
+	for _, r in ipairs(agent_starts) do
 		local run = type(r) == "table" and runs_by_id[r.run_id]
 		if run and r.seq ~= nil and not run.by_seq[r.seq] then
 			local agent = {
@@ -289,7 +315,7 @@ function M.reconstruct(session)
 		end
 	end
 
-	for _, r in ipairs(fetch("workflow/agent-end")) do
+	for _, r in ipairs(agent_ends) do
 		local run = type(r) == "table" and runs_by_id[r.run_id]
 		local agent = run and run.by_seq[r.seq]
 		if agent then
@@ -303,7 +329,7 @@ function M.reconstruct(session)
 		end
 	end
 
-	for _, r in ipairs(fetch("workflow/run-end")) do
+	for _, r in ipairs(run_ends) do
 		local run = type(r) == "table" and runs_by_id[r.run_id]
 		if run then
 			run.status = r.status or "completed"

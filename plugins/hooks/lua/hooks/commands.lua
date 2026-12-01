@@ -103,15 +103,24 @@ return function(ctx, commands, state, on_state_change)
 					return inactive_rejection(cmd)
 				end
 				if action == "toggle" then
-					local enabled = state.toggle(cmd)
+					local enabled, err = state.toggle(cmd)
+					if enabled == nil then
+						return { status = "rejected", reason = tostring(err) }
+					end
 					notify_state_change()
 					notify("Hook " .. cmd.label .. (enabled and " enabled" or " disabled"), "info")
 				elseif action == "enable" then
-					state.set_enabled(cmd, true)
+					local enabled, err = state.set_enabled(cmd, true)
+					if enabled == nil then
+						return { status = "rejected", reason = tostring(err) }
+					end
 					notify_state_change()
 					notify("Hook " .. cmd.label .. " enabled", "info")
 				elseif action == "disable" then
-					state.set_enabled(cmd, false)
+					local enabled, err = state.set_enabled(cmd, false)
+					if enabled == nil then
+						return { status = "rejected", reason = tostring(err) }
+					end
 					notify_state_change()
 					notify("Hook " .. cmd.label .. " disabled", "info")
 				elseif action == "trust" then
@@ -168,7 +177,11 @@ return function(ctx, commands, state, on_state_change)
 				notify(rej.reason, "warning")
 				return rej
 			end
-			local enabled = state.toggle(chosen)
+			local enabled, err = state.toggle(chosen)
+			if enabled == nil then
+				notify(tostring(err), "warning")
+				return { status = "rejected", reason = tostring(err) }
+			end
 			notify_state_change()
 			notify("Hook " .. chosen.label .. (enabled and " enabled" or " disabled"), "info")
 			return { status = "completed" }

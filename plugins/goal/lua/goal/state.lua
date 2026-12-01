@@ -9,6 +9,7 @@ return function(ctx)
 	local M = { revision = 0, value = nil, fault = nil }
 	---@type { revision: integer, value: mare.GoalSnapshot?, seen: table, rounds: table }
 	local folded = { revision = 0, value = nil, seen = {}, rounds = {} }
+	local owner_ref = nil
 	local function copy(v)
 		return v and mare.json.decode(mare.json.encode(v)) or nil
 	end
@@ -33,9 +34,27 @@ return function(ctx)
 		return true
 	end
 	function M.restore()
+		local cur_owner = M.owner()
+		local same_session = owner_ref ~= nil and M.same(owner_ref, cur_owner)
+		local ok_r, recs, r_err = pcall(require("mare_lib").all_records, ctx.session, "goal/state")
+		if not ok_r or type(recs) ~= "table" then
+			local detail = not ok_r and tostring(recs) or tostring(r_err or "session records unavailable")
+			local failure = "Goal history unavailable: " .. detail
+			if mare and type(mare.log) == "function" then
+				pcall(mare.log, "warn", failure)
+			end
+			if not same_session then
+				M.value, M.revision = nil, 0
+				folded = { revision = 0, value = nil, seen = {}, rounds = {} }
+			end
+			M.fault = failure
+			owner_ref = cur_owner
+			ctx.context:invalidate()
+			return
+		end
 		M.value, M.revision, M.fault = nil, 0, nil
 		folded = { revision = 0, value = nil, seen = {}, rounds = {} }
-		for _, r in ipairs(require("mare_lib").all_records(ctx.session, "goal/state") or {}) do
+		for _, r in ipairs(recs) do
 			local next, err = journal.advance(folded, r)
 			if not next then
 				M.fault = "Invalid latest goal journal: " .. err
@@ -49,6 +68,7 @@ return function(ctx)
 			folded.value = detached
 			M.value = copy(detached)
 		end
+		owner_ref = cur_owner
 		ctx.context:invalidate()
 	end
 	function M.get()
@@ -124,6 +144,7 @@ return function(ctx)
 		journal.apply_validated(folded, r, committed)
 		M.value = copy(committed)
 		M.revision = r.revision
+		owner_ref = owner
 		ctx.context:invalidate()
 		return true,
 			nil,

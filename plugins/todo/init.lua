@@ -56,6 +56,7 @@ return {
 		local model, view = require("todo.model"), require("todo.view")
 		local state = { todos = nil, collapsed = true }
 		local pending_clear
+		local last_owner
 		local function changed(value, explanation)
 			state.todos, state.explanation = value, explanation
 			ctx.context:invalidate()
@@ -87,18 +88,27 @@ return {
 					or (require("mare_lib").error_message(err) or err)
 				return nil, "todo could not be saved: " .. tostring(detail), nil, "persist_failed"
 			end
-			if ctx.session:info().session_epoch ~= info.session_epoch then
+			local after = ctx.session:info()
+			if after.session_epoch ~= info.session_epoch then
 				return nil, "session changed while saving todos", nil, "stale_session"
 			end
+			last_owner = { id = after.session_id, epoch = after.session_epoch }
 			-- A committed snapshot remains committed even if cancellation arrives afterward.
 			changed(value, explanation)
 			return true
 		end
 		local function restore()
-			pending_clear = nil
+			local info = ctx.session:info()
+			local same_session = last_owner ~= nil
+				and last_owner.id == info.session_id
+				and last_owner.epoch == info.session_epoch
 			local ok, value, explanation = pcall(function()
+				local records, rec_err = require("mare_lib").all_records(ctx.session, "todo/write")
+				if type(records) ~= "table" then
+					error(rec_err or "todo history unavailable")
+				end
 				local v, expl = nil, nil
-				for _, record in ipairs(require("mare_lib").all_records(ctx.session, "todo/write") or {}) do
+				for _, record in ipairs(records) do
 					if type(record) ~= "table" or record.version ~= 1 then
 						error("unsupported todo record version")
 					end
@@ -116,9 +126,15 @@ return {
 			end)
 			if not ok then
 				mare.log("warn", "todo restore failed: " .. tostring(value))
-				changed(nil, nil)
+				if not same_session then
+					pending_clear = nil
+					last_owner = { id = info.session_id, epoch = info.session_epoch }
+					changed(nil, nil)
+				end
 				return
 			end
+			pending_clear = nil
+			last_owner = { id = info.session_id, epoch = info.session_epoch }
 			changed(value, explanation)
 		end
 		local function todo_write_description()
@@ -222,7 +238,6 @@ return {
 		})
 		ctx:on("session/changed", function()
 			state.collapsed = true
-			changed(nil, nil)
 			restore()
 		end)
 		ctx:on("option/changed", function(ev)

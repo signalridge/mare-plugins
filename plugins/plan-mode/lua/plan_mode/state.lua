@@ -105,9 +105,28 @@ return function(ctx, changed)
 		end
 	end
 
+	local function load_committed()
+		local ok, records, err = pcall(require("mare_lib").all_records, ctx.session, "plan-mode/state")
+		if not ok then
+			return nil, tostring(records)
+		end
+		if type(records) ~= "table" then
+			return nil, tostring(err or "plan mode session history is unavailable")
+		end
+		return project(records)
+	end
+
 	local function build(info)
-		local committed = project(require("mare_lib").all_records(ctx.session, "plan-mode/state") or {})
+		local committed, err = load_committed()
+		if not committed then
+			mare.log("warn", "Plan mode restore failed: " .. tostring(err))
+			E = Coordinator.new(info, EMPTY, 0, deps)
+			E.fault = tostring(err)
+			last_request_active = nil
+			return
+		end
 		E = Coordinator.new(info, committed, committed.revision, deps)
+		E.fault = nil
 		local has_entries = committed.active
 			and require("mare_lib").callable(ctx.session.entries)
 			and #ctx.session:entries() > 0
@@ -132,7 +151,15 @@ return function(ctx, changed)
 			if not E:converged() then
 				return
 			end
-			local committed = project(require("mare_lib").all_records(ctx.session, "plan-mode/state") or {})
+			local committed, err = load_committed()
+			if not committed then
+				mare.log("warn", "Plan mode restore failed: " .. tostring(err))
+				E.fault = tostring(err)
+				ctx.context:invalidate()
+				changed("restore")
+				return
+			end
+			E.fault = nil
 			E.committed, E.gate = committed, committed.active
 			E.rev = math.max(E.rev, committed.revision)
 		else
@@ -185,6 +212,7 @@ return function(ctx, changed)
 			entered = e.committed.entered or e.gate,
 			generation = e.generation,
 			plan = e.committed.plan,
+			fault = e.fault,
 		}
 	end
 
@@ -195,6 +223,13 @@ return function(ctx, changed)
 			return nil, "Plan mode cannot change in a read-only session", "rejected"
 		end
 		local e = current_coordinator()
+		if e.fault then
+			M.restore()
+			e = current_coordinator()
+			if e.fault then
+				return nil, "Plan mode history unavailable: " .. tostring(e.fault), "rejected"
+			end
+		end
 		if e:converged() and active == e.committed.active and plan == nil then
 			return true, "noop"
 		end

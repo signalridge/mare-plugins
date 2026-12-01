@@ -397,4 +397,40 @@ describe("todo", function()
 		expect.eq(tool_invalidations, before_inv + 3)
 		expect.match(eval_desc(), "Keep at most one step in_progress")
 	end)
+
+	it("preserves confirmed checklist when all_records fails in the same session", function()
+		expect.falsy(put("keep-on-error").is_error)
+		expect.match(section.text(), "keep%-on%-error")
+
+		local logs = {}
+		local orig_log = mare.log
+		local orig_list = ctx.session.list_records
+		local _restore <close> = setmetatable({}, {
+			__close = function()
+				mare.log = orig_log
+				ctx.session.list_records = orig_list
+			end,
+		})
+		mare.log = function(level, msg)
+			logs[#logs + 1] = { level = level, msg = msg }
+		end
+		ctx.session.list_records = function()
+			return nil, "todo store unavailable"
+		end
+
+		-- Same session identity: preserve confirmed checklist and log warning.
+		events["session/changed"]()
+		expect.truthy(#logs >= 1)
+		local snap = provided.snapshot()
+		expect.eq(#snap.todos, 1)
+		expect.eq(snap.todos[1].content, "keep-on-error")
+		expect.match(section.text(), "keep%-on%-error")
+
+		-- Different session identity: still clears stale prior session checklist and logs warning.
+		logs = {}
+		info.session_epoch = "new-epoch-fail"
+		events["session/changed"]()
+		expect.truthy(#logs >= 1)
+		expect.eq(provided.snapshot().todos, mare.json.null)
+	end)
 end)

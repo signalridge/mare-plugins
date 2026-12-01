@@ -528,4 +528,74 @@ describe("schedule durable delivery", function()
 			mare.task.now = orig_now
 		end
 	)
+
+	it("recovers interrupted submitting delivery via <close> so reconciliation runs without restart", function()
+		-- Case A: interrupted before enqueue commits -> drive() reconciles absent without restart.
+		local t1 = assert(domain.create(nil, nil, {
+			title = "Interrupted absent",
+			prompt = "Ping",
+			timing = { kind = "every", every_seconds = 60 },
+			target = { kind = "session", session_id = "sess-1" },
+		}))
+		local entered_tx, entered_rx = mare.task.channel()
+		local gate_tx, gate_rx = mare.task.channel()
+		env.enqueue_behavior = function()
+			entered_tx:send(true)
+			gate_rx:recv()
+			return { status = "queued", durable = true, input_id = "never-reached", session_id = "sess-1" }
+		end
+		env.now = env.now + 60000
+		mare.task.select(function()
+			domain.run(nil, nil, { id = t1.record.id })
+		end, function()
+			entered_rx:recv()
+			return "abort"
+		end)
+		gate_rx:close()
+
+		local mid_view = assert(domain.view(nil, nil, { id = t1.record.id }))
+		expect.eq(mid_view.reservation.phase, "submitting")
+
+		env.enqueue_behavior = nil
+		drive()
+		local rec_view = assert(domain.view(nil, nil, { id = t1.record.id }))
+		expect.eq(rec_view.reservation, nil)
+		expect.eq(rec_view.recovery_required, false)
+
+		-- Case B: interrupted after enqueue wrote to queue -> drive() reconciles receipt without duplicate enqueue.
+		local t2 = assert(domain.create(nil, nil, {
+			title = "Interrupted committed",
+			prompt = "Ping 2",
+			timing = { kind = "every", every_seconds = 60 },
+			target = { kind = "session", session_id = "sess-1" },
+		}))
+		local before_enqueues = #env.enqueued_payloads
+		local e2_tx, e2_rx = mare.task.channel()
+		local g2_tx, g2_rx = mare.task.channel()
+		env.enqueue_behavior = function(opts)
+			env.sequence = env.sequence + 1
+			env.queued[#env.queued + 1] = {
+				input_id = "in-int-" .. env.sequence,
+				lane = "follow_up",
+				input_context = env.clone(opts.input_context),
+			}
+			e2_tx:send(true)
+			g2_rx:recv()
+			return { status = "queued", durable = true, input_id = "in-int-" .. env.sequence, session_id = "sess-1" }
+		end
+		mare.task.select(function()
+			domain.run(nil, nil, { id = t2.record.id })
+		end, function()
+			e2_rx:recv()
+			return "abort"
+		end)
+		g2_rx:close()
+
+		env.enqueue_behavior = nil
+		drive()
+		local ack_view = assert(domain.view(nil, nil, { id = t2.record.id }))
+		expect.eq(ack_view.reservation, nil)
+		expect.eq(#ack_view.delivery_history.records, 1)
+		expect.eq(#env.enqueued_payloads, before_enqueues)
+	end)
 end)
