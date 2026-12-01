@@ -82,11 +82,12 @@ local function is_allowed_tool(list, name)
 end
 
 return function(cfg, state, options_of, ctx)
+	local lib = require("mare_lib")
 	local cached_workflow_tool
 
-	if ctx and type(ctx.on) == "function" then
+	if ctx and lib.callable(ctx.on) then
 		ctx:on("option/changed", function(ev)
-			if not ev or ev.key == "plugins.workflow.tool_name" or ev.key == "plugins.workflow" then
+			if type(ev) == "table" and (ev.name == "plugins.workflow.tool_name" or ev.name == "plugins.workflow") then
 				cached_workflow_tool = nil
 			end
 		end)
@@ -96,17 +97,17 @@ return function(cfg, state, options_of, ctx)
 		if cached_workflow_tool then
 			return cached_workflow_tool
 		end
-		local resolved = "workflow"
-		local opts = type(options_of) == "function" and options_of() or nil
-		if opts and type(opts.get) == "function" then
-			local ok, values = pcall(opts.get, opts, { keys = { "plugins.workflow.tool_name" } })
-			local name = ok and type(values) == "table" and values["plugins.workflow.tool_name"]
-			if type(name) == "string" and name ~= "" then
-				resolved = name
+		local opts = lib.callable(options_of) and options_of() or nil
+		if opts and lib.callable(opts.get) then
+			local ok, values = pcall(opts.get, opts, { "plugins.workflow.tool_name" })
+			if ok and type(values) == "table" then
+				local name = values["plugins.workflow.tool_name"]
+				local resolved = (type(name) == "string" and name ~= "") and name or "workflow"
+				cached_workflow_tool = resolved
+				return resolved
 			end
 		end
-		cached_workflow_tool = resolved
-		return resolved
+		return "workflow"
 	end
 
 	--- Policy vote for `tool/before` following the plan-mode precedence order.
