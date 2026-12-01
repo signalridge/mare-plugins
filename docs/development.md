@@ -41,11 +41,11 @@ python3 tests/test_manifests.py
 
 ## Service contracts
 
-`tests/service-contracts.lua` validates all 11 service-providing plugins (`btw`, `codemode`, `goal` -> `goals`, `plan-mode` -> `plan_mode`, `presets`, `schedule`, `secrets`, `session-title` -> `session_title`, `team`, `terminals`, `todo`) against Mare's service contract rules. (`hooks` does not provide a service; core boot owns `hooks:subscribe`.)
+`tests/service-contracts.lua` validates all 12 service-providing plugins (`btw`, `codemode`, `goal` -> `goals`, `plan-mode` -> `plan_mode`, `presets`, `schedule`, `secrets`, `session-title` -> `session_title`, `team`, `terminals`, `todo`, `workflow` -> `workflows`) against Mare's service contract rules. (`hooks` does not provide a service; core boot owns `hooks:subscribe`.)
 
-For each of those 11 service-providing plugins, `tests/service-contracts.lua` checks:
+For each of those 12 service-providing plugins, `tests/service-contracts.lua` checks:
 
-- Every method defines `doc`, `expose` (`lua` or `both`), and `scope` (`host`, `workspace`, or `session`). All 11 add-on contracts currently use `expose = "lua"`, meaning RPC calls cannot invoke them directly even when `scope = "host"`.
+- Every method defines `doc`, `expose` (`lua` or `both`), and `scope` (`host`, `workspace`, or `session`). All 12 add-on contracts currently use `expose = "lua"`, meaning RPC calls cannot invoke them directly even when `scope = "host"`.
 - Lua-only methods (`lua`) cannot declare `access`; `both` methods may declare `primary`, `peer`, or `peer_default`.
 - Typed methods declare `params` (`type = "object"`), `order` (matching `params.properties` or lua-only option names, with `additionalProperties = false` unless trailing `"..."` is present), and either `result` or `registration = true`.
 - Doc-only `lua` methods (for non-JSON parameters such as `mare.Token`) omit `params`, `order`, and `result`.

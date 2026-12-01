@@ -55,6 +55,7 @@ return { count = reviews.n, reviews = reviews, errors = errors }
 ## Live panel, events, and session records
 
 - **Progress panel**: foreground runs render an `above-editor` widget (`workflow`) with spinner, progress bar, per-phase grouping, and automatic compaction when terminal height is tight. Registering a `workflow/panel` UI renderer overrides the default layout.
+- **Service (`workflows`, `expose = "lua"`)**: `workflows:tool_name()` (`host` scope) returns the active registered workflow tool name captured at plugin startup/reload (never an un-reloaded `plugins.workflow.tool_name` option update).
 - **Durable history**: on writable non-ephemeral parent sessions, the engine writes serialized monotonic records (`workflow/run-start`, `workflow/agent-start`, `workflow/agent-end`, `workflow/run-end`) and registers a `workflow/run-start` entry renderer so `/resume` reconstructs run summaries (marking unfinished runs `interrupted`). Switching sessions cancels active runs for the previous session.
 - **Bus events**: emits `workflow/changed`, `workflow/started`, `workflow/phase`, `workflow/log`, `workflow/agent-started`, `workflow/agent-completed`, and `workflow/completed` on `ctx.bus` with bus listener isolation.
 

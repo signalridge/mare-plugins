@@ -12,10 +12,10 @@ Reference for the 20 plugins in `mare-plugins`: manifest metadata, slash command
 
 ### Service scope vs. entry point and optional dependencies
 
-- **Lua-only service contracts (`expose = "lua"`)**: All 11 add-on service contracts (`btw`, `codemode`, `goals`, `plan_mode`, `presets`, `schedule`, `secrets`, `session_title`, `team`, `terminals`, `todo`) set `expose = "lua"`. `scope = "host"` controls lifetime and ownership rather than RPC access; direct RPC calls such as `goals.pause` are rejected (`method_not_found` / not exported).
+- **Lua-only service contracts (`expose = "lua"`)**: All 12 add-on service contracts (`btw`, `codemode`, `goals`, `plan_mode`, `presets`, `schedule`, `secrets`, `session_title`, `team`, `terminals`, `todo`, `workflows`) set `expose = "lua"`. `scope = "host"` controls lifetime and ownership rather than RPC access; direct RPC calls such as `goals.pause` are rejected (`method_not_found` / not exported).
 - **Optional dependency following**: Plugins dynamically follow optional services when loaded and degrade when absent:
   - `goal` and `schedule` follow optional `plan_mode`.
-  - `plan-mode` follows optional `usage` (omits the context-usage label in the review dialog when absent).
+  - `plan-mode` follows optional `usage` (omits the context-usage label in the review dialog when absent), `workflows` (reads the active registered workflow tool name for the plan-mode gate), and `options` (fallback lookup for `plugins.workflow.tool_name` when `workflows` is absent).
   - `codemode` follows optional `context` and `commands`.
   - `terminals` follows optional `jobs` (required for `run_in_background = true`).
   - `mermaid` follows optional `commands`.
@@ -60,7 +60,7 @@ Persistent session goals with idle continuation, round and token budgets, comple
 Session-scoped planning mode with an active local-write gate and plan review tool. See [plugins/plan-mode/README.md](../plugins/plan-mode/README.md).
 
 - **Category**: `agent` (`provide = { "plan_mode" }`)
-- **Injects**: `session`, `context`, `commands`, `ui`, `agent`, `tools`, `bus`, `policy`, `task`, `llm` (follows optional `usage`)
+- **Injects**: `session`, `context`, `commands`, `ui`, `agent`, `tools`, `bus`, `policy`, `task`, `llm` (follows optional `usage`, `workflows`, and `options`)
 - **Tool**: `exit_plan_mode` (admitted only while plan mode is active or entered). Required `plan` (`string`, Markdown starting with a `# ` heading). Returns `interaction_unavailable` and keeps plan mode active when no interactive responder (`mare.ui.can_respond()`) is available, or `plan_review_stale` if user input is queued.
 - **Command**: `/plan [off|status|effort|message]`
 - **Service (`plan_mode`, `expose = "lua"`)**: `active`, `state`, `effort` (all `session` scope)
@@ -139,13 +139,14 @@ Whole-list task checklists with diff tracking, collapsible UI progress widget, a
 
 Deterministic Lua multi-agent workflow orchestration running inside a bounded `mare.sandbox` VM, with a live `above-editor` progress panel, optional background job tracking, and durable session records (`workflow/run-start`, `workflow/agent-start`, `workflow/agent-end`, `workflow/run-end`). See [plugins/workflow/README.md](../plugins/workflow/README.md).
 
-- **Category**: `agent`
-- **Injects**: `tools`, `task`, `bus` (follows optional `session`, `context`, `jobs`, `commands`, `ui`)
+- **Category**: `agent` (`provide = { "workflows" }`)
+- **Injects**: `tools`, `task`, `bus` (follows optional `session`, `context`, `jobs`, `commands`, `ui`, `subagent`)
 - **Tool**: `workflow` (or custom `tool_name`; registered unconditionally at startup so its name is reserved while disabled, with `/workflow on|off` or `tool_enabled = true` toggling availability; depth limit 1 rejects calls from child subagents)
   - Required: `script` (`string`, Lua ending with `return <json-value>`), `meta` (`{ name, description, when_to_use?, phases? }`, where `name` is lowercase kebab-case 1..64 chars matching `^[a-z][a-z0-9-]*$` with no consecutive `--` and no trailing `-`).
   - Optional: `args` (JSON object exposed as `args`), `run_in_background` (`boolean`, requires optional `jobs` service).
   - Script globals: `agent(prompt, opts?)`, `parallel(fns)`, `pipeline(items, stage1, ...)`, `phase(title)`, `log(msg)`, `args`, `json`. `setTimeout`, `clearTimeout`, and `sleep` are hidden from scripts.
 - **Command**: `/workflow [on|off|status]` (persists `workflow_enabled` in `state.json`)
+- **Service (`workflows`, `expose = "lua"`)**: `tool_name()` (`host` scope) — returns the currently registered workflow tool name captured when the plugin applied (not a pending un-reloaded `plugins.workflow.tool_name` option update).
 - **Bus events**: emits `workflow/changed`, `workflow/started`, `workflow/phase`, `workflow/log`, `workflow/agent-started`, `workflow/agent-completed`, and `workflow/completed` on `ctx.bus` with bus listener isolation.
 - **Options**:
   - Activation and naming: `tool_enabled` (`boolean`, default `false`), `tool_name` (`string`, default `"workflow"`), `provider` (`string`, default `"spawn"`).

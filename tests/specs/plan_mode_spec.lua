@@ -2675,7 +2675,7 @@ describe("plan-mode", function()
 			)
 
 			-- 3. Concurrent option/changed or reload/completed firing while options:get is in flight
-			--    must prevent stale value write-back via monotonic cache_gen.
+			--    must prevent stale value write-back AND retry so the current caller never gets a stale result.
 			local conc_wf = "stale_wf"
 			local conc_calls = 0
 			local conc_h
@@ -2699,30 +2699,53 @@ describe("plan-mode", function()
 					end,
 				},
 			})
-			-- First call returns stale value for the in-flight lookup, but must NOT cache "stale_wf".
+			-- On the very first vote call, the gate retries across both concurrent invalidations
+			-- and converges on "reloaded_wf" (never returning "stale_wf" or "fresh_wf").
 			expect.eq(
 				conc_h.gate.vote({ name = "stale_wf", arguments = {} }, { side_effect = "external" }).decision,
-				"deny"
+				"allow"
 			)
-			-- Second call re-queries instead of reading cached "stale_wf", hits concurrent reload/completed,
-			-- so it also must NOT cache "fresh_wf".
+			expect.eq(conc_calls, 3)
+			-- Subsequent calls hit the converged cache ("reloaded_wf") without re-querying options:get.
 			expect.eq(
 				conc_h.gate.vote({ name = "fresh_wf", arguments = {} }, { side_effect = "external" }).decision,
-				"deny"
+				"allow"
 			)
-			-- Third call resolves and caches "reloaded_wf", while "stale_wf" and "fresh_wf" revert to normal external.
 			expect.eq(
 				conc_h.gate.vote({ name = "reloaded_wf", arguments = {} }, { side_effect = "external" }).decision,
 				"deny"
 			)
+			expect.eq(conc_calls, 3)
+
+			-- Also verify immediate convergence to the post-invalidation name on a direct call for the new name.
+			local one_hop_wf = "before_hop"
+			local one_hop_calls = 0
+			local one_hop_h
+			one_hop_h = new_harness({
+				options_service = {
+					get = function()
+						one_hop_calls = one_hop_calls + 1
+						if one_hop_calls == 1 then
+							one_hop_wf = "after_hop"
+							one_hop_h.emit(
+								"option/changed",
+								{ name = "plugins.workflow.tool_name", value = "after_hop" }
+							)
+							return { ["plugins.workflow.tool_name"] = "before_hop" }
+						end
+						return { ["plugins.workflow.tool_name"] = one_hop_wf }
+					end,
+				},
+			})
+			local hop_deny = one_hop_h.gate.vote({ name = "after_hop", arguments = {} }, { side_effect = "external" })
+			expect.eq(hop_deny.decision, "deny")
+			expect.eq(hop_deny.reason, "Subagents cannot be spawned or steered in plan mode")
+			expect.eq(one_hop_calls, 2)
 			expect.eq(
-				conc_h.gate.vote({ name = "stale_wf", arguments = {} }, { side_effect = "external" }).decision,
+				one_hop_h.gate.vote({ name = "before_hop", arguments = {} }, { side_effect = "external" }).decision,
 				"allow"
 			)
-			expect.eq(
-				conc_h.gate.vote({ name = "fresh_wf", arguments = {} }, { side_effect = "external" }).decision,
-				"allow"
-			)
+			expect.eq(one_hop_calls, 2)
 
 			-- 4. Reload failure / busy divergence: config committed "renamed_wf", but live workflow service
 			--    still runs with registered "custom_wf" -> gate must follow active registered name ("custom_wf").
