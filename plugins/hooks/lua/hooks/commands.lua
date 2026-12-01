@@ -27,16 +27,18 @@ local function describe_command(cmd, state)
 			target = cmd.source_name,
 		}
 	end
-	local enabled = state.is_enabled(cmd) and "ON" or "OFF"
+	local is_en, state_err = state.is_enabled(cmd)
+	local enabled = is_en and "ON" or "OFF"
 	local trust = cmd.require_trust and (state.is_trusted(cmd) and "trusted" or "untrusted") or "auto"
 	local mode = cmd.runs_async and ", async" or ""
+	local state_note = state_err and ", state unreadable" or ""
 	local cur_hash = type(state.current_hash) == "function" and state.current_hash(cmd) or cmd.hash
 	local hash = (cur_hash or "unverified"):sub(1, 12)
 	return {
 		tag = enabled,
 		matcher = matcher,
-		status_meta = string.format("%s%s, sha256:%s", trust, mode, hash),
-		detail = string.format("%s | %s | sha256:%s", cmd.command, trust, hash),
+		status_meta = string.format("%s%s%s, sha256:%s", trust, mode, state_note, hash),
+		detail = string.format("%s | %s%s | sha256:%s", cmd.command, trust, state_note, hash),
 		target = cmd.command,
 	}
 end

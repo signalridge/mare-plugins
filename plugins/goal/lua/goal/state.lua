@@ -38,8 +38,11 @@ return function(ctx)
 		local same_session = owner_ref ~= nil and M.same(owner_ref, cur_owner)
 		local ok_r, recs, r_err = pcall(require("mare_lib").all_records, ctx.session, "goal/state")
 		if not ok_r or type(recs) ~= "table" then
-			local detail = not ok_r and tostring(recs) or tostring(r_err or "session records unavailable")
-			local failure = "Goal history unavailable: " .. detail
+			local raw_err = not ok_r and recs or r_err
+			local detail = (raw_err ~= nil and require("mare_lib").error_message(raw_err))
+				or raw_err
+				or "session records unavailable"
+			local failure = "Goal history unavailable: " .. tostring(detail)
 			if mare and type(mare.log) == "function" then
 				pcall(mare.log, "warn", failure)
 			end

@@ -555,6 +555,14 @@ describe("schedule durable delivery", function()
 
 		local mid_view = assert(domain.view(nil, nil, { id = t1.record.id }))
 		expect.eq(mid_view.reservation.phase, "submitting")
+		local saw_recovery = false
+		for _, ev in ipairs(env.events) do
+			if ev.name == "schedule/changed" and type(ev.payload) == "table" and ev.payload.source == "recovery" then
+				expect.eq(math.type(ev.payload.revision), "integer")
+				saw_recovery = true
+			end
+		end
+		expect.truthy(saw_recovery)
 
 		env.enqueue_behavior = nil
 		drive()
@@ -597,5 +605,41 @@ describe("schedule durable delivery", function()
 		expect.eq(ack_view.reservation, nil)
 		expect.eq(#ack_view.delivery_history.records, 1)
 		expect.eq(#env.enqueued_payloads, before_enqueues)
+
+		-- Case C: interrupted inside engine.acknowledge_batch after enqueue returned receipt.input_id
+		-- clears pending_owned_inputs via _pending_input_guard and reconciles cleanly.
+		local t3 = assert(domain.create(nil, nil, {
+			title = "Interrupted ack",
+			prompt = "Ping 3",
+			timing = { kind = "every", every_seconds = 60 },
+			target = { kind = "session", session_id = "sess-1" },
+		}))
+		local ack_entered_tx, ack_entered_rx = mare.task.channel()
+		local ack_gate_tx, ack_gate_rx = mare.task.channel()
+		local orig_ack_batch = env.engine.acknowledge_batch
+		env.engine.acknowledge_batch = function(...)
+			ack_entered_tx:send(true)
+			ack_gate_rx:recv()
+			return orig_ack_batch(...)
+		end
+		env.enqueue_behavior = function()
+			return { status = "queued", durable = true, input_id = "in-ack-abort", session_id = "sess-1" }
+		end
+		mare.task.select(function()
+			domain.run(nil, nil, { id = t3.record.id })
+		end, function()
+			ack_entered_rx:recv()
+			return "abort"
+		end)
+		ack_gate_rx:close()
+		env.engine.acknowledge_batch = orig_ack_batch
+		env.enqueue_behavior = nil
+
+		drive()
+		env.plan_active = true
+		expect.eq(env.listeners["agent/input-ready"]({ input_id = "in-ack-abort" }), nil)
+		env.plan_active = false
+		local c_view = assert(domain.view(nil, nil, { id = t3.record.id }))
+		expect.eq(c_view.reservation, nil)
 	end)
 end)

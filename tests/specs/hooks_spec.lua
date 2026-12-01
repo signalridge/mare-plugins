@@ -1791,5 +1791,59 @@ describe("hooks", function()
 		local en2, en2_err = st.is_enabled(cmd)
 		expect.eq(en2, false)
 		expect.truthy(en2_err)
+
+		-- /hooks status surfaces state-unreadable indicator alongside [OFF].
+		local status_res = S.commands_reg.hooks.run("status")
+		expect.eq(status_res.status, "completed")
+		expect.truthy(status_res.summary:find("[OFF]", 1, true))
+		expect.truthy(status_res.summary:find("state unreadable", 1, true))
+
+		-- Malformed non-table st.hooks in valid JSON fails closed on update too.
+		mare.state = {
+			read = function()
+				return { hooks = "corrupt-not-table" }
+			end,
+			update = function(fn)
+				return fn({ hooks = "corrupt-not-table" })
+			end,
+		}
+		local en_bad, en_bad_err = st.is_enabled(cmd)
+		expect.eq(en_bad, false)
+		expect.truthy(en_bad_err)
+		local set_bad, set_bad_err = st.set_enabled(cmd, true)
+		expect.eq(set_bad, nil)
+		expect.truthy(set_bad_err)
+
+		-- st.trust(cmd, true), st.is_trusted(cmd), ensure_trusted("remember"), and /hooks trust fail closed on state error.
+		mare.state = {
+			read = function()
+				return nil, "corrupt state.json"
+			end,
+			update = function()
+				error("corrupt state.json: not overwritten", 0)
+			end,
+		}
+		local trust_cmd = {
+			id = "hook-trust-fail",
+			label = "hook-trust-fail",
+			event = "PreToolUse",
+			command = "echo hi",
+			require_trust = true,
+			hash = "abcdef0123456789abcdef0123456789",
+			declaration_hash = "abcdef0123456789abcdef0123456789",
+		}
+		local st_trust = st_mod.new()
+		local trust_ok, trust_err = st_trust.trust(trust_cmd, true)
+		expect.eq(trust_ok, false)
+		expect.truthy(trust_err)
+		expect.eq(st_trust.is_trusted(trust_cmd), false)
+		expect.eq(S.commands_reg.hooks.run("trust 1").status, "rejected")
+		S.select_fn = function()
+			return 1
+		end
+		local ens_ok, ens_err = st_trust.ensure_trusted(trust_cmd)
+		expect.eq(ens_ok, false)
+		expect.truthy(ens_err)
+		expect.eq(st_trust.is_trusted(trust_cmd), false)
 	end)
 end)

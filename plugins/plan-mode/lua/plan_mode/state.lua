@@ -108,10 +108,13 @@ return function(ctx, changed)
 	local function load_committed()
 		local ok, records, err = pcall(require("mare_lib").all_records, ctx.session, "plan-mode/state")
 		if not ok then
-			return nil, tostring(records)
+			return nil, tostring(require("mare_lib").error_message(records) or records)
 		end
 		if type(records) ~= "table" then
-			return nil, tostring(err or "plan mode session history is unavailable")
+			local detail = (err ~= nil and require("mare_lib").error_message(err))
+				or err
+				or "plan mode session history is unavailable"
+			return nil, tostring(detail)
 		end
 		return project(records)
 	end

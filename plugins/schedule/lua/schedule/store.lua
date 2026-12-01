@@ -341,6 +341,10 @@ return function(ctx, cfg)
 		task.involved_session_ids[#task.involved_session_ids + 1] = session_id
 	end
 
+	function store.revision()
+		return last_seen_revision or 0
+	end
+
 	if require("mare_lib").callable(ctx.on) then
 		ctx:on("app/shutdown", function()
 			store.drain_notices()

@@ -244,10 +244,14 @@ function M.reconstruct(session)
 	local function fetch(kind)
 		local ok, list, err = pcall(require("mare_lib").all_records, session, kind)
 		if not ok then
-			return nil, ("failed to load %s records: %s"):format(kind, tostring(list))
+			local detail = require("mare_lib").error_message(list) or list
+			return nil, ("failed to load %s records: %s"):format(kind, tostring(detail))
 		end
 		if type(list) ~= "table" then
-			return nil, ("failed to load %s records: %s"):format(kind, tostring(err or "session records unavailable"))
+			local detail = (err ~= nil and require("mare_lib").error_message(err))
+				or err
+				or "session records unavailable"
+			return nil, ("failed to load %s records: %s"):format(kind, tostring(detail))
 		end
 		return list
 	end

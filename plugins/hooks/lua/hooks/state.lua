@@ -24,9 +24,18 @@ local function update_persisted(fn)
 		return true
 	end
 	local ok, err = pcall(mare.state.update, function(st)
-		st.hooks = type(st.hooks) == "table" and st.hooks or {}
-		st.hooks.disabled = type(st.hooks.disabled) == "table" and st.hooks.disabled or {}
-		st.hooks.trusted = type(st.hooks.trusted) == "table" and st.hooks.trusted or {}
+		if st.hooks ~= nil and type(st.hooks) ~= "table" then
+			error("invalid persisted hooks state", 0)
+		end
+		st.hooks = st.hooks or {}
+		if st.hooks.disabled ~= nil and type(st.hooks.disabled) ~= "table" then
+			error("invalid persisted hooks.disabled state", 0)
+		end
+		st.hooks.disabled = st.hooks.disabled or {}
+		if st.hooks.trusted ~= nil and type(st.hooks.trusted) ~= "table" then
+			error("invalid persisted hooks.trusted state", 0)
+		end
+		st.hooks.trusted = st.hooks.trusted or {}
 		fn(st.hooks)
 		return st
 	end)
@@ -175,7 +184,6 @@ function M.new()
 	end
 
 	local function save_trust_hash(cmd, persist, effective_hash)
-		session_trusted[cmd.id] = effective_hash
 		if persist then
 			local ok, err = update_persisted(function(hooks)
 				hooks.trusted[cmd.id] = effective_hash
@@ -185,6 +193,7 @@ function M.new()
 				return false, err
 			end
 		end
+		session_trusted[cmd.id] = effective_hash
 		return true
 	end
 
@@ -211,7 +220,10 @@ function M.new()
 		if not effective_hash then
 			return false, fp_err or "plugin content verification failed"
 		end
-		save_trust_hash(cmd, persist, effective_hash)
+		local saved, err = save_trust_hash(cmd, persist, effective_hash)
+		if not saved then
+			return false, err or "failed to save hook trust state"
+		end
 		return true, effective_hash
 	end
 
@@ -252,7 +264,10 @@ function M.new()
 					if post_hash ~= effective_hash then
 						return false, "plugin contents changed during trust confirmation"
 					end
-					save_trust_hash(cmd, index == 1, post_hash)
+					local saved, save_err = save_trust_hash(cmd, index == 1, post_hash)
+					if not saved then
+						return false, "failed to save hook trust state: " .. tostring(save_err or "state update failed")
+					end
 					return true, nil, post_hash
 				end
 			end

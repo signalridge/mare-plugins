@@ -686,8 +686,11 @@ function M.create(ctx, cfg, svc, on_change)
 			if not (mare and mare.mode == "child") and sess and require("mare_lib").callable(sess.list_records) then
 				local ok_r, recs, j_err = pcall(require("mare_lib").all_records, sess, "team/task")
 				if not ok_r or type(recs) ~= "table" then
-					local detail = not ok_r and tostring(recs) or tostring(j_err or "session records unavailable")
-					S.fault = "Failed to load team journal: " .. detail
+					local raw_err = not ok_r and recs or j_err
+					local detail = (raw_err ~= nil and require("mare_lib").error_message(raw_err))
+						or raw_err
+						or "session records unavailable"
+					S.fault = "Failed to load team journal: " .. tostring(detail)
 					if not same_session then
 						S.board = board_mod.new_board()
 						S.journal_flushed_seq = 0

@@ -328,7 +328,8 @@ return function(ctx, domain, engine, plan_mode_of)
 			__close = function()
 				set_in_flight(tasks, false)
 				if not settled and ctx.bus and type(ctx.bus.emit) == "function" then
-					pcall(ctx.bus.emit, ctx.bus, "schedule/changed", { source = "recovery" })
+					local rev = type(engine.revision) == "function" and engine.revision() or 0
+					pcall(ctx.bus.emit, ctx.bus, "schedule/changed", { revision = rev, source = "recovery" })
 				end
 			end,
 		})
