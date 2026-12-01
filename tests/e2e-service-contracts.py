@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify all 11 service-providing plugins load cleanly in mare and execute real service calls."""
+"""Verify all 12 service-providing plugins load cleanly in mare and execute real service calls."""
 
 import json
 import os
@@ -21,6 +21,7 @@ SERVICE_PLUGINS = [
     ("team", "team"),
     ("terminals", "terminals"),
     ("todo", "todo"),
+    ("workflow", "workflows"),
 ]
 
 FAULT_PLUGIN_LUA = r"""
@@ -220,6 +221,14 @@ return {
             assert(type(ctx:get("todo")) == "table", "missing ctx.todo")
             local snap = ctx:get("todo"):snapshot()
             assert(type(snap) == "table", "unexpected todo.snapshot")
+        end)
+        check("workflows", "active", function()
+            assert(type(ctx:get("workflows")) == "table", "missing ctx.workflows")
+            local tname = ctx:get("workflows"):tool_name()
+            assert(type(tname) == "string" and tname == "workflow", "unexpected workflows.tool_name: " .. tostring(tname))
+            local ok_extra, err_extra = pcall(ctx:get("workflows").tool_name, ctx:get("workflows"), "unexpected_extra_arg")
+            assert(not ok_extra and tostring(err_extra):find("invalid_arguments", 1, true),
+                "typed contract guard did not reject extra arg on workflows.tool_name: " .. tostring(err_extra))
         end)
 
             local f = assert(io.open(report_path, "w"))

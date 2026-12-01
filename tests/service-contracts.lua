@@ -1,4 +1,4 @@
--- Service contract validation on all 11 service-providing plugins.
+-- Service contract validation on all 12 service-providing plugins.
 -- Self-authored contract validation test.
 
 local SERVICE_PLUGINS = {
@@ -13,6 +13,7 @@ local SERVICE_PLUGINS = {
 	{ dir = "team", service = "team" },
 	{ dir = "terminals", service = "terminals" },
 	{ dir = "todo", service = "todo" },
+	{ dir = "workflow", service = "workflows" },
 }
 
 local VALID_EXPOSE = { lua = true, both = true }

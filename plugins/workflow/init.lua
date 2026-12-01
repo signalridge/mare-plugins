@@ -4,6 +4,26 @@ local PROMPT_GUIDANCE =
 return {
 	name = "workflow",
 	tags = {},
+	provide = { "workflows" },
+	contracts = {
+		workflows = {
+			doc = "Workflow orchestration tool registration state.",
+			methods = {
+				tool_name = {
+					doc = "Return the currently registered workflow orchestration tool name.",
+					expose = "lua",
+					scope = "host",
+					params = {
+						type = "object",
+						properties = {},
+						additionalProperties = false,
+					},
+					order = {},
+					result = { type = "string" },
+				},
+			},
+		},
+	},
 	inject = { "tools", "task", "bus" },
 	config_schema = {
 		tool_enabled = {
@@ -196,7 +216,8 @@ return {
 			return true
 		end
 
-		ctx.tools:register(cfg.tool_name, {
+		local registered_tool_name = cfg.tool_name
+		ctx.tools:register(registered_tool_name, {
 			snippet = "Run a deterministic Lua multi-agent orchestration script",
 			description = "Execute a Lua orchestration script that fans out work to child subagents via agent(prompt, opts), pipeline(items, ...), parallel(fns), phase(title), log(msg), and args. End the script with `return <json-value>`.",
 			allow_nested = false,
@@ -337,6 +358,12 @@ return {
 				pcall(panel.invalidate)
 			end
 		end)
+
+		require("mare_lib").service(ctx, "workflows", {
+			tool_name = function()
+				return registered_tool_name
+			end,
+		})
 
 		summary.rebuild()
 		publish_enabled(nil)

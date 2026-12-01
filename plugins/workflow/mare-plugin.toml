@@ -10,3 +10,4 @@ license = "MIT"
 tools = ["workflow"]
 commands = ["/workflow"]
 hooks = ["session/loaded", "session/changed", "option/changed"]
+services = ["workflows"]

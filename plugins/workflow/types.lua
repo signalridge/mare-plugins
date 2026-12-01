@@ -1,6 +1,16 @@
 ---@meta
 -- Public LuaLS type annotations for the `workflow` plugin.
 
+---@class mare.Ctx
+---@field workflows? mare.WorkflowService
+
+---@class mare.WorkflowService
+local Workflow = {}
+
+--- Return the currently registered workflow orchestration tool name.
+---@return string
+function Workflow:tool_name() end
+
 ---@class mare.WorkflowPanelConfig
 ---@field layout? "grid"|"list"
 ---@field max_height? number Fraction of terminal height (default 0.33)

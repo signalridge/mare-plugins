@@ -81,32 +81,75 @@ local function is_allowed_tool(list, name)
 	return table.find(list, name) ~= nil
 end
 
-return function(cfg, state, options_of, ctx)
+local function normalize_workflow_tool(name)
+	if type(name) == "string" and not name:match("^%s*$") then
+		return name
+	end
+	return "workflow"
+end
+
+return function(cfg, state, options_of, ctx, workflow_of)
+	local lib = require("mare_lib")
+	local cache_gen = 0
 	local cached_workflow_tool
 
-	if ctx and type(ctx.on) == "function" then
+	local function invalidate_workflow_tool()
+		cache_gen = cache_gen + 1
+		cached_workflow_tool = nil
+	end
+
+	if ctx and lib.callable(ctx.on) then
 		ctx:on("option/changed", function(ev)
-			if not ev or ev.key == "plugins.workflow.tool_name" or ev.key == "plugins.workflow" then
-				cached_workflow_tool = nil
+			if type(ev) == "table" and (ev.name == "plugins.workflow.tool_name" or ev.name == "plugins.workflow") then
+				invalidate_workflow_tool()
 			end
+		end)
+		ctx:on("reload/completed", function()
+			invalidate_workflow_tool()
 		end)
 	end
 
-	local function workflow_tool_name()
-		if cached_workflow_tool then
-			return cached_workflow_tool
-		end
-		local resolved = "workflow"
-		local opts = type(options_of) == "function" and options_of() or nil
-		if opts and type(opts.get) == "function" then
-			local ok, values = pcall(opts.get, opts, { keys = { "plugins.workflow.tool_name" } })
-			local name = ok and type(values) == "table" and values["plugins.workflow.tool_name"]
-			if type(name) == "string" and name ~= "" then
-				resolved = name
+	local function live_workflow_tool_name()
+		local wf = lib.callable(workflow_of) and workflow_of() or nil
+		if wf and lib.callable(wf.tool_name) then
+			local ok, name = pcall(wf.tool_name, wf)
+			if ok and type(name) == "string" and not name:match("^%s*$") then
+				return name
 			end
 		end
-		cached_workflow_tool = resolved
-		return resolved
+		return nil
+	end
+
+	local function workflow_tool_name()
+		local live = live_workflow_tool_name()
+		if live then
+			return live
+		end
+		for _ = 1, 4 do
+			if cached_workflow_tool then
+				return cached_workflow_tool
+			end
+			local opts = lib.callable(options_of) and options_of() or nil
+			if not (opts and lib.callable(opts.get)) then
+				return live_workflow_tool_name() or "workflow"
+			end
+			local gen = cache_gen
+			local ok, values = pcall(opts.get, opts, { "plugins.workflow.tool_name" })
+			if ok and type(values) == "table" then
+				local resolved = normalize_workflow_tool(values["plugins.workflow.tool_name"])
+				if gen == cache_gen then
+					cached_workflow_tool = resolved
+					return resolved
+				end
+			elseif gen == cache_gen then
+				return live_workflow_tool_name() or "workflow"
+			end
+			live = live_workflow_tool_name()
+			if live then
+				return live
+			end
+		end
+		return cached_workflow_tool or live_workflow_tool_name() or "workflow"
 	end
 
 	--- Policy vote for `tool/before` following the plan-mode precedence order.

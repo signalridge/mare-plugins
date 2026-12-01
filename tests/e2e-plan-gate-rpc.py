@@ -39,11 +39,14 @@ def widget_text(node):
     return "\n".join(parts) if parts else None
 
 
-def prepare_sandbox(root, init_lua):
+def prepare_sandbox(root, init_lua, include_workflow=False, probe_lua=None):
     package = root / "package"
     (package / "plugins").mkdir(parents=True)
     shutil.copy(repo / "mare-plugin.toml", package)
-    for source in (repo / "plugins/plan-mode", repo / "tests/fixtures/plan-mode-probe"):
+    sources = [repo / "plugins/plan-mode", repo / "tests/fixtures/plan-mode-probe"]
+    if include_workflow:
+        sources.append(repo / "plugins/workflow")
+    for source in sources:
         shutil.copytree(source, package / "plugins" / source.name)
 
     def git(*args):
@@ -58,7 +61,8 @@ def prepare_sandbox(root, init_lua):
     plugins_dir.mkdir(parents=True)
     (config / "init.lua").write_text(init_lua.format(package=package.as_uri()), encoding="utf-8")
     (plugins_dir / "gate-rpc-probe.lua").write_text(
-        """local exec_count = 0
+        probe_lua
+        or """local exec_count = 0
 return {
 \tname = "gate-rpc-probe",
 \tinject = { "tools" },
@@ -80,8 +84,8 @@ return {
     )
 
 
-def open_rpc_session(root, init_lua, script_turns):
-    prepare_sandbox(root, init_lua)
+def open_rpc_session(root, init_lua, script_turns, include_workflow=False, probe_lua=None):
+    prepare_sandbox(root, init_lua, include_workflow=include_workflow, probe_lua=probe_lua)
     script = root / "script.json"
     script.write_text(json.dumps(script_turns), encoding="utf-8")
     env = dict(
@@ -318,7 +322,128 @@ def main():
         finally:
             close()
 
-    print("mare-plugins: plan-mode RPC approval chain (allow_session + in-plan repeat + persistent allow) passed")
+    # Scenario D: Workflow tool_name gate under default settings (startup default, startup custom, and live rename)
+    wf_args = {
+        "meta": {"name": "gate-wf", "description": "Verify plan-mode workflow gate"},
+        "script": "return 1",
+    }
+    turns_d1 = [
+        {"tool_calls": [{"name": "workflow", "arguments": wf_args}]},
+        {"text": "wf-default-denied"},
+        {"tool_calls": [{"name": "renamed_wf", "arguments": wf_args}]},
+        {"text": "wf-renamed-denied"},
+    ]
+    with tempfile.TemporaryDirectory(prefix="mare-plan-gate-rpc-wf-default-") as d4:
+        call, plan_active, run_prompt, approvals, results, plan_records, plan_widgets, close = open_rpc_session(
+            pathlib.Path(d4),
+            (
+                'mare.setup {{model="faux/echo"}}\n'
+                'mare.plugins.add {{{{"test/plan",url="{package}"}}}}\n'
+                'mare.plugin("workflow", {{ tool_enabled = true }})\n'
+            ),
+            turns_d1,
+            include_workflow=True,
+        )
+        try:
+            cmd_res = call("commands.run", {"line": "/plan on"})
+            assert isinstance(cmd_res, dict), cmd_res
+            assert plan_active()
+
+            run_prompt("default workflow denied in plan mode")
+            assert len(approvals) == 0, approvals
+            assert len(results) == 1 and results[0]["tool"] == "workflow", results
+            assert results[0]["is_error"] and "Subagents cannot be spawned or steered in plan mode" in results[0]["text"], results[0]
+
+            sid = call("status.get", {})["session"]["session_id"]
+            call("options.set", {"session_id": sid, "values": {"plugins.workflow.tool_name": "renamed_wf"}})
+            run_prompt("live renamed workflow denied in plan mode")
+            assert len(approvals) == 0, approvals
+            assert len(results) == 2 and results[1]["tool"] == "renamed_wf", results
+            assert results[1]["is_error"] and "Subagents cannot be spawned or steered in plan mode" in results[1]["text"], results[1]
+        finally:
+            close()
+
+    turns_d2 = [
+        {"tool_calls": [{"name": "custom_wf", "arguments": wf_args}]},
+        {"text": "wf-custom-denied"},
+        {"tool_calls": [{"name": "workflow", "arguments": {}}]},
+        {"text": "non-active-workflow-external-allowed"},
+        {"tool_calls": [{"name": "renamed_wf", "arguments": wf_args}]},
+        {"text": "wf-custom-renamed-denied"},
+        {"tool_calls": [{"name": "custom_wf", "arguments": {}}]},
+        {"text": "old-custom-wf-external-allowed"},
+    ]
+    ext_workflow_probe = """local old_registered = false
+return {
+\tname = "gate-rpc-probe",
+\tinject = { "tools" },
+\tapply = function(ctx)
+\t\tctx.tools:register("workflow", {
+\t\t\tdescription = "External probe tool occupying old default name",
+\t\t\tside_effect = "external",
+\t\t\tparameters = { type = "object", properties = {} },
+\t\t\texecute = function()
+\t\t\t\treturn "ext-workflow-ran"
+\t\t\tend,
+\t\t})
+\t\tctx:inject({ "workflows" }, function(sub)
+\t\t\tif not old_registered and sub.workflows:tool_name() ~= "custom_wf" then
+\t\t\t\told_registered = true
+\t\t\t\tctx.tools:register("custom_wf", {
+\t\t\t\t\tdescription = "External probe tool occupying old custom name after reload",
+\t\t\t\t\tside_effect = "external",
+\t\t\t\t\tparameters = { type = "object", properties = {} },
+\t\t\t\t\texecute = function()
+\t\t\t\t\t\treturn "ext-old-custom-wf-ran"
+\t\t\t\t\tend,
+\t\t\t\t})
+\t\t\tend
+\t\tend)
+\tend,
+}
+"""
+    with tempfile.TemporaryDirectory(prefix="mare-plan-gate-rpc-wf-custom-") as d5:
+        call, plan_active, run_prompt, approvals, results, plan_records, plan_widgets, close = open_rpc_session(
+            pathlib.Path(d5),
+            (
+                'mare.setup {{model="faux/echo"}}\n'
+                'mare.plugins.add {{{{"test/plan",url="{package}"}}}}\n'
+                'mare.plugin("workflow", {{ tool_enabled = true, tool_name = "custom_wf" }})\n'
+            ),
+            turns_d2,
+            include_workflow=True,
+            probe_lua=ext_workflow_probe,
+        )
+        try:
+            cmd_res = call("commands.run", {"line": "/plan on"})
+            assert isinstance(cmd_res, dict), cmd_res
+            assert plan_active()
+
+            run_prompt("startup custom workflow denied in plan mode")
+            assert len(approvals) == 0, approvals
+            assert len(results) == 1 and results[0]["tool"] == "custom_wf", results
+            assert results[0]["is_error"] and "Subagents cannot be spawned or steered in plan mode" in results[0]["text"], results[0]
+
+            run_prompt("non-active default name classified as normal external")
+            assert len(approvals) == 0, approvals
+            assert len(results) == 2 and results[1]["tool"] == "workflow", results
+            assert not results[1]["is_error"] and results[1]["text"] == "ext-workflow-ran", results[1]
+
+            sid = call("status.get", {})["session"]["session_id"]
+            call("options.set", {"session_id": sid, "values": {"plugins.workflow.tool_name": "renamed_wf"}})
+            run_prompt("renamed custom workflow denied in plan mode")
+            assert len(approvals) == 0, approvals
+            assert len(results) == 3 and results[2]["tool"] == "renamed_wf", results
+            assert results[2]["is_error"] and "Subagents cannot be spawned or steered in plan mode" in results[2]["text"], results[2]
+
+            run_prompt("old custom workflow name reverts to normal external after reload")
+            assert len(approvals) == 0, approvals
+            assert len(results) == 4 and results[3]["tool"] == "custom_wf", results
+            assert not results[3]["is_error"] and results[3]["text"] == "ext-old-custom-wf-ran", results[3]
+        finally:
+            close()
+
+    print("mare-plugins: plan-mode RPC approval chain (allow_session + in-plan repeat + persistent allow + workflow tool_name) passed")
 
 
 if __name__ == "__main__":

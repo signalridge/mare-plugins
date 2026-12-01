@@ -55,7 +55,7 @@ describe("workflow", function()
 	end)
 
 	it("toggles /workflow on|off via state.json, updates prompt guidance and events", function()
-		local tools, commands, sections, emitted = {}, {}, {}, {}
+		local tools, commands, sections, emitted, services, events = {}, {}, {}, {}, {}, {}
 		local invalidations = 0
 		local ctx = {
 			tools = {
@@ -93,7 +93,13 @@ describe("workflow", function()
 			emit = function(_, name, payload)
 				emitted[#emitted + 1] = { name = name, payload = payload }
 			end,
-			on = function() end,
+			on = function(_, ev, fn)
+				events[ev] = events[ev] or {}
+				events[ev][#events[ev] + 1] = fn
+			end,
+			provide = function(_, name, impl)
+				services[name] = impl
+			end,
 			spawn = function(_, fn)
 				return mare.task.spawn(fn)
 			end,
@@ -102,6 +108,13 @@ describe("workflow", function()
 		wf_plugin.apply(ctx, support.default_config(wf_plugin))
 
 		expect.truthy(tools.workflow)
+		expect.truthy(services.workflows)
+		expect.eq(services.workflows:tool_name(), "workflow")
+		-- An un-reloaded option/changed for tool_name updates cfg without changing the registered tool name.
+		for _, fn in ipairs(events["option/changed"] or {}) do
+			fn({ name = "plugins.workflow.tool_name", value = "pending_wf" })
+		end
+		expect.eq(services.workflows:tool_name(), "workflow")
 		expect.eq(tools.workflow.enabled(), false)
 		expect.eq(sections["workflow:guidance"].text(), nil)
 		expect.eq(emitted[#emitted].name, "workflow/changed")

@@ -73,7 +73,7 @@ mare.plugins.add {
 | [`todo`](plugins/todo/README.md) | `/todos`、`todo_write` | 会话任务清单，带变更 diff、可折叠进度面板与 `plan-mode` 互斥保护。 |
 | [`tool-spill`](plugins/tool-spill/README.md) | `read_spill`、`tool/result` | 自动保存超长工具输出并返回可分页读取的恢复句柄。 |
 | [`toolbelt`](plugins/toolbelt/README.md) | `grep`、`find`、`code_search`、`doc_search` | 封装已安装的只读搜索工具 `rg`、`fd`、`ast-grep`（`sg`）与 `rga`。 |
-| [`workflow`](plugins/workflow/README.md) | `/workflow`、`workflow` | 沙箱 VM 内的确定性 Lua 多智能体编排，带实时进度面板与 `/resume` 历史。 |
+| [`workflow`](plugins/workflow/README.md) | `/workflow`、`workflow`、`workflows` 服务 | 沙箱 VM 内的确定性 Lua 多智能体编排，带实时进度面板与 `/resume` 历史。 |
 
 ## 主题
 
