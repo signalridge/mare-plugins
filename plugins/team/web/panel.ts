@@ -284,8 +284,10 @@ export async function mountTeamPanel(ctx: MarePanelContext) {
                     el("span", { className: `badge ${st.cls}`, text: st.text }),
                   ]),
                 ]),
-                task.description ? el("div", { className: "muted", text: task.description }) : null,
-                el("div", { className: "row" }, [
+                task.description
+                  ? el("div", { key: `task-desc:${task.id}`, className: "muted", text: task.description })
+                  : null,
+                el("div", { key: `task-meta:${task.id}`, className: "row" }, [
                   el("div", { className: "row-wrap muted mono" }, [
                     task.owner && el("span", { text: `@${task.owner}` }),
                     leaseLabel !== null &&

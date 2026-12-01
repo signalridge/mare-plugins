@@ -276,12 +276,20 @@ export async function mountSchedulePanel(ctx: MarePanelContext) {
           ]),
         );
       }
+      const showDurable = activeTab === "all" || activeTab === "durable";
+      const showLoops = activeTab === "all" || activeTab === "loops";
       if (refreshError) {
         bodyChildren.push(el("div", { key: "refresh-error", className: "error-banner", text: refreshError }));
       }
-
-      const showDurable = activeTab === "all" || activeTab === "durable";
-      const showLoops = activeTab === "all" || activeTab === "loops";
+      if (snapshot.truncated === true && (!showDurable || !isDurableTruncated)) {
+        bodyChildren.push(
+          el("div", {
+            key: "snapshot-truncated",
+            className: "card muted",
+            text: "Schedule snapshot truncated to fit panel budget.",
+          }),
+        );
+      }
 
       if (showDurable) {
         bodyChildren.push(el("div", { key: "durable-label", className: "section-label", text: "Durable Schedules" }));

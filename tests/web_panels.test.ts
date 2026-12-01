@@ -5,6 +5,7 @@ import {
   MARE_PANEL_PROTOCOL,
   MARE_PANEL_VERSION,
   buildPanelEntryUrl,
+  formatRelativeTimeMs,
   mountPanel,
   type MarePanelContext,
   type PanelMountFn,
@@ -1264,6 +1265,326 @@ describe("@mare-web/panel-sdk and official web panels", () => {
       dom.restore();
     }
   });
+
+  test("patchChildren preserves child scrollTop and focus when preceding notice or banner is dismissed", async () => {
+    const dom = installMockDom();
+    const controller = new AbortController();
+    let failInspect = true;
+    const mockCtx: MarePanelContext = {
+      binding: {
+        scope: "session",
+        plugin: "terminals",
+        panel_id: "sessions",
+        instance_id: "inst-patch-scroll",
+        mount_generation: "gen-1",
+        session_id: "sess-1",
+        session_epoch: "epoch-1",
+      },
+      methods: ["terminals.snapshot", "terminals.inspect", "terminals.signal"],
+      theme: null,
+      signal: controller.signal,
+      releaseFocus() {},
+      call: async (method) => {
+        if (method === "terminals.snapshot") {
+          return {
+            sessions: [
+              {
+                session_id: "term-1",
+                type: "pty",
+                name: "build",
+                status: "running",
+                retired: false,
+                screen: "viewport line",
+                view_truncated: true,
+              },
+            ],
+            backends: ["pty"],
+            max_sessions: 4,
+          };
+        }
+        if (method === "terminals.inspect") {
+          if (failInspect) throw new Error("temporary inspect failure");
+          return {
+            session_id: "term-1",
+            status: "running",
+            text: "line-1\nline-2\nline-3",
+            line_begin: 1,
+            line_end: 3,
+            total_lines: 3,
+            truncated: false,
+          };
+        }
+        throw new Error(`unexpected ${method}`);
+      },
+      onThemeChange: () => () => {},
+    };
+
+    try {
+      const cleanup = await mountTerminalsPanel(mockCtx);
+      try {
+        await new Promise((r) => setTimeout(r, 20));
+        // Trigger detail-error banner above session cards and output card.
+        const inspectBtn = dom.walkNodes().find((n) => n.tagName === "button" && n.textContent === "Inspecting")!;
+        inspectBtn.click();
+        await new Promise((r) => setTimeout(r, 20));
+
+        const dismissBtn = dom.walkNodes().find((n) => n.tagName === "button" && n.textContent === "Dismiss");
+        expect(dismissBtn).toBeDefined();
+
+        const preBefore = dom.walkNodes().find((n) => n.tagName === "pre")!;
+        preBefore.scrollTop = 120;
+        const signalBtn = dom
+          .walkNodes()
+          .find((n) => n.tagName === "button" && n.textContent === "SIGINT (^C)")!;
+        signalBtn.focus();
+        expect(dom.getActiveElement()).toBe(signalBtn);
+        expect(dom.walkNodes().map(dom.textOf).join("\n")).toContain("viewport snapshot (truncated)");
+
+        // Dismiss preceding error-banner: output card & pre must NOT be re-inserted!
+        dismissBtn!.click();
+        await new Promise((r) => setTimeout(r, 20));
+
+        const preAfter = dom.walkNodes().find((n) => n.tagName === "pre")!;
+        expect(preAfter).toBe(preBefore);
+        expect(preAfter.scrollTop).toBe(120);
+        expect(dom.getActiveElement()).toBe(signalBtn);
+      } finally {
+        controller.abort();
+        cleanup();
+      }
+    } finally {
+      dom.restore();
+    }
+  });
+
+  test("team panel keeps release button focused when task description appears or disappears", async () => {
+    const dom = installMockDom();
+    const controller = new AbortController();
+    let showDescription = true;
+    const mockCtx: MarePanelContext = {
+      binding: {
+        scope: "session",
+        plugin: "team",
+        panel_id: "team",
+        instance_id: "inst-team-focus",
+        mount_generation: "gen-1",
+        session_id: "sess-1",
+        session_epoch: "epoch-1",
+      },
+      methods: ["team.snapshot", "team.release_lease"],
+      theme: null,
+      signal: controller.signal,
+      releaseFocus() {},
+      call: async (method) => {
+        if (method === "team.snapshot") {
+          return {
+            now_ms: 10_000,
+            truncated: false,
+            counts: { pending: 0, in_progress: 1, completed: 0, failed: 0, total: 1 },
+            members: [],
+            tasks: [
+              {
+                id: "t1",
+                title: "Implement fix",
+                description: showDescription ? "initial description" : "",
+                priority: "high",
+                status: "in_progress",
+                owner: "worker-1",
+                lease_expires_at_ms: 10_500,
+                unresolved_blockers: [],
+                blocks: [],
+                notes: [],
+              },
+            ],
+          };
+        }
+        throw new Error(`unexpected ${method}`);
+      },
+      onThemeChange: () => () => {},
+    };
+
+    try {
+      const cleanup = await mountTeamPanel(mockCtx);
+      try {
+        await new Promise((r) => setTimeout(r, 20));
+        const releaseBtn = dom
+          .walkNodes()
+          .find((n) => n.tagName === "button" && n.textContent === "Release lease")!;
+        releaseBtn.focus();
+        expect(dom.getActiveElement()).toBe(releaseBtn);
+        expect(dom.walkNodes().map(dom.textOf).join("\n")).toContain("lease now");
+
+        showDescription = false;
+        const refreshBtn = dom.walkNodes().find((n) => n.tagName === "button" && n.textContent === "Refresh")!;
+        refreshBtn.click();
+        await new Promise((r) => setTimeout(r, 20));
+
+        const releaseAfter = dom
+          .walkNodes()
+          .find((n) => n.tagName === "button" && n.textContent === "Release lease")!;
+        expect(releaseAfter).toBe(releaseBtn);
+        expect(dom.getActiveElement()).toBe(releaseBtn);
+      } finally {
+        controller.abort();
+        cleanup();
+      }
+    } finally {
+      dom.restore();
+    }
+  });
+
+  test("mountPanel settles cleanly without unhandledRejection when parentWindow.postMessage throws", async () => {
+    const entryUrl = buildPanelEntryUrl(
+      "https://localhost:4321/plugins/todo/index.html",
+      "0123456789abcdef0123456789abcdef",
+      "https://localhost:4321",
+    );
+    const fakeLocation = {
+      hash: new URL(entryUrl).hash,
+      pathname: "/plugins/todo/index.html",
+      search: "",
+    };
+    const fakeHistory = {
+      replaceState() {
+        fakeLocation.hash = "";
+      },
+    };
+    const fakeParentWindow = {
+      postMessage() {
+        throw new Error("DataCloneError: MessagePort transfer failed");
+      },
+    };
+    const fakeWindow = {
+      location: fakeLocation,
+      history: fakeHistory,
+      parent: fakeParentWindow,
+      top: fakeParentWindow,
+      MessageChannel,
+      addEventListener() {},
+      removeEventListener() {},
+    } as unknown as Window;
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      await expect(
+        mountPanel(() => () => {}, {
+          windowObj: fakeWindow,
+          parentWindow: fakeParentWindow,
+        }),
+      ).rejects.toThrow("DataCloneError");
+      await new Promise((r) => setTimeout(r, 20));
+      expect(unhandled).toHaveLength(0);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  test("workflow and schedule panels surface truncation notices and formatRelativeTimeMs handles sub-second diffs", async () => {
+    expect(formatRelativeTimeMs(9500, 10000)).toBe("now");
+    expect(formatRelativeTimeMs(10000, 10000)).toBe("now");
+    expect(formatRelativeTimeMs(10500, 10000)).toBe("now");
+    expect(formatRelativeTimeMs(8000, 10000)).toBe("2s ago");
+    expect(formatRelativeTimeMs(12000, 10000)).toBe("in 2s");
+
+    const dom = installMockDom();
+    const controller = new AbortController();
+    const wfCtx: MarePanelContext = {
+      binding: {
+        scope: "session",
+        plugin: "workflow",
+        panel_id: "workflow",
+        instance_id: "inst-wf-trunc",
+        mount_generation: "gen-1",
+        session_id: "sess-1",
+        session_epoch: "epoch-1",
+      },
+      methods: ["workflows.snapshot", "workflows.inspect"],
+      theme: null,
+      signal: controller.signal,
+      releaseFocus() {},
+      call: async (method) => {
+        if (method === "workflows.snapshot") {
+          return {
+            enabled: true,
+            tool_name: "workflow",
+            truncated: true,
+            counts: { total: 1, running: 1, completed: 0, failed: 0, cancelled: 0, interrupted: 0 },
+            runs: [
+              {
+                run_id: "run-1",
+                name: "build",
+                description: "",
+                status: "running",
+                background: false,
+                counts: { total: 1, running: 1, queued: 0, completed: 0, failed: 0, cancelled: 0, interrupted: 0 },
+                phases: [],
+                agents: [],
+                logs: [],
+                truncated: true,
+              },
+            ],
+          };
+        }
+        return null;
+      },
+      onThemeChange: () => () => {},
+    };
+    const schedCtx: MarePanelContext = {
+      binding: {
+        scope: "session",
+        plugin: "schedule",
+        panel_id: "schedule",
+        instance_id: "inst-sched-trunc",
+        mount_generation: "gen-1",
+        session_id: "sess-1",
+        session_epoch: "epoch-1",
+      },
+      methods: ["schedule.snapshot"],
+      theme: null,
+      signal: controller.signal,
+      releaseFocus() {},
+      call: async () => ({
+        now_ms: 1000,
+        truncated: true,
+        durable: { supported: true, truncated: false, total: 0, shown: 0, items: [] },
+        loop_tasks: [
+          {
+            id: "1",
+            prompt: "poll",
+            mode: "interval",
+            status: "active",
+            effective_delay: 5000,
+            delay_reason: "configured",
+            next_due: 6000,
+            fire_count: 0,
+          },
+        ],
+      }),
+      onThemeChange: () => () => {},
+    };
+
+    try {
+      const cleanupWf = await mountWorkflowPanel(wfCtx);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(dom.walkNodes().map(dom.textOf).join("\n")).toContain(
+        "Workflow snapshot truncated to fit panel payload budget.",
+      );
+      cleanupWf();
+
+      const cleanupSched = await mountSchedulePanel(schedCtx);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(dom.walkNodes().map(dom.textOf).join("\n")).toContain(
+        "Schedule snapshot truncated to fit panel budget.",
+      );
+      cleanupSched();
+    } finally {
+      controller.abort();
+      dom.restore();
+    }
+  });
 });
 
 interface MockNode {
@@ -1298,11 +1619,18 @@ interface MockNode {
 
 function installMockDom() {
   let activeEl: MockNode | null = null;
+  const resetSubtreeState = (node: MockNode) => {
+    node.scrollTop = 0;
+    node.scrollLeft = 0;
+    if (activeEl === node) activeEl = null;
+    for (const c of node.children) resetSubtreeState(c);
+  };
   const detach = (child: MockNode) => {
     if (child.parentNode) {
       const idx = child.parentNode.children.indexOf(child);
       if (idx >= 0) child.parentNode.children.splice(idx, 1);
       child.parentNode = null;
+      resetSubtreeState(child);
     }
   };
   const makeNode = (tagName: string, nodeType = 1): MockNode => ({

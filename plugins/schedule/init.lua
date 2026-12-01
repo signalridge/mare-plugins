@@ -484,6 +484,13 @@ return {
 								durable_truncated = true
 							end
 						end
+						if type(item.last_delivery) == "table" and type(item.last_delivery.prompt) == "string" then
+							local p, clipped = clip_str(item.last_delivery.prompt, PANEL_MAX_PROMPT_BYTES)
+							if clipped then
+								item.last_delivery.prompt = p
+								durable_truncated = true
+							end
+						end
 						if
 							type(item.delivery_history) == "table"
 							and type(item.delivery_history.last_delivery) == "table"
@@ -515,7 +522,7 @@ return {
 						local orig_durable = durable.items
 						local orig_loops = loop_tasks
 						durable.items = mare.json.array({})
-						durable.shown = 0
+						durable.shown = 999
 						durable.truncated = true
 						payload.loop_tasks = mare.json.array({})
 						payload.truncated = true
@@ -530,6 +537,7 @@ return {
 								kept_loops[#kept_loops + 1] = lt
 							else
 								loops_truncated = true
+								break
 							end
 						end
 						payload.loop_tasks = kept_loops

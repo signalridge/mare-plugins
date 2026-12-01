@@ -198,6 +198,15 @@ export async function mountWorkflowPanel(ctx: MarePanelContext) {
       if (refreshError) {
         bodyChildren.push(el("div", { key: "refresh-error", className: "error-banner", text: refreshError }));
       }
+      if (snapshot?.truncated || activeRun?.truncated) {
+        bodyChildren.push(
+          el("div", {
+            key: "truncated-notice",
+            className: "card muted",
+            text: "Workflow snapshot truncated to fit panel payload budget.",
+          }),
+        );
+      }
 
       if (runs.length === 0) {
         bodyChildren.push(

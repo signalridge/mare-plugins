@@ -447,12 +447,20 @@ export function patchChildren(
     return null;
   };
 
-  let cursor: Node | null = parent.firstChild;
-  for (const nextNode of nextNodes) {
-    while (cursor && used.has(cursor)) {
-      cursor = cursor.nextSibling;
+  const matches = nextNodes.map((nextNode) => takeMatch(nextNode));
+
+  // Remove unused existing nodes before positioning surviving nodes so
+  // removing a preceding sibling never forces live nodes to be re-inserted.
+  for (const node of existing) {
+    if (!used.has(node) && node.parentNode === parent) {
+      parent.removeChild(node);
     }
-    const match = takeMatch(nextNode);
+  }
+
+  let cursor: Node | null = parent.firstChild;
+  for (let i = 0; i < nextNodes.length; i += 1) {
+    const nextNode = nextNodes[i]!;
+    const match = matches[i] ?? null;
     if (match) {
       patchNode(match, nextNode);
       if (match !== cursor) {
@@ -462,12 +470,6 @@ export function patchChildren(
       }
     } else {
       parent.insertBefore(nextNode, cursor);
-    }
-  }
-
-  for (const node of existing) {
-    if (!used.has(node) && node.parentNode === parent) {
-      parent.removeChild(node);
     }
   }
 
@@ -594,6 +596,7 @@ export function formatRelativeTimeMs(targetMs: number | null | undefined, nowMs:
   if (typeof targetMs !== "number" || !Number.isFinite(targetMs)) return "—";
   const diff = targetMs - nowMs;
   const abs = Math.abs(diff);
+  if (abs < 1000) return "now";
   const label = formatDurationMs(abs);
   if (diff < 0) return `${label} ago`;
   return `in ${label}`;

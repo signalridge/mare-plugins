@@ -102,6 +102,7 @@ export async function connectPanelClient(
     resolveInit = resolve;
     rejectInit = reject;
   });
+  initPromise.catch(() => {});
 
   const finalizeDispose = (sendAck: boolean, beforeAck?: () => void): void => {
     if (disposed) return;

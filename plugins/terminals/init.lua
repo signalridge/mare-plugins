@@ -293,13 +293,39 @@ return {
 			if type(s) ~= "string" then
 				return s, false
 			end
-			if type(lib.truncate_utf8) == "function" then
-				return lib.truncate_utf8(s, { max_bytes = max_bytes, keep = keep or "tail" })
+			if max_bytes <= 0 then
+				return "", #s > 0
 			end
 			if #s <= max_bytes then
 				return s, false
 			end
-			return s:sub(1, max_bytes), true
+			local mode = keep or "tail"
+			if mode == "tail" then
+				local idx = #s - max_bytes + 1
+				if idx < 1 then
+					idx = 1
+				end
+				while idx <= #s do
+					local b = string.byte(s, idx)
+					if not b or b < 0x80 or b >= 0xC0 then
+						break
+					end
+					idx = idx + 1
+				end
+				return s:sub(idx), true
+			end
+			if type(lib.truncate_utf8) == "function" then
+				return lib.truncate_utf8(s, { max_bytes = max_bytes, keep = "head" })
+			end
+			local cut = max_bytes
+			while cut > 0 do
+				local b = string.byte(s, cut + 1)
+				if not b or b < 0x80 or b >= 0xC0 then
+					break
+				end
+				cut = cut - 1
+			end
+			return s:sub(1, cut), true
 		end
 		backends.bind_session({
 			snapshot = function()

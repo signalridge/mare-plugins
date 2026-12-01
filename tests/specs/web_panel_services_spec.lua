@@ -820,6 +820,109 @@ describe("web panel service projections", function()
 		tools.terminal_close.execute({ session_id = sid }, { cancel = cancel })
 	end)
 
+	it("terminals retains tail UTF-8 output when inspect() or multi-session snapshot() overflows 512 KiB", function()
+		local services, tools = {}, {}
+		local screen_payload = "HEAD_SCREEN_" .. string.rep("a", 30 * 1024) .. "\xC3\xA9_TAIL_SCREEN"
+		local page_payload = "HEAD_PAGE_" .. string.rep("b", 530 * 1024) .. "\xC3\xA9_TAIL_PAGE"
+		mare.pty.spawn = function()
+			local tx, rx = mare.task.channel(4)
+			local stopped = false
+			return {
+				pid = function()
+					return 5151
+				end,
+				view = function()
+					return {
+						screen = screen_payload,
+						view_truncated = false,
+						tail = "mare> ",
+						alternate_screen = false,
+						prompt_generation = 1,
+					}
+				end,
+				page = function()
+					return {
+						text = page_payload,
+						total_lines = 5000,
+						line_begin = 1,
+						line_end = 200,
+						truncated = false,
+					}
+				end,
+				foreground = function()
+					return { pgid = 9003, input_waiting = false }
+				end,
+				exit_status = function()
+					return stopped and { code = 0 } or nil
+				end,
+				read = function()
+					return rx:recv()
+				end,
+				read_text = function()
+					return rx:recv()
+				end,
+				stop = function()
+					stopped = true
+					pcall(tx.close, tx)
+					return { stopped = true, stop_unconfirmed = false }
+				end,
+			}
+		end
+
+		local ctx = {
+			tools = {
+				register = function(_, name, def)
+					tools[name] = def
+				end,
+			},
+			context = { section = function() end },
+			policy = { voter = function() end },
+			provide = function(_, name, svc)
+				services[name] = svc
+			end,
+			on = function() end,
+			spawn = function(_, fn)
+				return mare.task.spawn(fn)
+			end,
+			effect = function() end,
+		}
+
+		local cfg = support.default_config(terminals_plugin)
+		cfg.poll_interval_ms = 1
+		cfg.max_sessions = 24
+		cfg.read_max_bytes = 4 * 1024 * 1024
+		terminals_plugin.apply(ctx, cfg)
+		local svc = services.terminals
+
+		local cancel = mare.task.token()
+		local sids = {}
+		for i = 1, 20 do
+			local opened = tools.terminal_open.execute(
+				{ name = "t-" .. tostring(i), cwd = mare.cwd },
+				{ cancel = cancel, cwd = mare.cwd }
+			)
+			expect.falsy(opened.is_error, tostring(opened.content))
+			sids[#sids + 1] = opened.details.session_id
+		end
+
+		local snap = svc:snapshot()
+		expect.truthy(#mare.json.encode_strict(snap) <= 512 * 1024)
+		expect.eq(snap.sessions[1].view_truncated, true)
+		expect.truthy(snap.sessions[1].screen:find("_TAIL_SCREEN", 1, true) ~= nil)
+		expect.eq(snap.sessions[1].screen:find("HEAD_SCREEN_", 1, true), nil)
+
+		local page = svc:inspect(nil, sids[1], 0, 200)
+		local encoded_page = mare.json.encode_strict(page)
+		expect.truthy(#encoded_page <= 512 * 1024)
+		expect.eq(page.truncated, true)
+		expect.truthy(page.text:find("_TAIL_PAGE", 1, true) ~= nil)
+		expect.eq(page.text:find("HEAD_PAGE_", 1, true), nil)
+
+		for _, sid in ipairs(sids) do
+			tools.terminal_close.execute({ session_id = sid }, { cancel = cancel })
+		end
+	end)
+
 	it("team bounds large snapshot() payloads within 512 KiB and flags truncated", function()
 		local services = {}
 		local ctx = {
@@ -864,6 +967,53 @@ describe("web panel service projections", function()
 		expect.eq(snap.truncated, true)
 		expect.truthy(#snap.tasks < 140)
 		expect.truthy(#mare.json.encode_strict(snap) <= 512 * 1024)
+	end)
+
+	it("team bounds large members lists and long owner names within 512 KiB", function()
+		local services = {}
+		local ctx = {
+			tools = { register = function() end },
+			commands = { register = function() end },
+			context = { section = function() end, invalidate = function() end },
+			ui = { widget = function() end, invalidate = function() end },
+			session = {
+				info = function()
+					return { session_id = "s-team-members", session_epoch = "e-1", ephemeral = false, readonly = false }
+				end,
+				list_records = function()
+					return { data = {} }
+				end,
+				add_record = function()
+					return { durable = true }
+				end,
+			},
+			provide = function(_, name, impl)
+				services[name] = impl
+			end,
+			on = function() end,
+			spawn = function(_, fn)
+				return mare.task.spawn(fn)
+			end,
+			effect = function() end,
+		}
+
+		team_plugin.apply(ctx, { shared_file = false, default_lease_ms = 5000, widget = false })
+		local team = services.team
+		local suffix = string.rep("o", 1200)
+		for i = 1, 600 do
+			team.create(nil, nil, {
+				title = "M-" .. tostring(i),
+				owner = ("owner-%04d-%s"):format(i, suffix),
+				lease_ms = 5000,
+			})
+		end
+		local snap = team.snapshot()
+		expect.eq(snap.counts.total, 600)
+		expect.eq(snap.truncated, true)
+		expect.truthy(#mare.json.encode_strict(snap) <= 512 * 1024)
+		for _, m in ipairs(snap.members) do
+			expect.truthy(#m.owner <= 128)
+		end
 	end)
 
 	it("schedule exposes snapshot() and toggle_durable()", function()
@@ -1027,6 +1177,22 @@ describe("web panel service projections", function()
 			expect.eq(trunc_snap.durable.shown, 200)
 			expect.eq(trunc_snap.durable.truncated, true)
 			expect.truthy(#mare.json.encode_strict(trunc_snap) <= 512 * 1024)
+
+			-- Oversized top-level item.last_delivery.prompt is clipped cleanly instead of evicting the durable item.
+			durable_ns["schedule.tasks"].value.tasks = mare.json.array({ stored_task })
+			local huge_prompt = string.rep("L", 600 * 1024)
+			stored_task.last_delivery.prompt = huge_prompt
+			stored_task.delivery_history.records[1].prompt = huge_prompt
+			durable_ns["schedule.tasks"].revision = durable_ns["schedule.tasks"].revision + 1
+			for i = 1, 140 do
+				sched.create(nil, nil, string.rep("p" .. tostring(i), 1000), 60000)
+			end
+			local big_snap = sched.snapshot()
+			expect.eq(big_snap.truncated, true)
+			expect.eq(big_snap.durable.truncated, true)
+			expect.eq(big_snap.durable.shown, 1)
+			expect.truthy(#big_snap.durable.items[1].last_delivery.prompt <= 4096)
+			expect.truthy(#mare.json.encode_strict(big_snap) <= 512 * 1024)
 		end)
 		mare.state.snapshot = orig_snapshot
 		mare.state.compare_exchange = orig_cas

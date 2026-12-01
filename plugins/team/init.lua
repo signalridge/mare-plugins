@@ -621,6 +621,50 @@ return {
 						now_ms = now_ms,
 						truncated = true,
 					})
+					if env_bytes > PANEL_MAX_PAYLOAD_BYTES - 16384 then
+						for _, m in ipairs(members) do
+							if type(m.owner) == "string" and #m.owner > 128 then
+								local clipped_owner = clip_str(m.owner, 128)
+								m.owner = clipped_owner
+							end
+						end
+						env_bytes = encoded_size({
+							tasks = mare.json.array({}),
+							counts = snap.counts,
+							members = members,
+							now_ms = now_ms,
+							truncated = true,
+						})
+					end
+					if env_bytes > PANEL_MAX_PAYLOAD_BYTES - 16384 then
+						local base_members_bytes = encoded_size({
+							tasks = mare.json.array({}),
+							counts = snap.counts,
+							members = mare.json.array({}),
+							now_ms = now_ms,
+							truncated = true,
+						})
+						local member_limit = math.max(0, (PANEL_MAX_PAYLOAD_BYTES - 16384) - base_members_bytes)
+						local kept_members = mare.json.array({})
+						local member_used = 0
+						for _, m in ipairs(members) do
+							local c = encoded_size(m) + 1
+							if member_used + c <= member_limit then
+								kept_members[#kept_members + 1] = m
+								member_used = member_used + c
+							else
+								break
+							end
+						end
+						members = kept_members
+						env_bytes = encoded_size({
+							tasks = mare.json.array({}),
+							counts = snap.counts,
+							members = members,
+							now_ms = now_ms,
+							truncated = true,
+						})
+					end
 				end
 
 				local function project_task(t)

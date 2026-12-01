@@ -717,33 +717,23 @@ function M.create(ctx, svc)
 		end
 
 		if est_total > max_bytes then
-			local clipped_scalar = false
 			if type(run_out.description) == "string" and #run_out.description > 128 then
 				run_out.description = clip_utf8_bytes(run_out.description, 128)
-				clipped_scalar = true
 			end
 			if type(run_out.error) == "string" and #run_out.error > 128 then
 				run_out.error = clip_utf8_bytes(run_out.error, 128)
-				clipped_scalar = true
 			end
 			if type(run_out.name) == "string" and #run_out.name > 128 then
 				run_out.name = clip_utf8_bytes(run_out.name, 128)
-				clipped_scalar = true
 			end
 			if type(run_out.current_phase) == "string" and #run_out.current_phase > 128 then
 				run_out.current_phase = clip_utf8_bytes(run_out.current_phase, 128)
-				clipped_scalar = true
 			end
 			if type(run_out.run_id) == "string" and #run_out.run_id > 128 then
 				run_out.run_id = unique_bounded_run_id(run_out.run_id)
-				clipped_scalar = true
 			end
 			if type(run_out.status) == "string" and #run_out.status > 64 then
 				run_out.status = clip_utf8_bytes(run_out.status, 64)
-				clipped_scalar = true
-			end
-			if clipped_scalar then
-				skeleton_bytes = encoded_size(target)
 			end
 		end
 

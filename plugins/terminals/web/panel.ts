@@ -266,13 +266,14 @@ export async function mountTerminalsPanel(ctx: MarePanelContext) {
 
         if (selected) {
           const outputText = activeInspected ? activeInspected.text : selected.screen ?? "";
+          const viewTruncatedSuffix = selected.view_truncated ? " (truncated)" : "";
           const lineMeta = activeInspected
             ? `lines ${activeInspected.line_begin}..${activeInspected.line_end} of ${activeInspected.total_lines}${
                 activeInspected.truncated ? " (truncated)" : ""
               }`
             : selected.retired
-              ? "viewport snapshot (retired)"
-              : "viewport snapshot";
+              ? `viewport snapshot (retired)${viewTruncatedSuffix}`
+              : `viewport snapshot${viewTruncatedSuffix}`;
 
           bodyChildren.push(
             el("div", { key: `output-card:${selected.session_id}`, className: "card" }, [
@@ -283,7 +284,11 @@ export async function mountTerminalsPanel(ctx: MarePanelContext) {
               el("pre", {
                 key: `output:${selected.session_id}`,
                 className: "code-box",
-                text: outputText || "(no terminal output yet)",
+                text:
+                  outputText ||
+                  (!activeInspected && selected.view_truncated
+                    ? "(viewport truncated to fit panel budget; click Inspect for scrollback)"
+                    : "(no terminal output yet)"),
               }),
               canSignal &&
                 !selected.retired &&
