@@ -1072,4 +1072,26 @@ describe("team", function()
 		expect.eq(upd_code, "team.invalid_task")
 		expect.truthy(upd_err)
 	end)
+
+	it("registers tool schemas without unsupported bound keywords so mare.schema.compile succeeds", function()
+		local forbidden = { minimum = true, maximum = true, minLength = true, maxLength = true }
+		local function walk(node, path)
+			if type(node) ~= "table" then
+				return
+			end
+			for k, v in pairs(node) do
+				expect.falsy(forbidden[k], "unexpected schema keyword " .. tostring(k) .. " at " .. path)
+				walk(v, path .. "." .. tostring(k))
+			end
+		end
+
+		for name, def in pairs(tools) do
+			expect.truthy(type(def.parameters) == "table", name .. " parameters must be a table")
+			walk(def.parameters, name)
+			if mare.schema and type(mare.schema.compile) == "function" then
+				local ok_compile, compiled = pcall(mare.schema.compile, def.parameters)
+				expect.truthy(ok_compile, name .. " schema failed to compile: " .. tostring(compiled))
+			end
+		end
+	end)
 end)
