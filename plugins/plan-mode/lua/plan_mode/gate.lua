@@ -125,32 +125,31 @@ return function(cfg, state, options_of, ctx, workflow_of)
 		if live then
 			return live
 		end
-		local last_resolved
 		for _ = 1, 4 do
 			if cached_workflow_tool then
 				return cached_workflow_tool
 			end
 			local opts = lib.callable(options_of) and options_of() or nil
 			if not (opts and lib.callable(opts.get)) then
-				return "workflow"
+				return live_workflow_tool_name() or "workflow"
 			end
 			local gen = cache_gen
 			local ok, values = pcall(opts.get, opts, { "plugins.workflow.tool_name" })
-			if not (ok and type(values) == "table") then
-				return "workflow"
+			if ok and type(values) == "table" then
+				local resolved = normalize_workflow_tool(values["plugins.workflow.tool_name"])
+				if gen == cache_gen then
+					cached_workflow_tool = resolved
+					return resolved
+				end
+			elseif gen == cache_gen then
+				return live_workflow_tool_name() or "workflow"
 			end
-			local resolved = normalize_workflow_tool(values["plugins.workflow.tool_name"])
-			if gen == cache_gen then
-				cached_workflow_tool = resolved
-				return resolved
-			end
-			last_resolved = resolved
 			live = live_workflow_tool_name()
 			if live then
 				return live
 			end
 		end
-		return cached_workflow_tool or last_resolved or "workflow"
+		return cached_workflow_tool or live_workflow_tool_name() or "workflow"
 	end
 
 	--- Policy vote for `tool/before` following the plan-mode precedence order.

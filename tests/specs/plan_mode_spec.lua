@@ -2747,6 +2747,163 @@ describe("plan-mode", function()
 			)
 			expect.eq(one_hop_calls, 2)
 
+			-- Succeeding on the 4th (final) attempt within the retry bound.
+			local fourth_calls = 0
+			local fourth_h
+			fourth_h = new_harness({
+				options_service = {
+					get = function()
+						fourth_calls = fourth_calls + 1
+						if fourth_calls <= 3 then
+							fourth_h.emit(
+								"option/changed",
+								{ name = "plugins.workflow.tool_name", value = "wf_" .. tostring(fourth_calls + 1) }
+							)
+							return { ["plugins.workflow.tool_name"] = "stale_" .. tostring(fourth_calls) }
+						end
+						return { ["plugins.workflow.tool_name"] = "wf_4" }
+					end,
+				},
+			})
+			expect.eq(
+				fourth_h.gate.vote({ name = "wf_4", arguments = {} }, { side_effect = "external" }).decision,
+				"deny"
+			)
+			expect.eq(fourth_calls, 4)
+			expect.eq(
+				fourth_h.gate.vote({ name = "stale_3", arguments = {} }, { side_effect = "external" }).decision,
+				"allow"
+			)
+			expect.eq(fourth_calls, 4)
+
+			-- Retry exhaustion (4/4 attempts invalidated concurrently) must NOT return any known-stale
+			-- invalidated value, must leave cache unpoisoned, and next clean query must recover and cache.
+			local exh_calls = 0
+			local exh_stable = false
+			local exh_h
+			exh_h = new_harness({
+				options_service = {
+					get = function()
+						exh_calls = exh_calls + 1
+						if not exh_stable then
+							exh_h.emit(
+								"option/changed",
+								{ name = "plugins.workflow.tool_name", value = "next_" .. tostring(exh_calls) }
+							)
+							return { ["plugins.workflow.tool_name"] = "stale_exh_" .. tostring(exh_calls) }
+						end
+						return { ["plugins.workflow.tool_name"] = "after_exhaust" }
+					end,
+				},
+			})
+			expect.eq(
+				exh_h.gate.vote({ name = "stale_exh_4", arguments = {} }, { side_effect = "external" }).decision,
+				"allow"
+			)
+			expect.eq(exh_calls, 4)
+			-- Next clean call recovers, caches "after_exhaust", and denies it without extra queries afterwards.
+			exh_stable = true
+			expect.eq(
+				exh_h.gate.vote({ name = "after_exhaust", arguments = {} }, { side_effect = "external" }).decision,
+				"deny"
+			)
+			expect.eq(exh_calls, 5)
+			expect.eq(
+				exh_h.gate.vote({ name = "stale_exh_4", arguments = {} }, { side_effect = "external" }).decision,
+				"allow"
+			)
+			expect.eq(exh_calls, 5)
+
+			-- Error / non-table during retry:
+			-- (a) With concurrent invalidation: continues retrying instead of aborting early.
+			local err_race_calls = 0
+			local err_race_h
+			err_race_h = new_harness({
+				options_service = {
+					get = function()
+						err_race_calls = err_race_calls + 1
+						if err_race_calls == 1 then
+							err_race_h.emit("option/changed", { name = "plugins.workflow.tool_name", value = "r1" })
+							error("transient error during invalidation")
+						end
+						if err_race_calls == 2 then
+							err_race_h.emit("reload/completed", { reloaded = { "workflow" } })
+							return nil
+						end
+						return { ["plugins.workflow.tool_name"] = "recovered_after_race" }
+					end,
+				},
+			})
+			expect.eq(
+				err_race_h.gate.vote({ name = "recovered_after_race", arguments = {} }, { side_effect = "external" }).decision,
+				"deny"
+			)
+			expect.eq(err_race_calls, 3)
+			expect.eq(
+				err_race_h.gate.vote({ name = "workflow", arguments = {} }, { side_effect = "external" }).decision,
+				"allow"
+			)
+			expect.eq(err_race_calls, 3)
+
+			-- (b) Without concurrent invalidation: stops immediately, returns fallback without poisoning cache, and recovers on next call.
+			local err_clean_calls = 0
+			local err_clean_fail = true
+			local err_clean_h = new_harness({
+				options_service = {
+					get = function()
+						err_clean_calls = err_clean_calls + 1
+						if err_clean_fail then
+							error("clean lookup failure")
+						end
+						return { ["plugins.workflow.tool_name"] = "recovered_clean" }
+					end,
+				},
+			})
+			expect.eq(
+				err_clean_h.gate.vote({ name = "workflow", arguments = {} }, { side_effect = "external" }).decision,
+				"deny"
+			)
+			expect.eq(err_clean_calls, 1)
+			err_clean_fail = false
+			expect.eq(
+				err_clean_h.gate.vote({ name = "recovered_clean", arguments = {} }, { side_effect = "external" }).decision,
+				"deny"
+			)
+			expect.eq(err_clean_calls, 2)
+			expect.eq(
+				err_clean_h.gate.vote({ name = "workflow", arguments = {} }, { side_effect = "external" }).decision,
+				"allow"
+			)
+			expect.eq(err_clean_calls, 2)
+
+			-- Live `workflows` service coming online mid-retry after concurrent reload/completed.
+			local mid_live_calls = 0
+			local mid_live_h
+			mid_live_h = new_harness({
+				options_service = {
+					get = function()
+						mid_live_calls = mid_live_calls + 1
+						mid_live_h.set_workflow_service({
+							tool_name = function()
+								return "live_reloaded_wf"
+							end,
+						})
+						mid_live_h.emit("reload/completed", { reloaded = { "workflow" } })
+						return { ["plugins.workflow.tool_name"] = "stale_opt_wf" }
+					end,
+				},
+			})
+			expect.eq(
+				mid_live_h.gate.vote({ name = "live_reloaded_wf", arguments = {} }, { side_effect = "external" }).decision,
+				"deny"
+			)
+			expect.eq(mid_live_calls, 1)
+			expect.eq(
+				mid_live_h.gate.vote({ name = "stale_opt_wf", arguments = {} }, { side_effect = "external" }).decision,
+				"allow"
+			)
+			expect.eq(mid_live_calls, 1)
+
 			-- 4. Reload failure / busy divergence: config committed "renamed_wf", but live workflow service
 			--    still runs with registered "custom_wf" -> gate must follow active registered name ("custom_wf").
 			local cfg_wf = "custom_wf"
