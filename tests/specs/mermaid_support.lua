@@ -235,6 +235,7 @@ function M.make_env(opts)
 		for i = 1, #list do
 			copy[i] = list[i]
 		end
+		local pending_futures = {}
 		for i = #copy, 1, -1 do
 			local entry = copy[i]
 			if entry.active then
@@ -246,9 +247,15 @@ function M.make_env(opts)
 					end
 				end
 				if type(entry.fn) == "function" then
-					entry.fn()
+					local res = entry.fn()
+					if type(res) == "table" and type(res.await) == "function" then
+						pending_futures[#pending_futures + 1] = res
+					end
 				end
 			end
+		end
+		for _, fut in ipairs(pending_futures) do
+			fut:await()
 		end
 	end
 	local ctx
@@ -430,6 +437,9 @@ function M.make_env(opts)
 						unregister_parent = nil
 					end
 					run_effects(child_effects)
+				end
+				if presenter_hooks.on_dispose_enter then
+					presenter_hooks.on_dispose_enter(child_disposed)
 				end
 				return {
 					await = function()

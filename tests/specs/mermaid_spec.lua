@@ -576,7 +576,9 @@ describe("mermaid", function()
 
 		local mid_tx, mid_rx = mare.task.channel()
 		local release_tx, release_rx = mare.task.channel()
+		local disp_enter_tx, disp_enter_rx = mare.task.channel()
 		local armed_mid = true
+		local armed_dispose_enter = true
 		env.set_presenter_hooks({
 			on_register = function(lang)
 				if armed_mid and lang == "mermaid" then
@@ -585,28 +587,108 @@ describe("mermaid", function()
 					release_rx:recv()
 				end
 			end,
+			on_dispose_enter = function(child_disposed)
+				if armed_dispose_enter then
+					armed_dispose_enter = false
+					disp_enter_tx:send({
+						child_disposed = child_disposed,
+						presenter_count = env.presenter_count(),
+					})
+				end
+			end,
 		})
 
+		local update_done = false
 		local update_tx, update_rx = mare.task.channel()
 		mare.task.spawn(function()
 			cfg2.streaming_preview = false
 			env.emit_event("option/changed", { name = "plugins.mermaid.streaming_preview", value = false })
+			update_done = true
 			update_tx:send(true)
 		end)
 		expect.truthy(mid_rx:recv())
 
 		-- Dispose parent while child fiber registration is paused mid-flight.
+		local disp_done = false
 		local disp_tx, disp_rx = mare.task.channel()
 		mare.task.spawn(function()
 			env.dispose()
+			disp_done = true
 			disp_tx:send(true)
 		end)
-		mare.task.sleep(5)
+		local enter_info = disp_enter_rx:recv()
+		expect.eq(enter_info.child_disposed, true)
+		expect.eq(enter_info.presenter_count, 0)
+		-- Both child registration and env.dispose() async future await remain blocked until release_tx unblocks:
+		expect.eq(update_done, false)
+		expect.eq(disp_done, false)
+
 		release_tx:send(true)
 		disp_rx:recv()
 		update_rx:recv()
 
+		expect.eq(disp_done, true)
+		expect.eq(update_done, true)
 		expect.eq(env.presenter_count(), 0)
 		expect.eq(env.parent_effect_count(), 0)
+
+		-- Also verify mid-registration disposal against real Cordis Fiber lifecycle (cordis.Context + plugin + dispose():await()).
+		local booted = require("mare_kernel.test").boot()
+		local cordis, host = booted.cordis, booted.host
+		local real_root = cordis.Context.new({ host = host })
+		local r_mid_tx, r_mid_rx = mare.task.channel()
+		local r_rel_f, r_rel_resolve = cordis.Future.withResolvers(host)
+		local r_enter_tx, r_enter_rx = mare.task.channel()
+		local active_presenters = {}
+		local mmd_registered = false
+		local real_plugin_fiber
+		real_plugin_fiber = cordis.await(real_root:use(function(pctx)
+			local child = pctx:plugin(cordis.async(function(sub)
+				pcall(function()
+					for _, lang in ipairs({ "mermaid", "mmd" }) do
+						sub:effect(function()
+							return function()
+								active_presenters[lang] = nil
+							end
+						end)
+						active_presenters[lang] = { lang = lang }
+						if lang == "mmd" then
+							mmd_registered = true
+						end
+						if lang == "mermaid" then
+							r_mid_tx:send(true)
+							cordis.await(r_rel_f)
+						end
+					end
+				end)
+			end))
+			pctx:effect(function()
+				return function()
+					local fut = child:dispose()
+					r_enter_tx:send({ state = child.state, uid = child.uid })
+					fut:await()
+				end
+			end)
+		end))
+		expect.truthy(r_mid_rx:recv())
+		local real_close_done = false
+		local r_close_tx, r_close_rx = mare.task.channel()
+		mare.task.spawn(function()
+			cordis.await(real_root:close())
+			real_close_done = true
+			r_close_tx:send(true)
+		end)
+		local entered = r_enter_rx:recv()
+		expect.eq(entered.state, cordis.FiberState.LOADING)
+		expect.eq(entered.uid, nil)
+		expect.eq(real_close_done, false)
+		r_rel_resolve(nil)
+		r_close_rx:recv()
+		expect.eq(real_close_done, true)
+		expect.eq(mmd_registered, false)
+		expect.eq(active_presenters.mermaid, nil)
+		expect.eq(active_presenters.mmd, nil)
+		expect.eq(real_plugin_fiber.state, cordis.FiberState.DISPOSED)
+		expect.eq(real_root.fiber.state, cordis.FiberState.DISPOSED)
 	end)
 end)

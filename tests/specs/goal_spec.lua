@@ -1530,14 +1530,6 @@ describe("goal", function()
 						fn(ev)
 					end
 				end
-				local function abort_owned_tasks()
-					for _, h in ipairs(spawned_tasks) do
-						if h and type(h.done) == "function" and not h:done() and type(h.abort) == "function" then
-							pcall(h.abort, h)
-						end
-					end
-					spawned_tasks = {}
-				end
 				local function wait_owned_tasks()
 					for _, h in ipairs(spawned_tasks) do
 						if h and type(h.done) == "function" and not h:done() and type(h.wait) == "function" then
@@ -1635,8 +1627,27 @@ describe("goal", function()
 					forced_root_close = forced_root_close,
 					begin_reload = begin_reload,
 					end_reload = end_reload,
-					wait_barrier_entered = function()
-						return barrier_entered_rx:recv()
+					wait_barrier_entered = function(timeout_ms)
+						local res_tx, res_rx = mare.task.channel()
+						local done = false
+						local waiter = mare.task.spawn(function()
+							local ok, val = pcall(barrier_entered_rx.recv, barrier_entered_rx)
+							if not done then
+								done = true
+								res_tx:send(ok and val or false)
+							end
+						end)
+						local timer = mare.task.spawn(function()
+							mare.task.sleep(timeout_ms or 2000)
+							if not done then
+								done = true
+								pcall(waiter.abort, waiter)
+								res_tx:send(false)
+							end
+						end)
+						local val = res_rx:recv()
+						pcall(timer.abort, timer)
+						return val
 					end,
 					set_plan_up = function(v)
 						plan_up = v
@@ -1708,6 +1719,138 @@ describe("goal", function()
 			expect.eq(#h_pm_disabled.ui_notices, 1)
 			expect.eq(h_pm_disabled.ui_notices[1].level, "warning")
 			expect.truthy(h_pm_disabled.ui_notices[1].msg:find("plan_mode was unloaded while active", 1, true))
+
+			-- 6. Real Cordis lifecycle verification: isolated cordis.Context + TaskService + real root:close().
+			local booted = require("mare_kernel.test").boot()
+			local cordis, host = booted.cordis, booted.host
+			local task_prims = {
+				owner = {
+					current = function()
+						return nil
+					end,
+					enter = function(_, fn, ...)
+						return fn(...)
+					end,
+				},
+			}
+			local function mount_real_cordis_goal(session_id, on_barrier_wait, on_notify)
+				local r_root = cordis.Context.new({ host = host })
+				local records = {}
+				cordis.await(r_root:use(require("mare_kernel.plugins.task"), { prims = task_prims }))
+				cordis.await(r_root:use(function(s_ctx)
+					s_ctx:provide("session", {
+						info = function()
+							return {
+								session_id = session_id,
+								session_epoch = "e1",
+								ephemeral = false,
+								readonly = false,
+								unstable = false,
+							}
+						end,
+						available = function()
+							return true
+						end,
+						list_records = function()
+							return { data = records }
+						end,
+						add_record = function(_, _, value)
+							records[#records + 1] = value
+							return { durable = true }
+						end,
+					})
+					s_ctx:provide("agent", {
+						get = function()
+							return { busy = false, queued = 0 }
+						end,
+						prompt = function()
+							return { status = "started", turn_id = "t-" .. session_id }
+						end,
+						cancel = function() end,
+						register_activity = function() end,
+					})
+					s_ctx:provide("context", { invalidate = function() end, section = function() end })
+					s_ctx:provide("ui", { invalidate = function() end })
+					s_ctx:provide("commands", { register = function() end })
+					s_ctx:provide("tools", { register = function() end })
+					s_ctx:provide("policy", { voter = function() end })
+					s_ctx:provide("bus", { emit = function() end })
+					s_ctx:provide("kernel", {
+						reload_barrier = function()
+							if on_barrier_wait then
+								on_barrier_wait()
+							end
+						end,
+					})
+				end))
+				local pm_fiber = cordis.await(r_root:use(function(p_ctx)
+					p_ctx:provide("plan_mode", {
+						active = function()
+							return true
+						end,
+						state = function()
+							return { active = true, pending = false }
+						end,
+					})
+				end))
+				mare.ui.notify = on_notify
+				local g_runtime = nil
+				local g_fiber = cordis.await(r_root:inject(plugin.inject, function(g_ctx)
+					local cfg = { default_max_rounds = 256, blocked_after_consecutive_rounds = 3 }
+					local pol = require("goal.policy").render(cfg.blocked_after_consecutive_rounds)
+					local store = require("goal.state")(g_ctx)
+					local serial = require("goal.queue")(function() end)
+					g_runtime = require("goal.runtime")(g_ctx, store, serial, pol, cfg)
+					require("goal.interface")(g_ctx, store, g_runtime, pol, cfg)
+					g_runtime.restore()
+					require("goal.activity")(g_ctx, g_runtime)
+				end))
+				return {
+					root = r_root,
+					pm_fiber = pm_fiber,
+					goal_fiber = g_fiber,
+					runtime = g_runtime,
+				}
+			end
+
+			local real_notices = {}
+			local real1 = mount_real_cordis_goal("s-real-cordis", nil, function(msg, level)
+				real_notices[#real_notices + 1] = { msg = msg, level = level }
+			end)
+			local g1, err1 = real1.runtime.create("Real Cordis root close")
+			expect.eq(err1, nil)
+			expect.truthy(g1)
+			-- Real Cordis root:close() tears down fibers & aborts TaskService tasks without app/shutdown: 0 warnings.
+			cordis.await(real1.root:close())
+			expect.eq(#real_notices, 0)
+			expect.eq(real1.goal_fiber.state, cordis.FiberState.DISPOSED)
+			expect.eq(real1.pm_fiber.state, cordis.FiberState.DISPOSED)
+			expect.eq(real1.root.fiber.state, cordis.FiberState.DISPOSED)
+
+			-- Also verify single plan_mode fiber disposal via real Cordis while goal stays ACTIVE + barrier opens -> 1 warning.
+			local real_notices2 = {}
+			local real_reload_gate2 = mare.task.token()
+			local real_barrier_tx2, real_barrier_rx2 = mare.task.channel()
+			local notice_tx2, notice_rx2 = mare.task.channel()
+			local real2 = mount_real_cordis_goal("s-real-cordis-2", function()
+				real_barrier_tx2:send(true)
+				real_reload_gate2:wait()
+			end, function(msg, level)
+				real_notices2[#real_notices2 + 1] = { msg = msg, level = level }
+				notice_tx2:send(true)
+			end)
+			local g2, err2 = real2.runtime.create("Real Cordis single pm unload")
+			expect.eq(err2, nil)
+			expect.truthy(g2)
+			cordis.await(real2.pm_fiber:dispose())
+			expect.truthy(real_barrier_rx2:recv())
+			real_reload_gate2:cancel()
+			expect.truthy(notice_rx2:recv())
+			expect.eq(#real_notices2, 1)
+			expect.eq(real_notices2[1].level, "warning")
+			expect.truthy(real_notices2[1].msg:find("plan_mode was unloaded while active", 1, true))
+			expect.eq(real2.goal_fiber.state, cordis.FiberState.ACTIVE)
+			cordis.await(real2.root:close())
 		end
 	)
 

@@ -6,7 +6,8 @@ return function(ctx, cfg, is_active, current_view)
 	local scope_preserved_effort = {}
 	local cleared_models = {}
 	local applied_config_effort = {}
-	local global_applied = false
+	local config_generation = 1
+	local global_applied_generation = 0
 	local last_owner = nil
 	local internal_plan_write = 0
 	local sync_running = false
@@ -85,7 +86,9 @@ return function(ctx, cfg, is_active, current_view)
 
 	local function clear_active_plan_scope(llm)
 		if supports_scoped(llm) and require("mare_lib").callable(llm.active_scope) and llm:active_scope() == "plan" then
-			llm:set_active_scope(nil)
+			internal_plan_write = internal_plan_write + 1
+			pcall(llm.set_active_scope, llm, nil)
+			internal_plan_write = internal_plan_write - 1
 		end
 	end
 
@@ -120,14 +123,15 @@ return function(ctx, cfg, is_active, current_view)
 		local owner = info and (tostring(info.session_id or "") .. "\0" .. tostring(info.session_epoch or "")) or nil
 		if owner ~= last_owner then
 			last_owner = owner
-			global_applied = false
+			config_generation = config_generation + 1
+			global_applied_generation = 0
 		end
 		if pending_config_clear then
 			pending_config_clear = false
 			clear_config_applied(llm, nil)
 		end
 		if not active then
-			global_applied = false
+			global_applied_generation = 0
 			clear_active_plan_scope(llm)
 			return false
 		end
@@ -181,20 +185,27 @@ return function(ctx, cfg, is_active, current_view)
 			end
 			if scoped ~= nil then
 				if not require("mare_lib").callable(llm.active_scope) or llm:active_scope() ~= "plan" then
-					llm:set_active_scope("plan")
+					internal_plan_write = internal_plan_write + 1
+					pcall(llm.set_active_scope, llm, "plan")
+					internal_plan_write = internal_plan_write - 1
 				end
 			else
 				clear_active_plan_scope(llm)
 			end
-			return attempted_plan_effort ~= cfg.plan_effort or attempted_scope_cfg ~= cfg.effort_scope
+			if attempted_plan_effort ~= cfg.plan_effort or attempted_scope_cfg ~= cfg.effort_scope then
+				config_generation = config_generation + 1
+				return true
+			end
+			return false
 		end
-		-- Global scope: keep global active scope and apply plan effort globally once per activation.
+		-- Global scope: keep global active scope and apply plan effort globally once per activation/generation.
 		-- Never overwrite a host-saved or externally owned plan-scoped effort.
 		clear_active_plan_scope(llm)
+		local gen = config_generation
 		if
 			target ~= nil
 			and has_effort_param
-			and not global_applied
+			and global_applied_generation ~= gen
 			and require("mare_lib").callable(llm.set_effort)
 		then
 			local clamped = clamp(llm, model, target)
@@ -214,13 +225,23 @@ return function(ctx, cfg, is_active, current_view)
 				local ok = pcall(llm.set_effort, llm, clamped, opts)
 				internal_plan_write = internal_plan_write - 1
 				if ok then
-					global_applied = true
+					if
+						config_generation == gen
+						and attempted_plan_effort == cfg.plan_effort
+						and attempted_scope_cfg == cfg.effort_scope
+					then
+						global_applied_generation = gen
+					end
 				elseif owns_plan_scope and ref ~= nil then
 					applied_config_effort[ref] = prev_entry
 				end
 			end
 		end
-		return attempted_plan_effort ~= cfg.plan_effort or attempted_scope_cfg ~= cfg.effort_scope
+		if attempted_plan_effort ~= cfg.plan_effort or attempted_scope_cfg ~= cfg.effort_scope then
+			config_generation = config_generation + 1
+			return true
+		end
+		return false
 	end
 
 	function M.sync(active)
@@ -346,7 +367,8 @@ return function(ctx, cfg, is_active, current_view)
 				if scoped and ref and not is_config_origin and override_efforts[ref] == nil then
 					scope_preserved_effort[ref] = scoped
 				end
-				global_applied = false
+				config_generation = config_generation + 1
+				global_applied_generation = 0
 			end
 			M.sync(is_active())
 			mare.ui.notify("Plan effort scope: " .. current_scope())
@@ -365,7 +387,8 @@ return function(ctx, cfg, is_active, current_view)
 				scope_preserved_effort[ref] = nil
 				applied_config_effort[ref] = nil
 			end
-			global_applied = false
+			config_generation = config_generation + 1
+			global_applied_generation = 0
 			if supports_scoped(llm) then
 				internal_plan_write = internal_plan_write + 1
 				pcall(llm.clear_scope, llm, "plan", model, { save = not temporary })
@@ -428,7 +451,8 @@ return function(ctx, cfg, is_active, current_view)
 			scope_preserved_effort[model.ref] = nil
 			applied_config_effort[model.ref] = nil
 		end
-		global_applied = target_scope == "global"
+		config_generation = config_generation + 1
+		global_applied_generation = target_scope == "global" and config_generation or 0
 		M.sync(is_active())
 		mare.ui.notify(
 			("Plan effort set to %s (scope: %s%s)"):format(level, current_scope(), temporary and ", this session" or "")
@@ -455,8 +479,9 @@ return function(ctx, cfg, is_active, current_view)
 			local model = llm and require("mare_lib").callable(llm.current) and llm:current() or nil
 			local ref = model and model.ref or nil
 			local has_override = ref ~= nil and override_efforts[ref] ~= nil
+			config_generation = config_generation + 1
 			if not has_override then
-				global_applied = false
+				global_applied_generation = 0
 			end
 			pending_config_clear = true
 			if not sync_running then
@@ -471,8 +496,9 @@ return function(ctx, cfg, is_active, current_view)
 			end
 		elseif ev.name == "plugins.plan-mode.effort_scope" then
 			if scope_override == nil then
+				config_generation = config_generation + 1
 				if current_scope() == "global" then
-					global_applied = false
+					global_applied_generation = 0
 				end
 				if sync_running then
 					sync_dirty = true
@@ -499,7 +525,8 @@ return function(ctx, cfg, is_active, current_view)
 			return
 		end
 		if is_active() then
-			global_applied = false
+			config_generation = config_generation + 1
+			global_applied_generation = 0
 			M.sync(true)
 		end
 	end)

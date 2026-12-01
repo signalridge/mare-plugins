@@ -1758,6 +1758,7 @@ describe("plan-mode", function()
 		end
 		local model = { ref = "faux/echo", context_window = 100000, options = { "low", "medium", "high" } }
 		local global_efforts, scoped_efforts, scoped_cleared, persisted_scoped, active_scope = {}, {}, {}, {}, nil
+		local active_events = nil
 		local mock_llm = {
 			current = function()
 				return model
@@ -1818,7 +1819,7 @@ describe("plan-mode", function()
 					or (persisted_scoped[scope] and persisted_scoped[scope][target.ref])
 					or nil
 			end,
-			clear_scope = function(_, scope, m, opts)
+			clear_scope = function(self, scope, m, opts)
 				local target = m or model
 				if not target then
 					return
@@ -1837,17 +1838,48 @@ describe("plan-mode", function()
 						persisted_scoped[scope][target.ref] = nil
 					end
 				end
+				if active_scope == scope then
+					active_scope = nil
+					if active_events then
+						local ev = {
+							model = target,
+							effort = self:effort(),
+							global_effort = global_efforts[target.ref] or "medium",
+							scope = active_scope,
+							scoped_only = true,
+							params_only = true,
+						}
+						for _, fn in ipairs(active_events["llm/model-changed"] or {}) do
+							fn(ev)
+						end
+					end
+				end
 			end,
 			active_scope = function()
 				return active_scope
 			end,
-			set_active_scope = function(_, s)
+			set_active_scope = function(self, s)
 				active_scope = s
+				if model and active_events then
+					local ev = {
+						model = model,
+						effort = self:effort(),
+						global_effort = global_efforts[model.ref] or "medium",
+						scope = active_scope,
+						scoped_only = true,
+						params_only = true,
+					}
+					for _, fn in ipairs(active_events["llm/model-changed"] or {}) do
+						fn(ev)
+					end
+				end
 			end,
 		}
 		local records = {}
+		local active_events = nil
 		local function mount_instance(cfg_overrides)
 			local events, disposes = {}, {}
+			active_events = events
 			local command, service
 			local l_ctx = {
 				session = {
@@ -2065,6 +2097,7 @@ describe("plan-mode", function()
 				local ev = {
 					model = model,
 					effort = self:effort(),
+					global_effort = global_efforts[model.ref] or "medium",
 					scope = active_scope,
 					scoped_only = (opts.scope_name ~= nil and not opts.also_global),
 					params_only = true,
@@ -2076,6 +2109,13 @@ describe("plan-mode", function()
 					on_set_effort_hook(level, opts)
 				end
 			end,
+			global_effort = function(_, m)
+				local target = m or model
+				if not target then
+					return nil
+				end
+				return global_efforts[target.ref] or "medium"
+			end,
 			scoped_effort = function(_, scope, m)
 				local target = m or model
 				if not target or (scoped_cleared[scope] and scoped_cleared[scope][target.ref]) then
@@ -2085,7 +2125,7 @@ describe("plan-mode", function()
 					or (persisted_scoped[scope] and persisted_scoped[scope][target.ref])
 					or nil
 			end,
-			clear_scope = function(_, scope, m, opts)
+			clear_scope = function(self, scope, m, opts)
 				local target = m or model
 				if not target then
 					return
@@ -2104,15 +2144,50 @@ describe("plan-mode", function()
 						persisted_scoped[scope][target.ref] = nil
 					end
 				end
+				if active_scope == scope then
+					active_scope = nil
+					local ev = {
+						model = target,
+						effort = self:effort(),
+						global_effort = global_efforts[target.ref] or "medium",
+						scope = active_scope,
+						scoped_only = true,
+						params_only = true,
+					}
+					for _, fn in ipairs(events["llm/model-changed"] or {}) do
+						fn(ev)
+					end
+				end
 			end,
 			active_scope = function()
 				return active_scope
 			end,
-			set_active_scope = function(_, s)
+			set_active_scope = function(self, s)
 				active_scope = s
+				if model then
+					local ev = {
+						model = model,
+						effort = self:effort(),
+						global_effort = global_efforts[model.ref] or "medium",
+						scope = active_scope,
+						scoped_only = true,
+						params_only = true,
+					}
+					for _, fn in ipairs(events["llm/model-changed"] or {}) do
+						fn(ev)
+					end
+				end
 			end,
 		}
-		local records, command, service = {}, nil, nil
+		local records, disposes, command, service = {}, {}, nil, nil
+		local function dispose_current()
+			for i = #disposes, 1, -1 do
+				if type(disposes[i]) == "function" then
+					disposes[i]()
+				end
+			end
+			disposes = {}
+		end
 		local l_ctx = {
 			session = {
 				info = function()
@@ -2151,7 +2226,7 @@ describe("plan-mode", function()
 				events[name][#events[name] + 1] = fn
 			end,
 			effect = function(_, setup)
-				setup()
+				disposes[#disposes + 1] = setup()
 			end,
 			spawn = spawn,
 			provide = function(_, name, svc)
@@ -2161,6 +2236,29 @@ describe("plan-mode", function()
 			end,
 		}
 		local cfg = support.default_config(plugin)
+		cfg.plan_effort = "high"
+		cfg.effort_scope = "plan"
+		plugin.apply(l_ctx, cfg)
+		command.run("on")
+		expect.eq(mock_llm:effort(), "high")
+
+		-- 0. Non-concurrent plan_mode lifecycle: set_active_scope("plan") and set_active_scope(nil)
+		--    emit llm/model-changed { scoped_only = true, params_only = true } in Mare host, which must
+		--    NOT wipe applied_config_effort before live config updates or unload cleanup.
+		cfg.plan_effort = "medium"
+		for _, fn in ipairs(events["option/changed"] or {}) do
+			fn({ name = "plugins.plan-mode.plan_effort", value = "medium" })
+		end
+		expect.eq(mock_llm:scoped_effort("plan", model), "medium")
+		expect.eq(mock_llm:effort(), "medium")
+		dispose_current()
+		expect.eq(mock_llm:scoped_effort("plan", model), nil)
+
+		-- Reset clean instance for external matching test:
+		events, disposes = {}, {}
+		scoped_efforts, scoped_cleared, persisted_scoped, global_efforts, active_scope = {}, {}, {}, {}, nil
+		records = {}
+		cfg = support.default_config(plugin)
 		cfg.plan_effort = "high"
 		cfg.effort_scope = "plan"
 		plugin.apply(l_ctx, cfg)
@@ -2182,8 +2280,9 @@ describe("plan-mode", function()
 		mock_llm:clear_scope("plan", model, { save = true })
 		-- Reset test to fresh config-managed state via /plan effort clear + fresh cfg
 		expect.eq(command.run("off"), nil)
-		-- Re-mount clean instance for interleaved barrier test: high -> low -> medium
-		events = {}
+		dispose_current()
+		-- Re-mount clean instance for interleaved barrier test in plan scope: high -> low -> medium
+		events, disposes = {}, {}
 		scoped_efforts, scoped_cleared, persisted_scoped, global_efforts, active_scope = {}, {}, {}, {}, nil
 		records = {}
 		plugin.apply(l_ctx, cfg)
@@ -2222,13 +2321,66 @@ describe("plan-mode", function()
 			end
 			t2_tx:send(true)
 		end)
-		mare.task.sleep(5)
+		expect.truthy(t2_rx:recv())
 		gate_tx:send(true)
 		t1_rx:recv()
-		t2_rx:recv()
 
 		expect.eq(service.effort().configured_effort, "medium")
 		expect.eq(mock_llm:scoped_effort("plan", model), "medium")
 		expect.eq(mock_llm:effort(), "medium")
+		dispose_current()
+
+		-- 3. Deterministic barrier-interleaved test in GLOBAL scope: high -> low -> medium must converge to "medium".
+		events, disposes = {}, {}
+		scoped_efforts, scoped_cleared, persisted_scoped, global_efforts, active_scope = {}, {}, {}, {}, nil
+		records = {}
+		on_set_effort_hook = nil
+		cfg = support.default_config(plugin)
+		cfg.plan_effort = "high"
+		cfg.effort_scope = "global"
+		plugin.apply(l_ctx, cfg)
+		command.run("on")
+		expect.eq(mock_llm:effort(), "high")
+		expect.eq(mock_llm:global_effort(), "high")
+
+		local g_entered_tx, g_entered_rx = mare.task.channel()
+		local g_gate_tx, g_gate_rx = mare.task.channel()
+		local g_armed = true
+		on_set_effort_hook = function(level)
+			if g_armed and level == "low" then
+				g_armed = false
+				g_entered_tx:send(true)
+				g_gate_rx:recv()
+			end
+		end
+
+		local gt1_tx, gt1_rx = mare.task.channel()
+		mare.task.spawn(function()
+			cfg.plan_effort = "low"
+			for _, fn in ipairs(events["option/changed"] or {}) do
+				fn({ name = "plugins.plan-mode.plan_effort", value = "low" })
+			end
+			gt1_tx:send(true)
+		end)
+		expect.truthy(g_entered_rx:recv())
+
+		local gt2_tx, gt2_rx = mare.task.channel()
+		mare.task.spawn(function()
+			cfg.plan_effort = "medium"
+			for _, fn in ipairs(events["option/changed"] or {}) do
+				fn({ name = "plugins.plan-mode.plan_effort", value = "medium" })
+			end
+			gt2_tx:send(true)
+		end)
+		expect.truthy(gt2_rx:recv())
+		g_gate_tx:send(true)
+		gt1_rx:recv()
+
+		expect.eq(service.effort().configured_effort, "medium")
+		expect.eq(service.effort().scope, "global")
+		expect.eq(mock_llm:global_effort(), "medium")
+		expect.eq(mock_llm:scoped_effort("plan", model), "medium")
+		expect.eq(mock_llm:effort(), "medium")
+		dispose_current()
 	end)
 end)
