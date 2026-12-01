@@ -286,81 +286,6 @@ function M.create(ctx, cfg, svc, on_change)
 		return state_dir .. "/team/" .. safe_name(sid) .. ".json", sid
 	end
 
-	local function is_finite_number(v)
-		return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
-	end
-
-	local function is_array(t)
-		if type(t) ~= "table" then
-			return false
-		end
-		local count = 0
-		for k in pairs(t) do
-			if type(k) ~= "number" or k < 1 or k % 1 ~= 0 then
-				return false
-			end
-			count = count + 1
-		end
-		return count == #t
-	end
-
-	local VALID_TASK_STATUS = {
-		pending = true,
-		in_progress = true,
-		completed = true,
-		cancelled = true,
-	}
-
-	local function is_valid_snapshot_board(snap)
-		if type(snap) ~= "table" or not is_array(snap.order) or type(snap.tasks) ~= "table" then
-			return false
-		end
-		if not is_finite_number(snap.journal_seq) or not is_finite_number(snap.next_seq) then
-			return false
-		end
-		if snap.board_gen ~= nil and not is_finite_number(snap.board_gen) then
-			return false
-		end
-		for _, id in ipairs(snap.order) do
-			if type(id) ~= "string" or id == "" then
-				return false
-			end
-		end
-		for k, t in pairs(snap.tasks) do
-			if type(k) ~= "string" or k == "" or type(t) ~= "table" then
-				return false
-			end
-			if t.id ~= k or not VALID_TASK_STATUS[t.status] then
-				return false
-			end
-			if not is_finite_number(t.seq) or not is_finite_number(t.revision) then
-				return false
-			end
-			if t.lease_expires_at_ms ~= nil and not is_finite_number(t.lease_expires_at_ms) then
-				return false
-			end
-			if t.blocked_by ~= nil and not is_array(t.blocked_by) then
-				return false
-			end
-			for _, dep in ipairs(t.blocked_by or {}) do
-				if type(dep) ~= "string" then
-					return false
-				end
-			end
-			if t.notes ~= nil then
-				if not is_array(t.notes) then
-					return false
-				end
-				for _, n in ipairs(t.notes) do
-					if type(n) ~= "table" then
-						return false
-					end
-				end
-			end
-		end
-		return true
-	end
-
 	local function read_disk_locked(path, session_id)
 		if not (path and mare and mare.fs and mare.fs.read) then
 			return nil, nil, nil
@@ -385,7 +310,7 @@ function M.create(ctx, cfg, svc, on_change)
 		if session_id and doc.session_id ~= nil and doc.session_id ~= session_id then
 			return nil, "team mirror session mismatch", "persist_failed"
 		end
-		if doc.journal_flushed_seq ~= nil and not is_finite_number(doc.journal_flushed_seq) then
+		if doc.journal_flushed_seq ~= nil and not board_mod.is_finite_number(doc.journal_flushed_seq) then
 			return nil, "corrupt team mirror: invalid journal_flushed_seq", "persist_failed"
 		end
 		return doc, nil, nil
@@ -464,33 +389,17 @@ function M.create(ctx, cfg, svc, on_change)
 		return true
 	end
 
-	local function safe_apply_record(target, op)
-		if op.op == "create" and type(op.task) == "table" then
-			if op.task.seq ~= nil and not is_finite_number(op.task.seq) then
-				return false, "invalid task seq in create record"
-			end
-			if op.task.revision ~= nil and not is_finite_number(op.task.revision) then
-				return false, "invalid task revision in create record"
-			end
-		end
-		local ok_call, ok_apply, err = pcall(board_mod.apply_record, target, op)
-		if not ok_call then
-			return false, tostring(ok_apply)
-		end
-		if not ok_apply then
-			return false, tostring(err)
-		end
-		return true, nil
-	end
-
 	local function apply_disk_doc_to(target_board, doc)
-		if doc.board ~= nil and not is_valid_snapshot_board(doc.board) then
-			return nil, nil, "corrupt team mirror: invalid board snapshot", "persist_failed"
+		if doc.board ~= nil then
+			local ok_snap, snap_err = board_mod.validate_snapshot(doc.board)
+			if not ok_snap then
+				return nil, nil, "corrupt team mirror: " .. tostring(snap_err), "persist_failed"
+			end
 		end
-		if doc.journal_flushed_seq ~= nil and not is_finite_number(doc.journal_flushed_seq) then
+		if doc.journal_flushed_seq ~= nil and not board_mod.is_finite_number(doc.journal_flushed_seq) then
 			return nil, nil, "corrupt team mirror: invalid journal_flushed_seq", "persist_failed"
 		end
-		if doc.ops ~= nil and not is_array(doc.ops) then
+		if doc.ops ~= nil and not board_mod.is_dense_array(doc.ops) then
 			return nil, nil, "corrupt team mirror: invalid ops list", "persist_failed"
 		end
 		local ops = doc.ops or {}
@@ -501,23 +410,25 @@ function M.create(ctx, cfg, svc, on_change)
 			board = board_mod.clone_board(doc.board)
 		end
 		for _, op in ipairs(ops) do
-			if type(op) ~= "table" or not is_finite_number(op.seq) then
-				return nil, nil, "corrupt team mirror: invalid op entry", "persist_failed"
+			local ok_v, v_err = board_mod.validate_record(op)
+			if not ok_v then
+				return nil, nil, "corrupt team mirror: " .. tostring(v_err), "persist_failed"
 			end
 			if op.seq > (board.journal_seq or 0) then
-				local ok_a, a_err = safe_apply_record(board, op)
-				if not ok_a then
-					return nil, nil, "corrupt team mirror: " .. tostring(a_err), "persist_failed"
+				local ok_call, ok_a, a_err = pcall(board_mod.apply_record, board, op)
+				if not ok_call or not ok_a then
+					return nil,
+						nil,
+						"corrupt team mirror: " .. tostring(not ok_call and ok_a or a_err),
+						"persist_failed"
 				end
 			elseif op.seq > (replay_check.journal_seq or 0) then
-				local ok_c, c_err = safe_apply_record(replay_check, op)
-				if not ok_c then
-					return nil, nil, "corrupt team mirror: " .. tostring(c_err), "persist_failed"
-				end
-			else
-				local ok_v, v_err = safe_apply_record(board_mod.new_board(), op)
-				if not ok_v then
-					return nil, nil, "corrupt team mirror: " .. tostring(v_err), "persist_failed"
+				local ok_call, ok_c, c_err = pcall(board_mod.apply_record, replay_check, op)
+				if not ok_call or not ok_c then
+					return nil,
+						nil,
+						"corrupt team mirror: " .. tostring(not ok_call and ok_c or c_err),
+						"persist_failed"
 				end
 			end
 		end
@@ -816,9 +727,9 @@ function M.create(ctx, cfg, svc, on_change)
 						or "session records unavailable"
 					stage1_err = "Failed to load team journal: " .. tostring(detail)
 				else
-					local rebuilt, err = board_mod.replay(recs)
-					if not rebuilt then
-						stage1_err = "Invalid team journal: " .. tostring(err)
+					local ok_rep, rebuilt, err = pcall(board_mod.replay, recs)
+					if not ok_rep or not rebuilt then
+						stage1_err = "Invalid team journal: " .. tostring(not ok_rep and rebuilt or err)
 					else
 						candidate_board = rebuilt
 						candidate_flushed_seq = rebuilt.journal_seq or 0

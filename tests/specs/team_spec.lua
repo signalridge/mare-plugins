@@ -1748,11 +1748,69 @@ describe("team", function()
 				expect.eq(#parent.list().tasks, 2)
 			end
 
+			local snapshot_bijection_mutations = {
+				function(d)
+					d.board.order[#d.board.order + 1] = "T-3"
+				end,
+				function(d)
+					d.board.order[#d.board.order + 1] = "T-dangling"
+				end,
+				function(d)
+					d.board.tasks["T-orphan"] = {
+						id = "T-orphan",
+						seq = 99,
+						title = "Orphan",
+						status = "pending",
+						revision = 1,
+					}
+				end,
+			}
+			for _, mutate_bij in ipairs(snapshot_bijection_mutations) do
+				local d = mare.json.decode(saved_mirror)
+				mutate_bij(d)
+				files[mirror_path] = mare.json.encode(d)
+				local ok_bij, err_bij = parent.restore()
+				expect.falsy(ok_bij)
+				expect.truthy(tostring(err_bij):find("corrupt team mirror", 1, true))
+				expect.truthy(parent.fault)
+				expect.eq(#parent.list().tasks, 2)
+			end
+
+			local journal_before_bad_ops = #journal_records
 			local bad_subfields = {
-				{ version = 1, seq = 99, op = "create", task = { id = "T-bad-seq", seq = "bad" } },
-				{ version = 1, seq = 99, op = "create", task = { id = "T-bad-notes", notes = 123 } },
-				{ version = 1, seq = 1, op = "create", task = { id = "T-low-notes", notes = 123 } },
+				{ version = 1, seq = 99, op = "create", task = { id = "T-bad-seq", title = "Bad seq", seq = "bad" } },
+				{
+					version = 1,
+					seq = 99,
+					op = "create",
+					task = { id = "T-bad-notes", title = "Bad notes", notes = 123 },
+				},
+				{
+					version = 1,
+					seq = 1,
+					op = "create",
+					task = { id = "T-low-notes", title = "Low notes", notes = 123 },
+				},
+				{ version = 1, seq = 99, op = "create", task = { id = "T-empty-title", title = "" } },
+				{
+					version = 1,
+					seq = 1,
+					op = "create",
+					task = { id = "T-bad-status", title = "Bad status", status = "bogus" },
+				},
+				{ version = 1, seq = 99, op = "claim", id = "T-missing" },
+				{ version = 1, seq = 1, op = "claim", id = "T-missing", owner = "a1", lease_expires_at_ms = "bad" },
+				{ version = 1, seq = 99, op = "update", snapshot = { status = "pending" } },
+				{ version = 1, seq = 1, op = "update", id = "T-missing", snapshot = { status = "bogus" } },
+				{ version = 1, seq = 99, op = "complete" },
+				{ version = 1, seq = 1, op = "complete", id = "T-missing", notes = 123 },
+				{ version = 1, seq = 99, op = "release" },
+				{ version = 1, seq = 1, op = "release", id = "T-missing", notes = 123 },
 				{ version = 1, seq = 99, op = "release_batch", releases = { 123 } },
+				{ version = 1, seq = 1, op = "release_batch", releases = { { id = "" } } },
+				{ version = 1, seq = 1, op = "release_batch", releases = { { id = "T-missing", notes = 123 } } },
+				{ version = 1, seq = 99, op = "clear", next_seq = "bad" },
+				{ version = 1, seq = 1, op = "clear", board_gen = "bad" },
 			}
 			for _, bad_op in ipairs(bad_subfields) do
 				local d = mare.json.decode(saved_mirror)
@@ -1764,6 +1822,7 @@ describe("team", function()
 				expect.truthy(tostring(err_o):find("corrupt team mirror", 1, true))
 				expect.truthy(parent.fault)
 				expect.eq(#parent.list().tasks, 2)
+				expect.eq(#journal_records, journal_before_bad_ops)
 			end
 
 			-- Partial flush preservation: op seq 4 flushes, op seq 5 fails; recovery does not duplicate seq 4.
@@ -1777,6 +1836,47 @@ describe("team", function()
 			expect.truthy(parent.restore())
 			expect.eq(parent.fault, nil)
 			expect.eq(#journal_records, 5)
+			expect.eq(#parent.list().tasks, 2)
+
+			-- P2-A: Stage-1 board_mod.replay rejects non-table input and corrupt journal subfields
+			-- via stage1_err (setting S.fault and preserving same-session prev_board / clearing cross-session).
+			local non_table_rep, non_table_err = board_mod.replay("not-a-table")
+			expect.eq(non_table_rep, nil)
+			expect.truthy(non_table_err)
+
+			local saved_journal = {}
+			for i, rec in ipairs(journal_records) do
+				saved_journal[i] = rec
+			end
+			journal_records[#journal_records + 1] =
+				{ version = 1, seq = 99, op = "create", task = { id = "T-j-bad", title = "Bad", seq = "bad" } }
+			local ok_j1, err_j1 = parent.restore()
+			expect.falsy(ok_j1)
+			expect.truthy(err_j1)
+			expect.truthy(parent.fault)
+			expect.eq(#parent.list().tasks, 2)
+
+			journal_records[#journal_records] =
+				{ version = 1, seq = 99, op = "update", id = "T-3", snapshot = { status = "bogus" } }
+			local ok_j2, err_j2 = parent.restore()
+			expect.falsy(ok_j2)
+			expect.truthy(err_j2)
+			expect.truthy(parent.fault)
+			expect.eq(#parent.list().tasks, 2)
+
+			-- Switched session with corrupt Stage-1 journal clears stale state while faulting.
+			sess_info = { session_id = "sess-xval-2", session_epoch = "ep-1", ephemeral = false, readonly = false }
+			local ok_j_sw, err_j_sw = parent.restore()
+			expect.falsy(ok_j_sw)
+			expect.truthy(err_j_sw)
+			expect.truthy(parent.fault)
+			expect.eq(#parent.list().tasks, 0)
+
+			-- Restore session 1 cleanly.
+			journal_records = saved_journal
+			sess_info = { session_id = "sess-xval", session_epoch = "ep-1", ephemeral = false, readonly = false }
+			expect.truthy(parent.restore())
+			expect.eq(parent.fault, nil)
 			expect.eq(#parent.list().tasks, 2)
 		end
 	)
