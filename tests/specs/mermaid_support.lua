@@ -253,9 +253,6 @@ function M.make_env(opts)
 	end
 	local ctx
 	local function register_presenter(caller_ctx, lang, def)
-		if presenter_hooks.on_register then
-			presenter_hooks.on_register(lang, def)
-		end
 		presenter_stacks[lang] = presenter_stacks[lang] or {}
 		local reg = { lang = lang, def = def, active = true }
 		table.insert(presenter_stacks[lang], reg)
@@ -287,6 +284,9 @@ function M.make_env(opts)
 		caller_ctx:effect(function()
 			return remove
 		end)
+		if presenter_hooks.on_register then
+			presenter_hooks.on_register(lang, def)
+		end
 		return remove
 	end
 	ctx = {
@@ -385,54 +385,98 @@ function M.make_env(opts)
 		plugin = function(self, component)
 			local child_effects = {}
 			local child_disposed = false
-			local child_sub = setmetatable({
+			local child_err = nil
+			local child_sub
+			child_sub = setmetatable({
 				effect = function(_, setup)
+					if child_disposed then
+						error("INACTIVE_EFFECT", 0)
+					end
 					return add_effect(child_effects, setup)
 				end,
 			}, { __index = self })
 			child_sub.ui = setmetatable({
 				markdown_presenter = function(_, lang, def)
+					if child_disposed then
+						error("ui.markdown_presenter: the caller's context was disposed", 0)
+					end
 					return register_presenter(child_sub, lang, def)
 				end,
 			}, { __index = self.ui })
 			local unregister_parent
+			local done = false
+			local waiters = {}
+			local function wake_waiters()
+				local list = waiters
+				waiters = {}
+				for _, ch in ipairs(list) do
+					ch:send(true)
+				end
+			end
+			local function wait_settled()
+				if done then
+					return
+				end
+				local tx, rx = mare.task.channel()
+				waiters[#waiters + 1] = tx
+				rx:recv()
+			end
+			local fiber
 			local function dispose_child()
-				if child_disposed then
-					return { await = function() end }
+				if not child_disposed then
+					child_disposed = true
+					if unregister_parent then
+						unregister_parent()
+						unregister_parent = nil
+					end
+					run_effects(child_effects)
 				end
-				child_disposed = true
-				if unregister_parent then
-					unregister_parent()
-					unregister_parent = nil
-				end
-				run_effects(child_effects)
-				return { await = function() end }
+				return {
+					await = function()
+						wait_settled()
+						run_effects(child_effects)
+					end,
+				}
 			end
 			unregister_parent = add_effect(dispose_cbs, function()
 				return dispose_child
 			end)
-			local done = false
-			local done_tx, done_rx = mare.task.channel()
-			if opts.async_plugin then
-				mare.task.spawn(function()
+			local function run_component()
+				local ok, err = pcall(function()
 					if not child_disposed then
 						component(child_sub)
 					end
-					done = true
-					done_tx:send(true)
 				end)
-			else
-				component(child_sub)
+				if not ok then
+					child_err = err
+					run_effects(child_effects)
+				elseif child_disposed then
+					run_effects(child_effects)
+				end
 				done = true
+				wake_waiters()
 			end
-			return {
+			if opts.async_plugin then
+				mare.task.spawn(run_component)
+			else
+				run_component()
+			end
+			fiber = {
 				dispose = dispose_child,
 				await = function()
-					if not done then
-						done_rx:recv()
-					end
+					-- Matches Cordis Fiber:await(): returns a Future without blocking here.
+					return {
+						await = function()
+							wait_settled()
+							if child_err ~= nil then
+								error(child_err, 0)
+							end
+							return fiber
+						end,
+					}
 				end,
 			}
+			return fiber
 		end,
 		bail = function()
 			return true

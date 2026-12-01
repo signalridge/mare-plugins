@@ -1393,9 +1393,11 @@ describe("goal", function()
 				local spawned_tasks = {}
 				local reload_active = false
 				local reload_gate = nil
+				local barrier_entered_tx, barrier_entered_rx = mare.task.channel()
 				local kernel_svc = {
 					reload_barrier = function()
 						if reload_active and reload_gate then
+							barrier_entered_tx:send(true)
 							reload_gate:wait()
 						end
 					end,
@@ -1451,12 +1453,25 @@ describe("goal", function()
 					after = function()
 						return { cancel = function() end }
 					end,
-					spawn = function(_, fn, ...)
+					spawn = function(self, fn, ...)
 						local args = table.pack(...)
 						local handle = mare.task.spawn(function()
 							fn(table.unpack(args, 1, args.n))
 						end)
 						spawned_tasks[#spawned_tasks + 1] = handle
+						-- Mirror mare_kernel/plugins/task.lua: fiber owns task and aborts on unload.
+						self:effect(function()
+							return function()
+								if
+									handle
+									and type(handle.done) == "function"
+									and not handle:done()
+									and type(handle.abort) == "function"
+								then
+									pcall(handle.abort, handle)
+								end
+							end
+						end)
 						return handle
 					end,
 					get = function(_, name)
@@ -1531,7 +1546,6 @@ describe("goal", function()
 					end
 				end
 				local function unload_parent_cordis_order()
-					abort_owned_tasks()
 					local list = parent_disposables
 					parent_disposables = {}
 					local indices = {}
@@ -1561,7 +1575,6 @@ describe("goal", function()
 					if pending > 0 then
 						done_rx:recv()
 					end
-					abort_owned_tasks()
 				end
 				local function unload_plan_mode(skip_wait)
 					plan_up = false
@@ -1575,6 +1588,23 @@ describe("goal", function()
 					if not skip_wait then
 						wait_owned_tasks()
 					end
+				end
+				local function forced_root_close()
+					-- Mirror Cordis root:close(): plan-mode and goal fibers unload concurrently
+					-- without pre-aborting owned tasks beforehand.
+					local done1_tx, done1_rx = mare.task.channel()
+					local done2_tx, done2_rx = mare.task.channel()
+					mare.task.spawn(function()
+						unload_plan_mode(true)
+						done1_tx:send(true)
+					end)
+					mare.task.spawn(function()
+						unload_parent_cordis_order()
+						done2_tx:send(true)
+					end)
+					done1_rx:recv()
+					done2_rx:recv()
+					wait_owned_tasks()
 				end
 				local function begin_reload()
 					reload_active = true
@@ -1602,8 +1632,12 @@ describe("goal", function()
 					fire = fire,
 					unload_parent = unload_parent_cordis_order,
 					unload_plan_mode = unload_plan_mode,
+					forced_root_close = forced_root_close,
 					begin_reload = begin_reload,
 					end_reload = end_reload,
+					wait_barrier_entered = function()
+						return barrier_entered_rx:recv()
+					end,
 					set_plan_up = function(v)
 						plan_up = v
 					end,
@@ -1624,11 +1658,12 @@ describe("goal", function()
 			h_forward.unload_parent()
 			expect.eq(#h_forward.ui_notices, 0)
 
-			-- 2. Full /reload where plan-mode unloads BEFORE goal must NOT emit warning.
+			-- 2. Full /reload where plan-mode unloads BEFORE goal must enter reload_barrier and NOT emit warning.
 			local h_full_reload = make_cordis_teardown_harness()
 			h_full_reload.goals:create(nil, "Full reload")
 			h_full_reload.begin_reload()
 			h_full_reload.unload_plan_mode(true)
+			expect.truthy(h_full_reload.wait_barrier_entered())
 			h_full_reload.unload_parent()
 			h_full_reload.end_reload()
 			expect.eq(#h_full_reload.ui_notices, 0)
@@ -1638,11 +1673,12 @@ describe("goal", function()
 			h_pm_reload.goals:create(nil, "Plan mode reload")
 			h_pm_reload.begin_reload()
 			h_pm_reload.unload_plan_mode(true)
+			expect.truthy(h_pm_reload.wait_barrier_entered())
 			h_pm_reload.set_plan_up(true)
 			h_pm_reload.end_reload()
 			expect.eq(#h_pm_reload.ui_notices, 0)
 
-			-- 4. Host shutdown (both normal app/shutdown and timed-out app/shutdown + root:close) must NOT emit warning.
+			-- 4. Host shutdown (both normal app/shutdown and timed-out app/shutdown + concurrent root:close) must NOT emit warning.
 			local h_shutdown = make_cordis_teardown_harness()
 			h_shutdown.goals:create(nil, "Host shutdown")
 			h_shutdown.fire("app/shutdown")
@@ -1651,8 +1687,7 @@ describe("goal", function()
 
 			local h_shutdown_timeout = make_cordis_teardown_harness()
 			h_shutdown_timeout.goals:create(nil, "Host shutdown timeout")
-			h_shutdown_timeout.unload_plan_mode(true)
-			h_shutdown_timeout.unload_parent()
+			h_shutdown_timeout.forced_root_close()
 			expect.eq(#h_shutdown_timeout.ui_notices, 0)
 
 			-- 5. Unloading/disabling plan_mode while goal remains active and plan_mode is active MUST emit warning.
@@ -1668,6 +1703,7 @@ describe("goal", function()
 			h_pm_disabled.goals:create(nil, "Plan mode disabled via config")
 			h_pm_disabled.begin_reload()
 			h_pm_disabled.unload_plan_mode(true)
+			expect.truthy(h_pm_disabled.wait_barrier_entered())
 			h_pm_disabled.end_reload()
 			expect.eq(#h_pm_disabled.ui_notices, 1)
 			expect.eq(h_pm_disabled.ui_notices[1].level, "warning")

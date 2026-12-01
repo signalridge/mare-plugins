@@ -454,10 +454,20 @@ return function(ctx, cfg)
 		}
 	end
 
-	local function await_if_thenable(val)
-		if (type(val) == "table" or type(val) == "userdata") and type(val.await) == "function" then
-			pcall(val.await, val)
+	local function is_awaitable(val)
+		return (type(val) == "table" or type(val) == "userdata") and type(val.await) == "function"
+	end
+
+	local function await_value(val, stop_on_identity)
+		local cur = val
+		while is_awaitable(cur) do
+			local nxt = cur:await()
+			if nxt == nil or nxt == cur or (stop_on_identity ~= nil and nxt == stop_on_identity) then
+				return nxt
+			end
+			cur = nxt
 		end
+		return cur
 	end
 
 	local function teardown_presenters()
@@ -467,8 +477,13 @@ return function(ctx, cfg)
 		registered_timeout_ms = nil
 		if scope and require("mare_lib").callable(scope.dispose) then
 			local ok, res = pcall(scope.dispose, scope)
-			if ok then
-				await_if_thenable(res)
+			if not ok then
+				mare.log("warn", "Mermaid presenter dispose failed: " .. tostring(res))
+			elseif is_awaitable(res) then
+				local aok, aerr = pcall(await_value, res, res)
+				if not aok then
+					mare.log("warn", "Mermaid presenter dispose await failed: " .. tostring(aerr))
+				end
 			end
 		end
 		for _, remove_fn in ipairs(presenter_removers) do
@@ -492,6 +507,7 @@ return function(ctx, cfg)
 				local want_preview = cfg.streaming_preview
 				local want_timeout_ms = cfg.timeout_ms + 10000
 				local has_active = presenter_scope ~= nil or #presenter_removers > 0
+				local attempted = false
 				if not want_active then
 					if has_active then
 						teardown_presenters()
@@ -501,13 +517,15 @@ return function(ctx, cfg)
 					or registered_preview ~= want_preview
 					or registered_timeout_ms ~= want_timeout_ms
 				then
+					attempted = true
 					if has_active then
 						teardown_presenters()
 					end
 					if not disposed and automatic_enabled then
-						local preview = cfg.streaming_preview
-						local timeout_ms = cfg.timeout_ms + 10000
+						local preview = want_preview
+						local timeout_ms = want_timeout_ms
 						if require("mare_lib").callable(ctx.plugin) then
+							local scope_registered = false
 							local created = ctx:plugin(function(sub)
 								if disposed or not automatic_enabled then
 									return
@@ -520,11 +538,19 @@ return function(ctx, cfg)
 										requires_artifact_images = true,
 									})
 								end
+								scope_registered = true
 							end)
 							presenter_scope = created
-							registered_preview = preview
-							registered_timeout_ms = timeout_ms
-							await_if_thenable(created)
+							local await_ok, await_err = pcall(await_value, created, created)
+							if not await_ok or not scope_registered or disposed or not automatic_enabled then
+								teardown_presenters()
+								if not await_ok then
+									mare.log("warn", "Mermaid presenter registration failed: " .. tostring(await_err))
+								end
+							else
+								registered_preview = preview
+								registered_timeout_ms = timeout_ms
+							end
 						else
 							for _, language in ipairs({ "mermaid", "mmd" }) do
 								presenter_removers[#presenter_removers + 1] = ctx.ui:markdown_presenter(language, {
@@ -544,9 +570,21 @@ return function(ctx, cfg)
 						not disposed
 						and automatic_enabled
 						and (
-							(presenter_scope == nil and #presenter_removers == 0)
-							or registered_preview ~= cfg.streaming_preview
-							or registered_timeout_ms ~= cfg.timeout_ms + 10000
+							(
+								attempted
+								and (
+									want_preview ~= cfg.streaming_preview
+									or want_timeout_ms ~= cfg.timeout_ms + 10000
+									or not want_active
+								)
+							)
+							or (
+								(presenter_scope ~= nil or #presenter_removers > 0)
+								and (
+									registered_preview ~= cfg.streaming_preview
+									or registered_timeout_ms ~= cfg.timeout_ms + 10000
+								)
+							)
 						)
 					)
 					or ((disposed or not automatic_enabled) and (presenter_scope ~= nil or #presenter_removers > 0))

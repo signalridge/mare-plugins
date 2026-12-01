@@ -1977,5 +1977,258 @@ describe("plan-mode", function()
 		expect.eq(mock_llm:scoped_effort("plan", model), "low")
 		expect.eq(mock_llm:effort(), "low")
 		inst5.dispose()
+
+		-- 5. Host-saved persisted scoped effort + global config (plan_effort = high, effort_scope = global):
+		--    global path must NOT overwrite host-saved "low" in plan scope!
+		persisted_scoped.plan = { [model.ref] = "low" }
+		scoped_efforts.plan = {}
+		scoped_cleared.plan = {}
+		global_efforts = {}
+		active_scope = nil
+		records = {}
+		local inst6 = mount_instance({ plan_effort = "high", effort_scope = "global" })
+		inst6.command.run("on")
+		expect.eq(mock_llm:effort(), "high")
+		expect.eq(mock_llm:scoped_effort("plan", model), "low")
+		inst6.cfg.effort_scope = "plan"
+		inst6.emit_option("plugins.plan-mode.effort_scope", "plan")
+		expect.eq(mock_llm:scoped_effort("plan", model), "low")
+		expect.eq(mock_llm:effort(), "low")
+		inst6.cfg.plan_effort = "medium"
+		inst6.emit_option("plugins.plan-mode.plan_effort", "medium")
+		expect.eq(mock_llm:scoped_effort("plan", model), "low")
+		inst6.dispose()
+		local inst7 = mount_instance({ plan_effort = false, effort_scope = "plan" })
+		expect.eq(mock_llm:scoped_effort("plan", model), "low")
+		inst7.dispose()
+	end)
+
+	it("preserves external matching set_effort and converges interleaved option/changed updates", function()
+		mare.ui.notify = function() end
+		mare.ui.can_respond = function()
+			return false
+		end
+		local model = { ref = "faux/echo", context_window = 100000, options = { "low", "medium", "high" } }
+		local global_efforts, scoped_efforts, scoped_cleared, persisted_scoped, active_scope = {}, {}, {}, {}, nil
+		local events = {}
+		local on_set_effort_hook = nil
+		local mock_llm = {
+			current = function()
+				return model
+			end,
+			effort_options = function(_, m)
+				return m and m.options or nil
+			end,
+			clamp_effort = function(_, m, wanted)
+				if not m or not m.options then
+					return nil
+				end
+				if wanted then
+					for _, opt in ipairs(m.options) do
+						if opt == wanted then
+							return opt
+						end
+					end
+					return nil
+				end
+				if active_scope then
+					local s = not (scoped_cleared[active_scope] and scoped_cleared[active_scope][m.ref])
+						and (
+							(scoped_efforts[active_scope] and scoped_efforts[active_scope][m.ref])
+							or (persisted_scoped[active_scope] and persisted_scoped[active_scope][m.ref])
+						)
+					if s then
+						return s
+					end
+				end
+				return global_efforts[m.ref] or "medium"
+			end,
+			effort = function(self)
+				return self:clamp_effort(model)
+			end,
+			set_effort = function(self, level, opts)
+				opts = opts or {}
+				if opts.scope_name then
+					scoped_efforts[opts.scope_name] = scoped_efforts[opts.scope_name] or {}
+					scoped_efforts[opts.scope_name][model.ref] = level
+					if scoped_cleared[opts.scope_name] then
+						scoped_cleared[opts.scope_name][model.ref] = nil
+					end
+					if opts.save ~= false then
+						persisted_scoped[opts.scope_name] = persisted_scoped[opts.scope_name] or {}
+						persisted_scoped[opts.scope_name][model.ref] = level
+					end
+				end
+				if not opts.scope_name or opts.also_global then
+					global_efforts[model.ref] = level
+				end
+				local ev = {
+					model = model,
+					effort = self:effort(),
+					scope = active_scope,
+					scoped_only = (opts.scope_name ~= nil and not opts.also_global),
+					params_only = true,
+				}
+				for _, fn in ipairs(events["llm/model-changed"] or {}) do
+					fn(ev)
+				end
+				if on_set_effort_hook then
+					on_set_effort_hook(level, opts)
+				end
+			end,
+			scoped_effort = function(_, scope, m)
+				local target = m or model
+				if not target or (scoped_cleared[scope] and scoped_cleared[scope][target.ref]) then
+					return nil
+				end
+				return (scoped_efforts[scope] and scoped_efforts[scope][target.ref])
+					or (persisted_scoped[scope] and persisted_scoped[scope][target.ref])
+					or nil
+			end,
+			clear_scope = function(_, scope, m, opts)
+				local target = m or model
+				if not target then
+					return
+				end
+				if scoped_efforts[scope] then
+					scoped_efforts[scope][target.ref] = nil
+				end
+				if opts and opts.save == false then
+					scoped_cleared[scope] = scoped_cleared[scope] or {}
+					scoped_cleared[scope][target.ref] = true
+				else
+					if scoped_cleared[scope] then
+						scoped_cleared[scope][target.ref] = nil
+					end
+					if persisted_scoped[scope] then
+						persisted_scoped[scope][target.ref] = nil
+					end
+				end
+			end,
+			active_scope = function()
+				return active_scope
+			end,
+			set_active_scope = function(_, s)
+				active_scope = s
+			end,
+		}
+		local records, command, service = {}, nil, nil
+		local l_ctx = {
+			session = {
+				info = function()
+					return { session_id = "s-race", session_epoch = "e1", ephemeral = true, readonly = false }
+				end,
+				list_records = function()
+					return { data = records }
+				end,
+				add_record = function(_, _, value)
+					records[#records + 1] = value
+					return { durable = true }
+				end,
+			},
+			context = { invalidate = function() end, section = function() end },
+			ui = { invalidate = function() end, widget = function() end },
+			commands = {
+				register = function(_, _, def)
+					command = def
+				end,
+			},
+			tools = { register = function() end },
+			agent = {
+				get = function()
+					return { busy = false, queued = 0 }
+				end,
+				register_activity = function() end,
+				notify = function() end,
+				steer = function() end,
+				prompt = function() end,
+			},
+			llm = mock_llm,
+			policy = { voter = function() end },
+			bus = { emit = function() end },
+			on = function(_, name, fn)
+				events[name] = events[name] or {}
+				events[name][#events[name] + 1] = fn
+			end,
+			effect = function(_, setup)
+				setup()
+			end,
+			spawn = spawn,
+			provide = function(_, name, svc)
+				if name == "plan_mode" then
+					service = svc
+				end
+			end,
+		}
+		local cfg = support.default_config(plugin)
+		cfg.plan_effort = "high"
+		cfg.effort_scope = "plan"
+		plugin.apply(l_ctx, cfg)
+		command.run("on")
+		expect.eq(mock_llm:effort(), "high")
+
+		-- 1. External caller explicitly saves the SAME effort level ("high") via llm:set_effort:
+		--    subsequent config change to "medium" must NOT clear or overwrite external caller's "high".
+		mock_llm:set_effort("high", { scope_name = "plan", save = true })
+		cfg.plan_effort = "medium"
+		for _, fn in ipairs(events["option/changed"] or {}) do
+			fn({ name = "plugins.plan-mode.plan_effort", value = "medium" })
+		end
+		expect.eq(mock_llm:scoped_effort("plan", model), "high")
+		expect.eq(mock_llm:effort(), "high")
+
+		-- Clear external override back to config-managed "medium"
+		expect.eq(command.run("effort clear"), nil)
+		mock_llm:clear_scope("plan", model, { save = true })
+		-- Reset test to fresh config-managed state via /plan effort clear + fresh cfg
+		expect.eq(command.run("off"), nil)
+		-- Re-mount clean instance for interleaved barrier test: high -> low -> medium
+		events = {}
+		scoped_efforts, scoped_cleared, persisted_scoped, global_efforts, active_scope = {}, {}, {}, {}, nil
+		records = {}
+		plugin.apply(l_ctx, cfg)
+		cfg.plan_effort = "high"
+		cfg.effort_scope = "plan"
+		command.run("on")
+		expect.eq(mock_llm:effort(), "high")
+
+		local entered_tx, entered_rx = mare.task.channel()
+		local gate_tx, gate_rx = mare.task.channel()
+		local armed = true
+		on_set_effort_hook = function(level)
+			if armed and level == "low" then
+				armed = false
+				entered_tx:send(true)
+				gate_rx:recv()
+			end
+		end
+
+		local t1_tx, t1_rx = mare.task.channel()
+		mare.task.spawn(function()
+			cfg.plan_effort = "low"
+			for _, fn in ipairs(events["option/changed"] or {}) do
+				fn({ name = "plugins.plan-mode.plan_effort", value = "low" })
+			end
+			t1_tx:send(true)
+		end)
+		expect.truthy(entered_rx:recv())
+
+		-- Notification B fires while A is yielded inside llm:set_effort("low"):
+		local t2_tx, t2_rx = mare.task.channel()
+		mare.task.spawn(function()
+			cfg.plan_effort = "medium"
+			for _, fn in ipairs(events["option/changed"] or {}) do
+				fn({ name = "plugins.plan-mode.plan_effort", value = "medium" })
+			end
+			t2_tx:send(true)
+		end)
+		mare.task.sleep(5)
+		gate_tx:send(true)
+		t1_rx:recv()
+		t2_rx:recv()
+
+		expect.eq(service.effort().configured_effort, "medium")
+		expect.eq(mock_llm:scoped_effort("plan", model), "medium")
+		expect.eq(mock_llm:effort(), "medium")
 	end)
 end)

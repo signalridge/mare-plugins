@@ -8,6 +8,12 @@ return function(ctx, cfg, is_active, current_view)
 	local applied_config_effort = {}
 	local global_applied = false
 	local last_owner = nil
+	local internal_plan_write = 0
+	local sync_running = false
+	local sync_dirty = false
+	local pending_config_clear = false
+	local desired_active = nil
+	local disposed = false
 
 	local function current_scope()
 		if scope_override ~= nil then
@@ -96,17 +102,19 @@ return function(ctx, cfg, is_active, current_view)
 			if (target_ref == nil or ref == target_ref) and override_efforts[ref] == nil then
 				local cur_scoped = llm:scoped_effort("plan", entry.model)
 				if cur_scoped == entry.value then
+					internal_plan_write = internal_plan_write + 1
 					pcall(llm.clear_scope, llm, "plan", entry.model, { save = false })
+					internal_plan_write = internal_plan_write - 1
 				end
 				applied_config_effort[ref] = nil
 			end
 		end
 	end
 
-	function M.sync(active)
+	local function sync_once(active)
 		local llm = get_llm()
 		if not llm then
-			return
+			return false
 		end
 		local info = ctx.session and require("mare_lib").callable(ctx.session.info) and ctx.session:info() or nil
 		local owner = info and (tostring(info.session_id or "") .. "\0" .. tostring(info.session_epoch or "")) or nil
@@ -114,13 +122,19 @@ return function(ctx, cfg, is_active, current_view)
 			last_owner = owner
 			global_applied = false
 		end
+		if pending_config_clear then
+			pending_config_clear = false
+			clear_config_applied(llm, nil)
+		end
 		if not active then
 			global_applied = false
 			clear_active_plan_scope(llm)
-			return
+			return false
 		end
 		local model = require("mare_lib").callable(llm.current) and llm:current() or nil
 		local has_effort_param = model_supports_effort(llm, model)
+		local attempted_plan_effort = cfg.plan_effort
+		local attempted_scope_cfg = cfg.effort_scope
 		local target = wanted_effort(model)
 		local scope = current_scope()
 		local ref = model and model.ref or nil
@@ -131,14 +145,16 @@ return function(ctx, cfg, is_active, current_view)
 		local applied_cfg = applied_entry and applied_entry.value or nil
 		if scope == "plan" then
 			if not supports_scoped(llm) then
-				return
+				return false
 			end
 			local scoped = has_effort_param and llm:scoped_effort("plan", model) or nil
 			if not has_override and not is_cleared and applied_cfg ~= nil and scoped == applied_cfg then
 				local desired = target ~= nil and has_effort_param and clamp(llm, model, target) or nil
 				if desired ~= applied_cfg then
 					if desired == nil then
+						internal_plan_write = internal_plan_write + 1
 						pcall(llm.clear_scope, llm, "plan", model, { save = false })
+						internal_plan_write = internal_plan_write - 1
 						applied_config_effort[ref] = nil
 						scoped = nil
 					else
@@ -149,12 +165,17 @@ return function(ctx, cfg, is_active, current_view)
 			if scoped == nil and target ~= nil and has_effort_param then
 				local clamped = clamp(llm, model, target)
 				if clamped ~= nil then
+					local prev_entry = ref ~= nil and applied_config_effort[ref] or nil
+					if from_config and ref ~= nil then
+						applied_config_effort[ref] = { value = clamped, model = model }
+					end
+					internal_plan_write = internal_plan_write + 1
 					local ok = pcall(llm.set_effort, llm, clamped, { scope_name = "plan", save = false })
+					internal_plan_write = internal_plan_write - 1
 					if ok then
 						scoped = llm:scoped_effort("plan", model) or clamped
-						if from_config and ref ~= nil then
-							applied_config_effort[ref] = { value = clamped, model = model }
-						end
+					elseif ref ~= nil then
+						applied_config_effort[ref] = prev_entry
 					end
 				end
 			end
@@ -165,9 +186,10 @@ return function(ctx, cfg, is_active, current_view)
 			else
 				clear_active_plan_scope(llm)
 			end
-			return
+			return attempted_plan_effort ~= cfg.plan_effort or attempted_scope_cfg ~= cfg.effort_scope
 		end
 		-- Global scope: keep global active scope and apply plan effort globally once per activation.
+		-- Never overwrite a host-saved or externally owned plan-scoped effort.
 		clear_active_plan_scope(llm)
 		if
 			target ~= nil
@@ -178,24 +200,63 @@ return function(ctx, cfg, is_active, current_view)
 			local clamped = clamp(llm, model, target)
 			if clamped ~= nil then
 				local pre_scoped = supports_scoped(llm) and llm:scoped_effort("plan", model) or nil
-				local opts = supports_scoped(llm) and { scope_name = "plan", also_global = true, save = false }
+				local owns_plan_scope = supports_scoped(llm)
+					and from_config
+					and ref ~= nil
+					and (pre_scoped == nil or (applied_cfg ~= nil and pre_scoped == applied_cfg))
+				local prev_entry = ref ~= nil and applied_config_effort[ref] or nil
+				if owns_plan_scope then
+					applied_config_effort[ref] = { value = clamped, model = model }
+				end
+				local opts = owns_plan_scope and { scope_name = "plan", also_global = true, save = false }
 					or { save = false }
-				if pcall(llm.set_effort, llm, clamped, opts) then
+				internal_plan_write = internal_plan_write + 1
+				local ok = pcall(llm.set_effort, llm, clamped, opts)
+				internal_plan_write = internal_plan_write - 1
+				if ok then
 					global_applied = true
-					if
-						supports_scoped(llm)
-						and from_config
-						and ref ~= nil
-						and (pre_scoped == nil or pre_scoped == applied_cfg)
-					then
-						applied_config_effort[ref] = { value = clamped, model = model }
-					end
+				elseif owns_plan_scope and ref ~= nil then
+					applied_config_effort[ref] = prev_entry
 				end
 			end
+		end
+		return attempted_plan_effort ~= cfg.plan_effort or attempted_scope_cfg ~= cfg.effort_scope
+	end
+
+	function M.sync(active)
+		if disposed then
+			return
+		end
+		desired_active = active
+		if sync_running then
+			sync_dirty = true
+			return
+		end
+		sync_running = true
+		local ok, err = pcall(function()
+			repeat
+				sync_dirty = false
+				local active_now = desired_active ~= nil and desired_active or is_active()
+				if sync_once(active_now) then
+					pending_config_clear = true
+					sync_dirty = true
+				end
+			until disposed or not sync_dirty
+		end)
+		sync_running = false
+		if disposed then
+			local llm = get_llm()
+			clear_active_plan_scope(llm)
+			clear_config_applied(llm, nil)
+		end
+		if not ok then
+			error(err, 0)
 		end
 	end
 
 	function M.dispose()
+		disposed = true
+		sync_dirty = false
 		local llm = get_llm()
 		clear_active_plan_scope(llm)
 		clear_config_applied(llm, nil)
@@ -306,7 +367,9 @@ return function(ctx, cfg, is_active, current_view)
 			end
 			global_applied = false
 			if supports_scoped(llm) then
-				llm:clear_scope("plan", model, { save = not temporary })
+				internal_plan_write = internal_plan_write + 1
+				pcall(llm.clear_scope, llm, "plan", model, { save = not temporary })
+				internal_plan_write = internal_plan_write - 1
 			end
 			M.sync(is_active())
 			mare.ui.notify("Plan effort override cleared" .. (temporary and " (this session)" or ""))
@@ -350,7 +413,9 @@ return function(ctx, cfg, is_active, current_view)
 		local save = not temporary
 		local set_opts = target_scope == "plan" and { scope_name = "plan", save = save }
 			or (supports_scoped(llm) and { scope_name = "plan", also_global = true, save = save } or { save = save })
+		internal_plan_write = internal_plan_write + 1
 		local ok, err = pcall(llm.set_effort, llm, level, set_opts)
+		internal_plan_write = internal_plan_write - 1
 		if not ok then
 			return { status = "rejected", reason = tostring(err) }
 		end
@@ -371,8 +436,18 @@ return function(ctx, cfg, is_active, current_view)
 		return nil
 	end
 
+	ctx:on("llm/model-changed", function(ev)
+		if internal_plan_write > 0 or type(ev) ~= "table" or not ev.params_only then
+			return
+		end
+		local ref = type(ev.model) == "table" and ev.model.ref or nil
+		if ref and (ev.scoped_only or ev.scope == "plan") then
+			applied_config_effort[ref] = nil
+		end
+	end)
+
 	ctx:on("option/changed", function(ev)
-		if type(ev) ~= "table" or type(ev.name) ~= "string" then
+		if disposed or type(ev) ~= "table" or type(ev.name) ~= "string" then
 			return
 		end
 		if ev.name == "plugins.plan-mode.plan_effort" then
@@ -383,16 +458,25 @@ return function(ctx, cfg, is_active, current_view)
 			if not has_override then
 				global_applied = false
 			end
-			clear_config_applied(llm, nil)
-			if is_active() then
-				M.sync(true)
+			pending_config_clear = true
+			if not sync_running then
+				if is_active() then
+					M.sync(true)
+				else
+					pending_config_clear = false
+					clear_config_applied(llm, nil)
+				end
+			else
+				sync_dirty = true
 			end
 		elseif ev.name == "plugins.plan-mode.effort_scope" then
 			if scope_override == nil then
 				if current_scope() == "global" then
 					global_applied = false
 				end
-				if is_active() then
+				if sync_running then
+					sync_dirty = true
+				elseif is_active() then
 					M.sync(true)
 				end
 			end

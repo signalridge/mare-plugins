@@ -538,4 +538,75 @@ describe("mermaid", function()
 		expect.eq(env.presenter_count(), 0)
 		expect.eq(env.parent_effect_count(), 0)
 	end)
+
+	it("handles child fiber registration failure and mid-registration dispose cleanly", function()
+		-- 1. Failed child fiber registration rolls back partial presenter and recovers on next update.
+		env = H.make_env({ async_plugin = true })
+		local _, cfg = H.apply_plugin(env)
+		expect.eq(env.presenter_count(), 2)
+		local baseline_effects = env.parent_effect_count()
+
+		local fail_second = true
+		env.set_presenter_hooks({
+			on_register = function(lang)
+				if fail_second and lang == "mmd" then
+					fail_second = false
+					error("simulated presenter registration failure", 0)
+				end
+			end,
+		})
+		cfg.timeout_ms = 31000
+		env.emit_event("option/changed", { name = "plugins.mermaid.timeout_ms", value = 31000 })
+		expect.eq(env.presenter_count(), 0)
+		expect.eq(env.parent_effect_count(), baseline_effects - 1)
+
+		-- Subsequent valid config update with same or updated values recovers to 2 active presenters.
+		cfg.timeout_ms = 32000
+		env.emit_event("option/changed", { name = "plugins.mermaid.timeout_ms", value = 32000 })
+		expect.eq(env.presenter_count(), 2)
+		expect.eq(env.parent_effect_count(), baseline_effects)
+		expect.eq(env.presenters.mermaid.timeout_ms, 42000)
+		env.dispose()
+		env.restore()
+
+		-- 2. Disposing parent plugin WHILE child fiber registration is yielded leaves 0 presenters & 0 effects.
+		env = H.make_env({ async_plugin = true })
+		local _, cfg2 = H.apply_plugin(env)
+		expect.eq(env.presenter_count(), 2)
+
+		local mid_tx, mid_rx = mare.task.channel()
+		local release_tx, release_rx = mare.task.channel()
+		local armed_mid = true
+		env.set_presenter_hooks({
+			on_register = function(lang)
+				if armed_mid and lang == "mermaid" then
+					armed_mid = false
+					mid_tx:send(true)
+					release_rx:recv()
+				end
+			end,
+		})
+
+		local update_tx, update_rx = mare.task.channel()
+		mare.task.spawn(function()
+			cfg2.streaming_preview = false
+			env.emit_event("option/changed", { name = "plugins.mermaid.streaming_preview", value = false })
+			update_tx:send(true)
+		end)
+		expect.truthy(mid_rx:recv())
+
+		-- Dispose parent while child fiber registration is paused mid-flight.
+		local disp_tx, disp_rx = mare.task.channel()
+		mare.task.spawn(function()
+			env.dispose()
+			disp_tx:send(true)
+		end)
+		mare.task.sleep(5)
+		release_tx:send(true)
+		disp_rx:recv()
+		update_rx:recv()
+
+		expect.eq(env.presenter_count(), 0)
+		expect.eq(env.parent_effect_count(), 0)
+	end)
 end)
