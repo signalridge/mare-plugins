@@ -44,6 +44,8 @@ function M.make_env(opts)
 	local keymap_bindings = {}
 	local active_transcript = nil
 	local presenters = {}
+	local presenter_stacks = {}
+	local presenter_hooks = {}
 	local registered_tools = {}
 	local session_records = {}
 	local outputs = {}
@@ -208,8 +210,86 @@ function M.make_env(opts)
 		}
 	end
 
+	local next_effect_id = 0
 	local dispose_cbs = {}
-	local ctx = {
+	local function add_effect(list, setup)
+		next_effect_id = next_effect_id + 1
+		local entry = { id = next_effect_id, fn = nil, active = true }
+		list[#list + 1] = entry
+		entry.fn = setup()
+		return function()
+			if not entry.active then
+				return
+			end
+			entry.active = false
+			for i, item in ipairs(list) do
+				if item == entry then
+					table.remove(list, i)
+					break
+				end
+			end
+		end
+	end
+	local function run_effects(list)
+		local copy = {}
+		for i = 1, #list do
+			copy[i] = list[i]
+		end
+		for i = #copy, 1, -1 do
+			local entry = copy[i]
+			if entry.active then
+				entry.active = false
+				for idx, cur in ipairs(list) do
+					if cur == entry then
+						table.remove(list, idx)
+						break
+					end
+				end
+				if type(entry.fn) == "function" then
+					entry.fn()
+				end
+			end
+		end
+	end
+	local ctx
+	local function register_presenter(caller_ctx, lang, def)
+		if presenter_hooks.on_register then
+			presenter_hooks.on_register(lang, def)
+		end
+		presenter_stacks[lang] = presenter_stacks[lang] or {}
+		local reg = { lang = lang, def = def, active = true }
+		table.insert(presenter_stacks[lang], reg)
+		presenters[lang] = def
+		local function remove()
+			if not reg.active then
+				return
+			end
+			reg.active = false
+			local stack = presenter_stacks[lang]
+			if stack then
+				for i, item in ipairs(stack) do
+					if item == reg then
+						table.remove(stack, i)
+						break
+					end
+				end
+				if #stack == 0 then
+					presenter_stacks[lang] = nil
+					presenters[lang] = nil
+				else
+					presenters[lang] = stack[#stack].def
+				end
+			end
+			if presenter_hooks.on_remove then
+				presenter_hooks.on_remove(lang, def)
+			end
+		end
+		caller_ctx:effect(function()
+			return remove
+		end)
+		return remove
+	end
+	ctx = {
 		tools = {
 			capabilities = function()
 				return { result_pipeline = 1 }
@@ -242,13 +322,8 @@ function M.make_env(opts)
 					fallback = aopts.fallback,
 				}
 			end,
-			markdown_presenter = function(_, lang, def)
-				presenters[lang] = def
-				return function()
-					if presenters[lang] == def then
-						presenters[lang] = nil
-					end
-				end
+			markdown_presenter = function(self, lang, def)
+				return register_presenter(ctx, lang, def)
 			end,
 		},
 		session = {
@@ -305,8 +380,59 @@ function M.make_env(opts)
 			events[name][#events[name] + 1] = fn
 		end,
 		effect = function(_, setup)
-			local fn = setup()
-			dispose_cbs[#dispose_cbs + 1] = fn
+			return add_effect(dispose_cbs, setup)
+		end,
+		plugin = function(self, component)
+			local child_effects = {}
+			local child_disposed = false
+			local child_sub = setmetatable({
+				effect = function(_, setup)
+					return add_effect(child_effects, setup)
+				end,
+			}, { __index = self })
+			child_sub.ui = setmetatable({
+				markdown_presenter = function(_, lang, def)
+					return register_presenter(child_sub, lang, def)
+				end,
+			}, { __index = self.ui })
+			local unregister_parent
+			local function dispose_child()
+				if child_disposed then
+					return { await = function() end }
+				end
+				child_disposed = true
+				if unregister_parent then
+					unregister_parent()
+					unregister_parent = nil
+				end
+				run_effects(child_effects)
+				return { await = function() end }
+			end
+			unregister_parent = add_effect(dispose_cbs, function()
+				return dispose_child
+			end)
+			local done = false
+			local done_tx, done_rx = mare.task.channel()
+			if opts.async_plugin then
+				mare.task.spawn(function()
+					if not child_disposed then
+						component(child_sub)
+					end
+					done = true
+					done_tx:send(true)
+				end)
+			else
+				component(child_sub)
+				done = true
+			end
+			return {
+				dispose = dispose_child,
+				await = function()
+					if not done then
+						done_rx:recv()
+					end
+				end,
+			}
 		end,
 		bail = function()
 			return true
@@ -316,6 +442,20 @@ function M.make_env(opts)
 	return {
 		ctx = ctx,
 		presenters = presenters,
+		presenter_stacks = presenter_stacks,
+		presenter_count = function()
+			local count = 0
+			for _, stack in pairs(presenter_stacks) do
+				count = count + #stack
+			end
+			return count
+		end,
+		parent_effect_count = function()
+			return #dispose_cbs
+		end,
+		set_presenter_hooks = function(hooks)
+			presenter_hooks = hooks or {}
+		end,
 		tools = registered_tools,
 		proc_runs = proc_runs,
 		commands = commands,
@@ -342,9 +482,7 @@ function M.make_env(opts)
 			return active_transcript
 		end,
 		dispose = function()
-			for _, fn in ipairs(dispose_cbs) do
-				fn()
-			end
+			run_effects(dispose_cbs)
 		end,
 		restore = function()
 			mare.spill = orig.spill

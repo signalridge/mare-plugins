@@ -3,6 +3,7 @@ return function(ctx, cfg, is_active, current_view)
 	local M = {}
 	local scope_override = nil
 	local override_efforts = {}
+	local scope_preserved_effort = {}
 	local cleared_models = {}
 	local applied_config_effort = {}
 	local global_applied = false
@@ -65,7 +66,13 @@ return function(ctx, cfg, is_active, current_view)
 			return override_efforts[ref]
 		end
 		if not (ref and cleared_models[ref]) then
-			return configured_effort_value()
+			local configured = configured_effort_value()
+			if configured ~= nil then
+				return configured
+			end
+			if ref and scope_preserved_effort[ref] ~= nil then
+				return scope_preserved_effort[ref]
+			end
 		end
 		return nil
 	end
@@ -73,6 +80,26 @@ return function(ctx, cfg, is_active, current_view)
 	local function clear_active_plan_scope(llm)
 		if supports_scoped(llm) and require("mare_lib").callable(llm.active_scope) and llm:active_scope() == "plan" then
 			llm:set_active_scope(nil)
+		end
+	end
+
+	local function clear_config_applied(llm, target_ref)
+		if not supports_scoped(llm) then
+			if target_ref then
+				applied_config_effort[target_ref] = nil
+			else
+				applied_config_effort = {}
+			end
+			return
+		end
+		for ref, entry in pairs(applied_config_effort) do
+			if (target_ref == nil or ref == target_ref) and override_efforts[ref] == nil then
+				local cur_scoped = llm:scoped_effort("plan", entry.model)
+				if cur_scoped == entry.value then
+					pcall(llm.clear_scope, llm, "plan", entry.model, { save = false })
+				end
+				applied_config_effort[ref] = nil
+			end
 		end
 	end
 
@@ -96,14 +123,16 @@ return function(ctx, cfg, is_active, current_view)
 		local has_effort_param = model_supports_effort(llm, model)
 		local target = wanted_effort(model)
 		local scope = current_scope()
+		local ref = model and model.ref or nil
+		local has_override = ref ~= nil and override_efforts[ref] ~= nil
+		local is_cleared = ref ~= nil and cleared_models[ref] == true
+		local from_config = not has_override and not is_cleared and configured_effort_value() ~= nil
+		local applied_entry = ref ~= nil and applied_config_effort[ref] or nil
+		local applied_cfg = applied_entry and applied_entry.value or nil
 		if scope == "plan" then
 			if not supports_scoped(llm) then
 				return
 			end
-			local ref = model and model.ref or nil
-			local has_override = ref ~= nil and override_efforts[ref] ~= nil
-			local is_cleared = ref ~= nil and cleared_models[ref] == true
-			local applied_cfg = ref ~= nil and applied_config_effort[ref] or nil
 			local scoped = has_effort_param and llm:scoped_effort("plan", model) or nil
 			if not has_override and not is_cleared and applied_cfg ~= nil and scoped == applied_cfg then
 				local desired = target ~= nil and has_effort_param and clamp(llm, model, target) or nil
@@ -123,8 +152,8 @@ return function(ctx, cfg, is_active, current_view)
 					local ok = pcall(llm.set_effort, llm, clamped, { scope_name = "plan", save = false })
 					if ok then
 						scoped = llm:scoped_effort("plan", model) or clamped
-						if not has_override and not is_cleared and ref ~= nil then
-							applied_config_effort[ref] = clamped
+						if from_config and ref ~= nil then
+							applied_config_effort[ref] = { value = clamped, model = model }
 						end
 					end
 				end
@@ -148,17 +177,28 @@ return function(ctx, cfg, is_active, current_view)
 		then
 			local clamped = clamp(llm, model, target)
 			if clamped ~= nil then
+				local pre_scoped = supports_scoped(llm) and llm:scoped_effort("plan", model) or nil
 				local opts = supports_scoped(llm) and { scope_name = "plan", also_global = true, save = false }
 					or { save = false }
 				if pcall(llm.set_effort, llm, clamped, opts) then
 					global_applied = true
+					if
+						supports_scoped(llm)
+						and from_config
+						and ref ~= nil
+						and (pre_scoped == nil or pre_scoped == applied_cfg)
+					then
+						applied_config_effort[ref] = { value = clamped, model = model }
+					end
 				end
 			end
 		end
 	end
 
 	function M.dispose()
-		clear_active_plan_scope(get_llm())
+		local llm = get_llm()
+		clear_active_plan_scope(llm)
+		clear_config_applied(llm, nil)
 	end
 
 	function M.state()
@@ -238,11 +278,14 @@ return function(ctx, cfg, is_active, current_view)
 			scope_override = next_scope
 			if next_scope == "global" and previous == "plan" and is_active() then
 				local model = llm and require("mare_lib").callable(llm.current) and llm:current() or nil
+				local ref = model and model.ref or nil
 				local scoped = supports_scoped(llm) and model and llm:scoped_effort("plan", model) or nil
-				if scoped and model and model.ref then
-					override_efforts[model.ref] = scoped
-					global_applied = false
+				local applied_entry = ref and applied_config_effort[ref] or nil
+				local is_config_origin = applied_entry ~= nil and scoped == applied_entry.value
+				if scoped and ref and not is_config_origin and override_efforts[ref] == nil then
+					scope_preserved_effort[ref] = scoped
 				end
+				global_applied = false
 			end
 			M.sync(is_active())
 			mare.ui.notify("Plan effort scope: " .. current_scope())
@@ -258,6 +301,7 @@ return function(ctx, cfg, is_active, current_view)
 			if ref then
 				cleared_models[ref] = true
 				override_efforts[ref] = nil
+				scope_preserved_effort[ref] = nil
 				applied_config_effort[ref] = nil
 			end
 			global_applied = false
@@ -316,6 +360,7 @@ return function(ctx, cfg, is_active, current_view)
 		if model.ref then
 			cleared_models[model.ref] = nil
 			override_efforts[model.ref] = level
+			scope_preserved_effort[model.ref] = nil
 			applied_config_effort[model.ref] = nil
 		end
 		global_applied = target_scope == "global"
@@ -335,17 +380,10 @@ return function(ctx, cfg, is_active, current_view)
 			local model = llm and require("mare_lib").callable(llm.current) and llm:current() or nil
 			local ref = model and model.ref or nil
 			local has_override = ref ~= nil and override_efforts[ref] ~= nil
-			local is_cleared = ref ~= nil and cleared_models[ref] == true
 			if not has_override then
 				global_applied = false
-				if not is_cleared and ref ~= nil and applied_config_effort[ref] ~= nil and supports_scoped(llm) then
-					local cur_scoped = llm:scoped_effort("plan", model)
-					if cur_scoped == applied_config_effort[ref] then
-						pcall(llm.clear_scope, llm, "plan", model, { save = false })
-					end
-					applied_config_effort[ref] = nil
-				end
 			end
+			clear_config_applied(llm, nil)
 			if is_active() then
 				M.sync(true)
 			end

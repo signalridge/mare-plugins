@@ -8,9 +8,12 @@ return function(ctx, cfg)
 	local metadata_order = {}
 	local metadata = {}
 	local automatic_enabled = cfg.automatic
+	local presenter_scope = nil
 	local presenter_removers = {}
 	local registered_preview = nil
 	local registered_timeout_ms = nil
+	local sync_running = false
+	local sync_dirty = false
 	local disposed = false
 	local queue = Queue.new({ max_concurrent = 2, max_waiters = 16 })
 	local viewer
@@ -451,62 +454,121 @@ return function(ctx, cfg)
 		}
 	end
 
-	local function register_presenters()
-		if disposed or #presenter_removers > 0 then
-			return
+	local function await_if_thenable(val)
+		if (type(val) == "table" or type(val) == "userdata") and type(val.await) == "function" then
+			pcall(val.await, val)
 		end
-		local preview = cfg.streaming_preview
-		local timeout_ms = cfg.timeout_ms + 10000
-		for _, language in ipairs({ "mermaid", "mmd" }) do
-			presenter_removers[#presenter_removers + 1] = ctx.ui:markdown_presenter(language, {
-				render = present,
-				preview = preview,
-				timeout_ms = timeout_ms,
-				requires_artifact_images = true,
-			})
-		end
-		registered_preview = preview
-		registered_timeout_ms = timeout_ms
 	end
 
-	local function unregister_presenters()
+	local function teardown_presenters()
+		local scope = presenter_scope
+		presenter_scope = nil
+		registered_preview = nil
+		registered_timeout_ms = nil
+		if scope and require("mare_lib").callable(scope.dispose) then
+			local ok, res = pcall(scope.dispose, scope)
+			if ok then
+				await_if_thenable(res)
+			end
+		end
 		for _, remove_fn in ipairs(presenter_removers) do
 			if type(remove_fn) == "function" then
 				pcall(remove_fn)
 			end
 		end
 		presenter_removers = {}
-		registered_preview = nil
-		registered_timeout_ms = nil
 	end
 
 	local function sync_presenters()
-		if disposed or not automatic_enabled then
+		if sync_running then
+			sync_dirty = true
 			return
 		end
-		local wanted_preview = cfg.streaming_preview
-		local wanted_timeout_ms = cfg.timeout_ms + 10000
-		if
-			#presenter_removers > 0
-			and registered_preview == wanted_preview
-			and registered_timeout_ms == wanted_timeout_ms
-		then
-			return
+		sync_running = true
+		local ok, err = pcall(function()
+			repeat
+				sync_dirty = false
+				local want_active = (not disposed) and automatic_enabled
+				local want_preview = cfg.streaming_preview
+				local want_timeout_ms = cfg.timeout_ms + 10000
+				local has_active = presenter_scope ~= nil or #presenter_removers > 0
+				if not want_active then
+					if has_active then
+						teardown_presenters()
+					end
+				elseif
+					not has_active
+					or registered_preview ~= want_preview
+					or registered_timeout_ms ~= want_timeout_ms
+				then
+					if has_active then
+						teardown_presenters()
+					end
+					if not disposed and automatic_enabled then
+						local preview = cfg.streaming_preview
+						local timeout_ms = cfg.timeout_ms + 10000
+						if require("mare_lib").callable(ctx.plugin) then
+							local created = ctx:plugin(function(sub)
+								if disposed or not automatic_enabled then
+									return
+								end
+								for _, language in ipairs({ "mermaid", "mmd" }) do
+									sub.ui:markdown_presenter(language, {
+										render = present,
+										preview = preview,
+										timeout_ms = timeout_ms,
+										requires_artifact_images = true,
+									})
+								end
+							end)
+							presenter_scope = created
+							registered_preview = preview
+							registered_timeout_ms = timeout_ms
+							await_if_thenable(created)
+						else
+							for _, language in ipairs({ "mermaid", "mmd" }) do
+								presenter_removers[#presenter_removers + 1] = ctx.ui:markdown_presenter(language, {
+									render = present,
+									preview = preview,
+									timeout_ms = timeout_ms,
+									requires_artifact_images = true,
+								})
+							end
+							registered_preview = preview
+							registered_timeout_ms = timeout_ms
+						end
+					end
+				end
+				if
+					(
+						not disposed
+						and automatic_enabled
+						and (
+							(presenter_scope == nil and #presenter_removers == 0)
+							or registered_preview ~= cfg.streaming_preview
+							or registered_timeout_ms ~= cfg.timeout_ms + 10000
+						)
+					)
+					or ((disposed or not automatic_enabled) and (presenter_scope ~= nil or #presenter_removers > 0))
+				then
+					sync_dirty = true
+				end
+			until not sync_dirty
+		end)
+		sync_running = false
+		if not ok then
+			error(err, 0)
 		end
-		unregister_presenters()
-		register_presenters()
 	end
 
 	local function set_automatic(enabled, quiet)
 		local next_state = enabled == true
 		local changed = next_state ~= automatic_enabled
 		automatic_enabled = next_state
-		if next_state then
-			register_presenters()
-		else
-			unregister_presenters()
+		if not next_state then
 			queue:cancel_all()
 		end
+		sync_presenters()
 		viewer:open_or_refresh(true)
 		if not quiet then
 			local status = next_state and "enabled" or "disabled"
@@ -552,7 +614,7 @@ return function(ctx, cfg)
 	})
 
 	if automatic_enabled then
-		register_presenters()
+		sync_presenters()
 	end
 	-- Follow the optional commands service; withdraw registrations when it disappears or is replaced.
 	ctx:inject({ "commands" }, function(sub)
@@ -578,7 +640,7 @@ return function(ctx, cfg)
 	ctx:effect(function()
 		return function()
 			disposed = true
-			unregister_presenters()
+			sync_presenters()
 			metadata_order, metadata = {}, {}
 			viewer:dispose()
 			queue:cancel_all()

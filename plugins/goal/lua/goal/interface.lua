@@ -96,10 +96,15 @@ return function(ctx, store, runtime, policy, cfg)
 		if not cfg or cfg.blocked_after_consecutive_rounds == nil then
 			return
 		end
-		if policy.threshold ~= cfg.blocked_after_consecutive_rounds then
+		if require("mare_lib").callable(runtime.sync_policy) then
+			runtime.sync_policy()
+		elseif policy.threshold ~= cfg.blocked_after_consecutive_rounds then
 			require("goal.policy").render(cfg.blocked_after_consecutive_rounds, policy)
+			if ctx.context and require("mare_lib").callable(ctx.context.invalidate) then
+				pcall(ctx.context.invalidate, ctx.context)
+			end
 		end
-		if registered_update_threshold ~= cfg.blocked_after_consecutive_rounds then
+		if registered_update_threshold ~= policy.threshold then
 			register_update_goal()
 		end
 	end

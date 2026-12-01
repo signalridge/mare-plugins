@@ -1750,4 +1750,232 @@ describe("plan-mode", function()
 		expect.eq(service.effort().scope, "global")
 		expect.eq(mock_llm:effort(), "low")
 	end)
+
+	it("tracks config provenance across global scope, scope-only command, and plugin reload", function()
+		mare.ui.notify = function() end
+		mare.ui.can_respond = function()
+			return false
+		end
+		local model = { ref = "faux/echo", context_window = 100000, options = { "low", "medium", "high" } }
+		local global_efforts, scoped_efforts, scoped_cleared, persisted_scoped, active_scope = {}, {}, {}, {}, nil
+		local mock_llm = {
+			current = function()
+				return model
+			end,
+			effort_options = function(_, m)
+				return m and m.options or nil
+			end,
+			clamp_effort = function(_, m, wanted)
+				if not m or not m.options then
+					return nil
+				end
+				if wanted then
+					for _, opt in ipairs(m.options) do
+						if opt == wanted then
+							return opt
+						end
+					end
+					return nil
+				end
+				if active_scope then
+					local s = not (scoped_cleared[active_scope] and scoped_cleared[active_scope][m.ref])
+						and (
+							(scoped_efforts[active_scope] and scoped_efforts[active_scope][m.ref])
+							or (persisted_scoped[active_scope] and persisted_scoped[active_scope][m.ref])
+						)
+					if s then
+						return s
+					end
+				end
+				return global_efforts[m.ref] or "medium"
+			end,
+			effort = function(self)
+				return self:clamp_effort(model)
+			end,
+			set_effort = function(_, level, opts)
+				opts = opts or {}
+				if opts.scope_name then
+					scoped_efforts[opts.scope_name] = scoped_efforts[opts.scope_name] or {}
+					scoped_efforts[opts.scope_name][model.ref] = level
+					if scoped_cleared[opts.scope_name] then
+						scoped_cleared[opts.scope_name][model.ref] = nil
+					end
+					if opts.save ~= false then
+						persisted_scoped[opts.scope_name] = persisted_scoped[opts.scope_name] or {}
+						persisted_scoped[opts.scope_name][model.ref] = level
+					end
+				end
+				if not opts.scope_name or opts.also_global then
+					global_efforts[model.ref] = level
+				end
+			end,
+			scoped_effort = function(_, scope, m)
+				local target = m or model
+				if not target or (scoped_cleared[scope] and scoped_cleared[scope][target.ref]) then
+					return nil
+				end
+				return (scoped_efforts[scope] and scoped_efforts[scope][target.ref])
+					or (persisted_scoped[scope] and persisted_scoped[scope][target.ref])
+					or nil
+			end,
+			clear_scope = function(_, scope, m, opts)
+				local target = m or model
+				if not target then
+					return
+				end
+				if scoped_efforts[scope] then
+					scoped_efforts[scope][target.ref] = nil
+				end
+				if opts and opts.save == false then
+					scoped_cleared[scope] = scoped_cleared[scope] or {}
+					scoped_cleared[scope][target.ref] = true
+				else
+					if scoped_cleared[scope] then
+						scoped_cleared[scope][target.ref] = nil
+					end
+					if persisted_scoped[scope] then
+						persisted_scoped[scope][target.ref] = nil
+					end
+				end
+			end,
+			active_scope = function()
+				return active_scope
+			end,
+			set_active_scope = function(_, s)
+				active_scope = s
+			end,
+		}
+		local records = {}
+		local function mount_instance(cfg_overrides)
+			local events, disposes = {}, {}
+			local command, service
+			local l_ctx = {
+				session = {
+					info = function()
+						return { session_id = "s-prov", session_epoch = "e1", ephemeral = true, readonly = false }
+					end,
+					list_records = function()
+						return { data = records }
+					end,
+					add_record = function(_, _, value)
+						records[#records + 1] = value
+						return { durable = true }
+					end,
+				},
+				context = { invalidate = function() end, section = function() end },
+				ui = { invalidate = function() end, widget = function() end },
+				commands = {
+					register = function(_, _, def)
+						command = def
+					end,
+				},
+				tools = { register = function() end },
+				agent = {
+					get = function()
+						return { busy = false, queued = 0 }
+					end,
+					register_activity = function() end,
+					notify = function() end,
+					steer = function() end,
+					prompt = function() end,
+				},
+				llm = mock_llm,
+				policy = { voter = function() end },
+				bus = { emit = function() end },
+				on = function(_, name, fn)
+					events[name] = events[name] or {}
+					events[name][#events[name] + 1] = fn
+				end,
+				effect = function(_, setup)
+					disposes[#disposes + 1] = setup()
+				end,
+				spawn = spawn,
+				provide = function(_, name, svc)
+					if name == "plan_mode" then
+						service = svc
+					end
+				end,
+			}
+			local cfg = support.default_config(plugin)
+			for k, v in pairs(cfg_overrides or {}) do
+				cfg[k] = v
+			end
+			plugin.apply(l_ctx, cfg)
+			return {
+				cfg = cfg,
+				command = command,
+				service = service,
+				emit_option = function(key, val)
+					for _, fn in ipairs(events["option/changed"] or {}) do
+						fn({ name = key, value = val })
+					end
+				end,
+				dispose = function()
+					for i = #disposes, 1, -1 do
+						if type(disposes[i]) == "function" then
+							disposes[i]()
+						end
+					end
+				end,
+			}
+		end
+
+		-- 1. Start in global scope -> switch effort_scope to plan -> update/clear plan_effort.
+		local inst1 = mount_instance({ plan_effort = "high", effort_scope = "global" })
+		inst1.command.run("on")
+		expect.eq(mock_llm:effort(), "high")
+		expect.eq(mock_llm:scoped_effort("plan", model), "high")
+
+		inst1.cfg.effort_scope = "plan"
+		inst1.emit_option("plugins.plan-mode.effort_scope", "plan")
+		expect.eq(mock_llm:active_scope(), "plan")
+		expect.eq(mock_llm:effort(), "high")
+
+		inst1.cfg.plan_effort = "low"
+		inst1.emit_option("plugins.plan-mode.plan_effort", "low")
+		expect.eq(mock_llm:scoped_effort("plan", model), "low")
+		expect.eq(mock_llm:effort(), "low")
+
+		inst1.cfg.plan_effort = nil
+		inst1.emit_option("plugins.plan-mode.plan_effort", nil)
+		expect.eq(mock_llm:scoped_effort("plan", model), nil)
+		expect.eq(mock_llm:active_scope(), nil)
+
+		-- 2. Scope-only `/plan effort scope global` must NOT freeze config effort into an override.
+		inst1.cfg.plan_effort = "high"
+		inst1.emit_option("plugins.plan-mode.plan_effort", "high")
+		expect.eq(mock_llm:effort(), "high")
+		expect.eq(inst1.command.run("effort scope global"), nil)
+		expect.eq(inst1.service.effort().scope, "global")
+		expect.eq(mock_llm:effort(), "high")
+
+		inst1.cfg.plan_effort = "low"
+		inst1.emit_option("plugins.plan-mode.plan_effort", "low")
+		expect.eq(mock_llm:effort(), "low")
+
+		-- 3. Reloading plugin reconciles config-applied plan effort to the new config (or clears it).
+		inst1.dispose()
+		local inst2 = mount_instance({ plan_effort = "high", effort_scope = "plan" })
+		expect.eq(mock_llm:scoped_effort("plan", model), "high")
+		expect.eq(mock_llm:effort(), "high")
+
+		-- Reload again with plan_effort cleared: config-applied value must NOT remain stuck as "high".
+		inst2.dispose()
+		local inst3 = mount_instance({ plan_effort = false, effort_scope = "plan" })
+		expect.eq(mock_llm:scoped_effort("plan", model), nil)
+		expect.eq(mock_llm:active_scope(), nil)
+
+		-- 4. Host-saved persisted scoped effort survives reload untouched when config has no plan_effort.
+		inst3.dispose()
+		persisted_scoped.plan = { [model.ref] = "low" }
+		scoped_cleared.plan = {}
+		local inst4 = mount_instance({ plan_effort = false, effort_scope = "plan" })
+		expect.eq(mock_llm:scoped_effort("plan", model), "low")
+		expect.eq(mock_llm:effort(), "low")
+		inst4.dispose()
+		local inst5 = mount_instance({ plan_effort = false, effort_scope = "plan" })
+		expect.eq(mock_llm:scoped_effort("plan", model), "low")
+		expect.eq(mock_llm:effort(), "low")
+		inst5.dispose()
+	end)
 end)

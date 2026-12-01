@@ -472,5 +472,70 @@ describe("mermaid", function()
 		expect.eq(env.presenters.mermaid.timeout_ms, 55000)
 		expect.eq(env.presenters.mmd.preview, false)
 		expect.eq(env.presenters.mmd.timeout_ms, 55000)
+		expect.eq(env.presenter_count(), 2)
+	end)
+
+	it("avoids leaking parent effects across presenter rebuilds and serializes interleaved updates", function()
+		env = H.make_env({ async_plugin = true })
+		local _, cfg = H.apply_plugin(env)
+		expect.eq(env.presenter_count(), 2)
+		local baseline_effects = env.parent_effect_count()
+
+		-- Repeated live updates must not grow parent effects or leave duplicate stack entries.
+		for i = 1, 5 do
+			cfg.streaming_preview = (i % 2 == 0)
+			env.emit_event(
+				"option/changed",
+				{ name = "plugins.mermaid.streaming_preview", value = cfg.streaming_preview }
+			)
+			cfg.timeout_ms = 20000 + i * 1000
+			env.emit_event("option/changed", { name = "plugins.mermaid.timeout_ms", value = cfg.timeout_ms })
+			expect.eq(env.presenter_count(), 2)
+			expect.eq(env.parent_effect_count(), baseline_effects)
+		end
+
+		-- Interleaved option/changed arriving while a presenter registration is yielded
+		-- must converge to exactly 2 active registrations matching the latest config.
+		local paused_tx, paused_rx = mare.task.channel()
+		local gate_tx, gate_rx = mare.task.channel()
+		local armed_yield = true
+		env.set_presenter_hooks({
+			on_register = function(lang)
+				if armed_yield and lang == "mermaid" then
+					armed_yield = false
+					paused_tx:send(true)
+					gate_rx:recv()
+				end
+			end,
+		})
+
+		local first_done_tx, first_done_rx = mare.task.channel()
+		mare.task.spawn(function()
+			cfg.streaming_preview = true
+			env.emit_event("option/changed", { name = "plugins.mermaid.streaming_preview", value = true })
+			first_done_tx:send(true)
+		end)
+		expect.truthy(paused_rx:recv())
+
+		-- While the first rebuild is paused mid-registration, fire two interleaved updates.
+		cfg.streaming_preview = false
+		env.emit_event("option/changed", { name = "plugins.mermaid.streaming_preview", value = false })
+		cfg.timeout_ms = 75000
+		env.emit_event("option/changed", { name = "plugins.mermaid.timeout_ms", value = 75000 })
+
+		gate_tx:send(true)
+		first_done_rx:recv()
+
+		expect.eq(env.presenter_count(), 2)
+		expect.eq(env.parent_effect_count(), baseline_effects)
+		expect.eq(env.presenters.mermaid.preview, false)
+		expect.eq(env.presenters.mermaid.timeout_ms, 85000)
+		expect.eq(env.presenters.mmd.preview, false)
+		expect.eq(env.presenters.mmd.timeout_ms, 85000)
+
+		-- Disposing plugin tears down presenters and leaves zero parent effects.
+		env.dispose()
+		expect.eq(env.presenter_count(), 0)
+		expect.eq(env.parent_effect_count(), 0)
 	end)
 end)

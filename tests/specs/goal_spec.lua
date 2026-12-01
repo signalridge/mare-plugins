@@ -1390,6 +1390,16 @@ describe("goal", function()
 				local listeners = {}
 				local parent_disposables = {}
 				local child_disposables = {}
+				local spawned_tasks = {}
+				local reload_active = false
+				local reload_gate = nil
+				local kernel_svc = {
+					reload_barrier = function()
+						if reload_active and reload_gate then
+							reload_gate:wait()
+						end
+					end,
+				}
 				local g_services = {}
 				local g_records = {}
 				local g_ctx
@@ -1441,9 +1451,20 @@ describe("goal", function()
 					after = function()
 						return { cancel = function() end }
 					end,
+					spawn = function(_, fn, ...)
+						local args = table.pack(...)
+						local handle = mare.task.spawn(function()
+							fn(table.unpack(args, 1, args.n))
+						end)
+						spawned_tasks[#spawned_tasks + 1] = handle
+						return handle
+					end,
 					get = function(_, name)
 						if name == "plan_mode" and plan_up then
 							return plan_svc
+						end
+						if name == "kernel" then
+							return kernel_svc
 						end
 						return nil
 					end,
@@ -1494,7 +1515,23 @@ describe("goal", function()
 						fn(ev)
 					end
 				end
+				local function abort_owned_tasks()
+					for _, h in ipairs(spawned_tasks) do
+						if h and type(h.done) == "function" and not h:done() and type(h.abort) == "function" then
+							pcall(h.abort, h)
+						end
+					end
+					spawned_tasks = {}
+				end
+				local function wait_owned_tasks()
+					for _, h in ipairs(spawned_tasks) do
+						if h and type(h.done) == "function" and not h:done() and type(h.wait) == "function" then
+							pcall(h.wait, h)
+						end
+					end
+				end
 				local function unload_parent_cordis_order()
+					abort_owned_tasks()
 					local list = parent_disposables
 					parent_disposables = {}
 					local indices = {}
@@ -1524,8 +1561,9 @@ describe("goal", function()
 					if pending > 0 then
 						done_rx:recv()
 					end
+					abort_owned_tasks()
 				end
-				local function unload_plan_mode()
+				local function unload_plan_mode(skip_wait)
 					plan_up = false
 					local list = child_disposables
 					child_disposables = {}
@@ -1534,13 +1572,43 @@ describe("goal", function()
 							list[i]()
 						end
 					end
+					if not skip_wait then
+						wait_owned_tasks()
+					end
+				end
+				local function begin_reload()
+					reload_active = true
+					reload_gate = mare.task.token()
+				end
+				local function end_reload(skip_wait)
+					reload_active = false
+					if reload_gate then
+						reload_gate:cancel()
+						reload_gate = nil
+					end
+					if not skip_wait then
+						wait_owned_tasks()
+					end
+				end
+				local function reattach_plan_mode()
+					plan_up = true
+					-- Re-run the plan_mode inject follower as Cordis does when plan_mode restarts.
+					g_ctx:inject({ "plan_mode" }, function() end)
 				end
 				return {
+					ctx = g_ctx,
 					goals = g_services.goals,
 					ui_notices = ui_notices,
 					fire = fire,
 					unload_parent = unload_parent_cordis_order,
 					unload_plan_mode = unload_plan_mode,
+					begin_reload = begin_reload,
+					end_reload = end_reload,
+					set_plan_up = function(v)
+						plan_up = v
+					end,
+					reattach_plan_mode = reattach_plan_mode,
+					wait_owned_tasks = wait_owned_tasks,
 				}
 			end
 
@@ -1556,14 +1624,38 @@ describe("goal", function()
 			h_forward.unload_parent()
 			expect.eq(#h_forward.ui_notices, 0)
 
-			-- 2. Host shutdown followed by plan_mode teardown must NOT emit warning.
+			-- 2. Full /reload where plan-mode unloads BEFORE goal must NOT emit warning.
+			local h_full_reload = make_cordis_teardown_harness()
+			h_full_reload.goals:create(nil, "Full reload")
+			h_full_reload.begin_reload()
+			h_full_reload.unload_plan_mode(true)
+			h_full_reload.unload_parent()
+			h_full_reload.end_reload()
+			expect.eq(#h_full_reload.ui_notices, 0)
+
+			-- 3. Single plan-mode reload where plan-mode restarts before reload_barrier releases must NOT emit warning.
+			local h_pm_reload = make_cordis_teardown_harness()
+			h_pm_reload.goals:create(nil, "Plan mode reload")
+			h_pm_reload.begin_reload()
+			h_pm_reload.unload_plan_mode(true)
+			h_pm_reload.set_plan_up(true)
+			h_pm_reload.end_reload()
+			expect.eq(#h_pm_reload.ui_notices, 0)
+
+			-- 4. Host shutdown (both normal app/shutdown and timed-out app/shutdown + root:close) must NOT emit warning.
 			local h_shutdown = make_cordis_teardown_harness()
 			h_shutdown.goals:create(nil, "Host shutdown")
 			h_shutdown.fire("app/shutdown")
 			h_shutdown.unload_plan_mode()
 			expect.eq(#h_shutdown.ui_notices, 0)
 
-			-- 3. Unloading plan_mode while goal remains active and plan_mode is active MUST emit warning.
+			local h_shutdown_timeout = make_cordis_teardown_harness()
+			h_shutdown_timeout.goals:create(nil, "Host shutdown timeout")
+			h_shutdown_timeout.unload_plan_mode(true)
+			h_shutdown_timeout.unload_parent()
+			expect.eq(#h_shutdown_timeout.ui_notices, 0)
+
+			-- 5. Unloading/disabling plan_mode while goal remains active and plan_mode is active MUST emit warning.
 			local h_pm_unload = make_cordis_teardown_harness()
 			h_pm_unload.goals:create(nil, "Plan mode unloaded while active")
 			h_pm_unload.unload_plan_mode()
@@ -1571,6 +1663,15 @@ describe("goal", function()
 			expect.eq(h_pm_unload.ui_notices[1].level, "warning")
 			expect.truthy(h_pm_unload.ui_notices[1].msg:find("plan_mode was unloaded while active", 1, true))
 			expect.eq(h_pm_unload.goals:get().goal.activation, "disarmed")
+
+			local h_pm_disabled = make_cordis_teardown_harness()
+			h_pm_disabled.goals:create(nil, "Plan mode disabled via config")
+			h_pm_disabled.begin_reload()
+			h_pm_disabled.unload_plan_mode(true)
+			h_pm_disabled.end_reload()
+			expect.eq(#h_pm_disabled.ui_notices, 1)
+			expect.eq(h_pm_disabled.ui_notices[1].level, "warning")
+			expect.truthy(h_pm_disabled.ui_notices[1].msg:find("plan_mode was unloaded while active", 1, true))
 		end
 	)
 
@@ -1581,6 +1682,8 @@ describe("goal", function()
 			local g_services = {}
 			local g_records = {}
 			local agent_busy = false
+			local cached_prompt = nil
+			local invalidate_calls = 0
 			local g_ctx = {
 				session = {
 					info = function()
@@ -1619,9 +1722,21 @@ describe("goal", function()
 					register_activity = function() end,
 				},
 				context = {
-					invalidate = function() end,
+					invalidate = function()
+						invalidate_calls = invalidate_calls + 1
+						cached_prompt = nil
+					end,
 					section = function(_, spec)
 						g_sections[spec.name] = spec
+					end,
+					system_prompt = function(_, model, agent)
+						local key = (model and model.ref or "") .. "|" .. (agent or "")
+						if cached_prompt and cached_prompt.key == key then
+							return cached_prompt.text
+						end
+						local text = g_sections["goal:state"].text() or ""
+						cached_prompt = { key = key, text = text }
+						return text
 					end,
 				},
 				ui = { invalidate = function() end },
@@ -1665,6 +1780,9 @@ describe("goal", function()
 
 			expect.truthy(g_tools.update_goal.description:find("3 consecutive automatic goal rounds", 1, true))
 			expect.truthy(g_sections["goal:state"].text():find("3 consecutive automatic goal rounds", 1, true))
+			expect.truthy(
+				g_ctx.context:system_prompt({ ref = "faux/echo" }):find("3 consecutive automatic goal rounds", 1, true)
+			)
 			expect.eq(#prompts, 1)
 			expect.truthy(prompts[1]:find("3 consecutive automatic goal rounds", 1, true))
 
@@ -1682,13 +1800,18 @@ describe("goal", function()
 			expect.eq(goals:get().goal.activation, "armed")
 
 			-- Update blocked_after_consecutive_rounds on the running instance.
+			local inv_before = invalidate_calls
 			cfg.blocked_after_consecutive_rounds = 5
 			fire("option/changed", { name = "plugins.goal.blocked_after_consecutive_rounds", value = 5 })
 
+			expect.truthy(invalidate_calls > inv_before)
 			expect.truthy(g_tools.update_goal.description:find("5 consecutive automatic goal rounds", 1, true))
 			expect.falsy(g_tools.update_goal.description:find("3 consecutive automatic goal rounds", 1, true))
 			expect.truthy(g_sections["goal:state"].text():find("5 consecutive automatic goal rounds", 1, true))
 			expect.falsy(g_sections["goal:state"].text():find("3 consecutive automatic goal rounds", 1, true))
+			local refreshed_prompt = g_ctx.context:system_prompt({ ref = "faux/echo" })
+			expect.truthy(refreshed_prompt:find("5 consecutive automatic goal rounds", 1, true))
+			expect.falsy(refreshed_prompt:find("3 consecutive automatic goal rounds", 1, true))
 
 			agent_busy = false
 			fire("agent/settled", { busy = false })
