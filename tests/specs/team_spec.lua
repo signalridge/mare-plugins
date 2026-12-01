@@ -1716,6 +1716,56 @@ describe("team", function()
 			expect.falsy(ok_bad_flushed)
 			expect.eq(#parent.list().tasks, 2)
 
+			-- P2-3 strict snapshot & subfield op guards (never crash restore() or list()).
+			local snapshot_mutations = {
+				function(d)
+					d.board.next_seq = nil
+				end,
+				function(d)
+					d.board.tasks["T-3"].id = "wrong-id"
+				end,
+				function(d)
+					d.board.tasks["T-3"].status = "bogus_status"
+				end,
+				function(d)
+					d.board.tasks["T-3"].seq = "bad"
+				end,
+				function(d)
+					d.board.tasks["T-3"].revision = "bad"
+				end,
+				function(d)
+					d.board.tasks["T-3"].lease_expires_at_ms = "bad"
+				end,
+			}
+			for _, mutate_doc in ipairs(snapshot_mutations) do
+				local d = mare.json.decode(saved_mirror)
+				mutate_doc(d)
+				files[mirror_path] = mare.json.encode(d)
+				local ok_s, err_s = parent.restore()
+				expect.falsy(ok_s)
+				expect.truthy(err_s)
+				expect.truthy(parent.fault)
+				expect.eq(#parent.list().tasks, 2)
+			end
+
+			local bad_subfields = {
+				{ version = 1, seq = 99, op = "create", task = { id = "T-bad-seq", seq = "bad" } },
+				{ version = 1, seq = 99, op = "create", task = { id = "T-bad-notes", notes = 123 } },
+				{ version = 1, seq = 1, op = "create", task = { id = "T-low-notes", notes = 123 } },
+				{ version = 1, seq = 99, op = "release_batch", releases = { 123 } },
+			}
+			for _, bad_op in ipairs(bad_subfields) do
+				local d = mare.json.decode(saved_mirror)
+				d.ops[#d.ops + 1] = bad_op
+				files[mirror_path] = mare.json.encode(d)
+				local ok_o, err_o = parent.restore()
+				expect.falsy(ok_o)
+				expect.truthy(err_o)
+				expect.truthy(tostring(err_o):find("corrupt team mirror", 1, true))
+				expect.truthy(parent.fault)
+				expect.eq(#parent.list().tasks, 2)
+			end
+
 			-- Partial flush preservation: op seq 4 flushes, op seq 5 fails; recovery does not duplicate seq 4.
 			files[mirror_path] = saved_mirror
 			fail_add_at = 5

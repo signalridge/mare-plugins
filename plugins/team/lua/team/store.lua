@@ -304,14 +304,18 @@ function M.create(ctx, cfg, svc, on_change)
 		return count == #t
 	end
 
+	local VALID_TASK_STATUS = {
+		pending = true,
+		in_progress = true,
+		completed = true,
+		cancelled = true,
+	}
+
 	local function is_valid_snapshot_board(snap)
 		if type(snap) ~= "table" or not is_array(snap.order) or type(snap.tasks) ~= "table" then
 			return false
 		end
-		if snap.journal_seq ~= nil and not is_finite_number(snap.journal_seq) then
-			return false
-		end
-		if snap.next_seq ~= nil and not is_finite_number(snap.next_seq) then
+		if not is_finite_number(snap.journal_seq) or not is_finite_number(snap.next_seq) then
 			return false
 		end
 		if snap.board_gen ~= nil and not is_finite_number(snap.board_gen) then
@@ -323,7 +327,16 @@ function M.create(ctx, cfg, svc, on_change)
 			end
 		end
 		for k, t in pairs(snap.tasks) do
-			if type(k) ~= "string" or type(t) ~= "table" then
+			if type(k) ~= "string" or k == "" or type(t) ~= "table" then
+				return false
+			end
+			if t.id ~= k or not VALID_TASK_STATUS[t.status] then
+				return false
+			end
+			if not is_finite_number(t.seq) or not is_finite_number(t.revision) then
+				return false
+			end
+			if t.lease_expires_at_ms ~= nil and not is_finite_number(t.lease_expires_at_ms) then
 				return false
 			end
 			if t.blocked_by ~= nil and not is_array(t.blocked_by) then
@@ -451,6 +464,25 @@ function M.create(ctx, cfg, svc, on_change)
 		return true
 	end
 
+	local function safe_apply_record(target, op)
+		if op.op == "create" and type(op.task) == "table" then
+			if op.task.seq ~= nil and not is_finite_number(op.task.seq) then
+				return false, "invalid task seq in create record"
+			end
+			if op.task.revision ~= nil and not is_finite_number(op.task.revision) then
+				return false, "invalid task revision in create record"
+			end
+		end
+		local ok_call, ok_apply, err = pcall(board_mod.apply_record, target, op)
+		if not ok_call then
+			return false, tostring(ok_apply)
+		end
+		if not ok_apply then
+			return false, tostring(err)
+		end
+		return true, nil
+	end
+
 	local function apply_disk_doc_to(target_board, doc)
 		if doc.board ~= nil and not is_valid_snapshot_board(doc.board) then
 			return nil, nil, "corrupt team mirror: invalid board snapshot", "persist_failed"
@@ -473,17 +505,17 @@ function M.create(ctx, cfg, svc, on_change)
 				return nil, nil, "corrupt team mirror: invalid op entry", "persist_failed"
 			end
 			if op.seq > (board.journal_seq or 0) then
-				local ok_a, a_err = board_mod.apply_record(board, op)
+				local ok_a, a_err = safe_apply_record(board, op)
 				if not ok_a then
 					return nil, nil, "corrupt team mirror: " .. tostring(a_err), "persist_failed"
 				end
 			elseif op.seq > (replay_check.journal_seq or 0) then
-				local ok_c, c_err = board_mod.apply_record(replay_check, op)
+				local ok_c, c_err = safe_apply_record(replay_check, op)
 				if not ok_c then
 					return nil, nil, "corrupt team mirror: " .. tostring(c_err), "persist_failed"
 				end
 			else
-				local ok_v, v_err = board_mod.apply_record(board_mod.new_board(), op)
+				local ok_v, v_err = safe_apply_record(board_mod.new_board(), op)
 				if not ok_v then
 					return nil, nil, "corrupt team mirror: " .. tostring(v_err), "persist_failed"
 				end

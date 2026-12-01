@@ -650,7 +650,7 @@ describe("goal", function()
 			expect.eq(notified[#notified].level, "error")
 			expect.truthy(notified[#notified].msg:find("Invalid latest goal journal", 1, true))
 
-			for _, cmd in ipairs({ "clear", "edit new text", "budget 10", "rounds 10" }) do
+			for _, cmd in ipairs({ "pause", "clear", "edit new text", "budget 10", "rounds 10" }) do
 				local res = commands.goal.run(cmd, { content = {} })
 				expect.truthy(res)
 				expect.eq(res.status, "rejected")

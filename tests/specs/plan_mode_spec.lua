@@ -3066,6 +3066,12 @@ describe("plan-mode", function()
 		expect.eq(svc.state().revision, 1)
 		expect.truthy(svc.state().fault)
 
+		recs = { "bad" }
+		fire("session/transition-completed")
+		expect.eq(svc.active(), true)
+		expect.eq(svc.state().revision, 1)
+		expect.truthy(svc.state().fault)
+
 		recs = { { version = 9, active = true } }
 		info = { session_id = "pm-err-4", session_epoch = "ep-1", ephemeral = false, readonly = false }
 		fire("session/changed")
