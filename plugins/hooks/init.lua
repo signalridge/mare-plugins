@@ -8,13 +8,16 @@ return {
 		sources = {
 			type = "list",
 			default = {},
-			items = { type = "object" },
+			items = { type = "object", desc = "Hook source definition object." },
 			desc = "Explicit hook source definitions.",
 			apply = "reload",
 		},
 		discover = {
 			type = "union",
-			variants = { { type = "boolean" }, { type = "object" } },
+			variants = {
+				{ type = "boolean", desc = "Enable or disable hook file discovery." },
+				{ type = "object", desc = "Per-dialect hook file discovery flags." },
+			},
 			default = nil,
 			nullable = true,
 			desc = "Auto-discover Claude Code, Codex, or user hook files.",

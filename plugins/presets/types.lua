@@ -38,6 +38,9 @@
 ---@field staged? boolean
 ---@field broken? string Validation error; other definitions remain usable.
 
+---@class mare.Ctx
+---@field presets? PresetsService
+
 --- Selection state for types registered with ctx.subagent. Type registration and listing live
 --- only on ctx.subagent; withdrawing a type makes it unavailable for new selections.
 ---@class PresetsService
@@ -55,5 +58,3 @@ function PresetsService:set_default(id) end
 function PresetsService:stage(id) end
 ---@return { id?: string }
 function PresetsService:staged() end
-
-return PresetsService

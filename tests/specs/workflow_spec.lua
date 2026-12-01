@@ -1251,6 +1251,66 @@ describe("workflow", function()
 			expect.truthy(over_res.is_error)
 			expect.match(over_res.content, "too many background jobs")
 
+			-- job.id fallback works for both background job start and over_limit cleanup
+			local killed_ids = {}
+			local tracked_fallback = {}
+			local fallback_cfg =
+				config_mod.normalize({ max_concurrent_agents = 1, stop_grace_ms = 50, sync_timeout_ms = 30000 })
+			local fallback_eng = engine_mod.new({
+				ctx = {
+					bus = {
+						emit = function()
+							return true
+						end,
+					},
+					spawn = function(_, fn)
+						mare.task.spawn(fn)
+					end,
+				},
+				get_cfg = function()
+					return fallback_cfg
+				end,
+				svc = {
+					session = {
+						info = function()
+							return { session_id = "s1", session_epoch = "g1" }
+						end,
+					},
+					jobs = {
+						track = function(_, spec)
+							if spec.label == "fallback-over" then
+								return { id = "job-id-over", over_limit = 2 }
+							end
+							tracked_fallback[#tracked_fallback + 1] = spec
+							return { id = "job-id-bg" }
+						end,
+						kill = function(_, id)
+							killed_ids[#killed_ids + 1] = id
+						end,
+					},
+				},
+				runner = function()
+					return { ok = true, text = "ok" }
+				end,
+			})
+			local fallback_over = fallback_eng.run({
+				meta = { name = "fallback-over", description = "Over limit id fallback" },
+				script = [[ return agent("a") ]],
+				run_in_background = true,
+			})
+			expect.truthy(fallback_over.is_error)
+			expect.eq(killed_ids[1], "job-id-over")
+
+			local fallback_bg = fallback_eng.run({
+				meta = { name = "fallback-bg", description = "Background id fallback" },
+				script = [[ return agent("a") ]],
+				run_in_background = true,
+			})
+			expect.falsy(fallback_bg.is_error)
+			expect.eq(fallback_bg.details.job_id, "job-id-bg")
+			expect.match(fallback_bg.content, "started in the background as job job%-id%-bg")
+			tracked_fallback[1].handle:wait({ timeout_ms = 5000 })
+
 			-- log(nil) and bounded run.logs (cap enforced)
 			local log_cfg =
 				config_mod.normalize({ max_concurrent_agents = 1, stop_grace_ms = 50, sync_timeout_ms = 30000 })

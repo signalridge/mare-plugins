@@ -308,18 +308,20 @@ return {
 						queue_only = delivery == "queue_only",
 					}, opts)
 					if not receipt then
-						local hint = serr.code == "outcome_unknown" and " (do not resend automatically)" or ""
-						return fail(("peer_send failed (%s): %s%s"):format(serr.code, serr.message, hint))
+						local err = serr or { code = "internal", message = "unknown error" }
+						local hint = err.code == "outcome_unknown" and " (do not resend automatically)" or ""
+						return fail(("peer_send failed (%s): %s%s"):format(err.code, err.message, hint))
 					end
 					if args.wait ~= false and receipt.status == "held" then
 						local terminal, werr = client:wait_message(receipt.message_id, opts)
 						if not terminal then
+							local err = werr or { code = "internal", message = "unknown error" }
 							return result({
 								message_id = receipt.message_id,
 								status = "held",
 								delivery = delivery,
-								wait_error = werr.code,
-								message = werr.message,
+								wait_error = err.code,
+								message = err.message,
 								note = "Message was held by receiver; do not resend automatically.",
 							})
 						end
@@ -412,15 +414,17 @@ return {
 				if args.current_or_next ~= nil and not args.wait_idle then
 					return fail("`current_or_next` requires `wait_idle = true`")
 				end
-				local ok_timeout, timeout_ms = validate_timeout(args.timeout_ms)
+				local ok_timeout, timeout_or_err = validate_timeout(args.timeout_ms)
 				if not ok_timeout then
-					return fail(timeout_ms)
+					return fail(tostring(timeout_or_err))
 				end
+				local timeout_ms = timeout_or_err --[[@as integer|false?]]
 
 				local opts = build_opts(timeout_ms, cancel)
 				local client, cerr = connect(target_or_err, opts)
 				if not client then
-					return fail(("peer_status connect failed (%s): %s"):format(cerr.code, cerr.message))
+					local err = cerr or { code = "internal", message = "unknown error" }
+					return fail(("peer_status connect failed (%s): %s"):format(err.code, err.message))
 				end
 				local ok, out = pcall(function()
 					if is_cancelled(cancel) then
@@ -438,13 +442,15 @@ return {
 							cancel = cancel,
 						})
 						if not idle then
-							return fail(("peer_status wait_idle failed (%s): %s"):format(ierr.code, ierr.message))
+							local err = ierr or { code = "internal", message = "unknown error" }
+							return fail(("peer_status wait_idle failed (%s): %s"):format(err.code, err.message))
 						end
 						return result({ info = info, idle = idle })
 					end
 					local status, serr = client:status(opts)
 					if not status then
-						return fail(("peer_status failed (%s): %s"):format(serr.code, serr.message))
+						local err = serr or { code = "internal", message = "unknown error" }
+						return fail(("peer_status failed (%s): %s"):format(err.code, err.message))
 					end
 					return result({ info = info, status = status })
 				end)

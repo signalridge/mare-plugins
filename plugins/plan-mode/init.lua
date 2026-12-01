@@ -1,3 +1,27 @@
+-- Event contract table (Mare v1.0.0 PluginDef.contracts types only ServiceContract).
+---@type any
+local plan_mode_events_contract = {
+	owner = "plan-mode",
+	doc = "Plan mode state change events.",
+	events = {
+		changed = {
+			doc = "Plan mode active state or revision changed.",
+			mode = "emit",
+			expose = "lua",
+			retain = "last",
+			data = {
+				type = "object",
+				properties = {
+					active = { type = "boolean" },
+					revision = { type = "integer" },
+				},
+				required = { "active", "revision" },
+				additionalProperties = true,
+			},
+		},
+	},
+}
+
 return {
 	name = "plan-mode",
 	tags = {},
@@ -45,27 +69,7 @@ return {
 				},
 			},
 		},
-		["plan-mode"] = {
-			owner = "plan-mode",
-			doc = "Plan mode state change events.",
-			events = {
-				changed = {
-					doc = "Plan mode active state or revision changed.",
-					mode = "emit",
-					expose = "lua",
-					retain = "last",
-					data = {
-						type = "object",
-						properties = {
-							active = { type = "boolean" },
-							revision = { type = "integer" },
-						},
-						required = { "active", "revision" },
-						additionalProperties = true,
-					},
-				},
-			},
-		},
+		["plan-mode"] = plan_mode_events_contract,
 	},
 	-- usage is optional (a user can turn it off; then the context-usage label is omitted): a
 	-- follower below, so its absence does not prevent the plugin from starting.
@@ -99,7 +103,7 @@ return {
 		},
 		allow_tools = {
 			type = "list",
-			items = { type = "string" },
+			items = { type = "string", desc = "Tool name allowed in plan mode." },
 			default = {},
 			desc = "Additional tools allowed while plan mode is active.",
 			apply = "live",
@@ -166,8 +170,8 @@ return {
 			name = "plan-mode:policy",
 			order = 1500,
 			interpolate = false,
-			text = function(_, info)
-				return state.request_active(info.step_id) and cfg.section or nil
+			text = function()
+				return state.request_active() and cfg.section or nil
 			end,
 		})
 		ctx.ui:widget("plan-mode", {
@@ -189,8 +193,8 @@ return {
 			side_effect = "write",
 			idempotent = false,
 			timeout_ms = false,
-			admit = function(info)
-				return state.request_active(info and info.step_id) or state.current().entered
+			admit = function()
+				return state.request_active() or state.current().entered
 			end,
 			parameters = {
 				type = "object",
@@ -290,7 +294,8 @@ return {
 						content[1].text = ""
 					end
 					local busy = (ctx.agent:get() or {}).busy == true
-					local delivery = input and input.delivery or (busy and "steer" or "auto")
+					local delivery = type(input) == "table" and (input --[[@as { delivery?: string }]]).delivery
+						or (busy and "steer" or "auto")
 					if delivery == "auto" and busy then
 						delivery = "steer"
 					end
@@ -301,16 +306,18 @@ return {
 						ctx.agent:prompt(text, { content = content, source = "user", when_busy = "queue" })
 					else
 						local result = ctx.agent:prompt(text, { content = content, source = "user" })
+						local err_obj
 						if
 							result
 							and result.status == "started"
 							and result.turn_id
 							and type(ctx.agent.wait) == "function"
 						then
-							result = ctx.agent:wait(result.turn_id)
+							local waited = ctx.agent:wait(result.turn_id)
+							err_obj = waited and waited.error
 						end
-						if result and result.error then
-							local msg = require("mare_lib").error_message(result.error)
+						if err_obj then
+							local msg = require("mare_lib").error_message(err_obj)
 							return {
 								status = "rejected",
 								reason = (type(msg) == "string" and msg ~= "") and msg or "prompt failed",

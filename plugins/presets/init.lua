@@ -130,7 +130,7 @@ return {
 	config_schema = {
 		definitions = {
 			type = "map",
-			values = { type = "object" },
+			values = { type = "object", desc = "Preset definition table." },
 			default = {},
 			desc = "Named preset definitions mapping preset names to configuration objects.",
 			apply = "reload",

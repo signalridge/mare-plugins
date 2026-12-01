@@ -29,7 +29,7 @@ return {
 		},
 		exclude = {
 			type = "list",
-			items = { type = "string" },
+			items = { type = "string", desc = "Excluded tool name." },
 			default = { "read", "bash", "powershell", "read_spill" },
 			desc = "Tool names excluded from automatic output spilling.",
 			apply = "next_op",

@@ -15,7 +15,7 @@ local function item_node(item)
 			mare.ui.Span(marks[item.status] .. " ", styles[item.status]),
 			mare.ui.Span(item.content, styles[item.status]),
 		}),
-		"    "
+		{ "    " }
 	)
 end
 local function summary_parts(todos)
@@ -67,8 +67,9 @@ function M.render(args, result, expanded)
 		legacy = true
 	end
 	local nodes = { mare.ui.Paragraph("Updated todos · " .. M.summary(d.todos)) }
-	if d.explanation and d.explanation:match("%S") then
-		nodes[#nodes + 1] = mare.ui.Paragraph(d.explanation)
+	local explanation = d.explanation
+	if type(explanation) == "string" and explanation:match("%S") then
+		nodes[#nodes + 1] = mare.ui.Paragraph(explanation)
 	end
 	if d.diff then
 		nodes[#nodes + 1] =

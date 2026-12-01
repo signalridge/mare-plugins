@@ -1,4 +1,28 @@
 -- Session-scoped durable goal lifecycle management using public mare services only.
+-- Event contract table (Mare v1.0.0 PluginDef.contracts types only ServiceContract).
+---@type any
+local goal_events_contract = {
+	owner = "goal",
+	doc = "Session goal lifecycle events.",
+	events = {
+		changed = {
+			doc = "Session goal state changed (sets cleared = true when the goal is cleared).",
+			mode = "emit",
+			expose = "lua",
+			retain = "last",
+			data = {
+				type = "object",
+				properties = {
+					revision = { type = "integer" },
+					cleared = { type = "boolean" },
+				},
+				required = { "revision", "cleared" },
+				additionalProperties = true,
+			},
+		},
+	},
+}
+
 return {
 	name = "goal",
 	tags = {},
@@ -156,27 +180,7 @@ return {
 				},
 			},
 		},
-		goal = {
-			owner = "goal",
-			doc = "Session goal lifecycle events.",
-			events = {
-				changed = {
-					doc = "Session goal state changed (sets cleared = true when the goal is cleared).",
-					mode = "emit",
-					expose = "lua",
-					retain = "last",
-					data = {
-						type = "object",
-						properties = {
-							revision = { type = "integer" },
-							cleared = { type = "boolean" },
-						},
-						required = { "revision", "cleared" },
-						additionalProperties = true,
-					},
-				},
-			},
-		},
+		goal = goal_events_contract,
 	},
 	inject = { "session", "agent", "tools", "context", "commands", "bus", "policy", "task" },
 	config_schema = {

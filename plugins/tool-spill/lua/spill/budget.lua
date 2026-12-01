@@ -522,7 +522,8 @@ end
 
 function M.retain_multimodal(blocks, notice, max_tokens, max_bytes, max_lines, measured, measure_fn)
 	local notice_m = max_tokens and assert(measure_fn(notice)) or nil
-	if notice_m and notice_m.tokens > max_tokens then
+	local notice_tokens = notice_m and notice_m.tokens or 0
+	if max_tokens and notice_tokens > max_tokens then
 		error("output budget cannot fit recovery notice")
 	end
 	local notice_bytes = #notice
@@ -540,7 +541,7 @@ function M.retain_multimodal(blocks, notice, max_tokens, max_bytes, max_lines, m
 	end
 	local om_worst = notice_format.format_omission(total_bytes, total_images)
 	local om_tokens = max_tokens and assert(measure_fn(om_worst)).tokens or 0
-	local avail_tokens = max_tokens and math.max(0, max_tokens - notice_m.tokens - om_tokens) or nil
+	local avail_tokens = max_tokens and math.max(0, max_tokens - notice_tokens - om_tokens) or nil
 	local avail_bytes = math.max(0, max_bytes - (notice_bytes + 1) - #om_worst - 2)
 	local head_tokens = avail_tokens and math.floor(avail_tokens / 2) or nil
 	local tail_tokens = avail_tokens and (avail_tokens - head_tokens) or nil

@@ -3,7 +3,8 @@
 ## Prerequisites
 
 - [StyLua](https://github.com/JohnnyMorganz/StyLua) (`stylua`, pinned to `2.6.0` in CI)
-- [ast-grep](https://ast-grep.github.io/) (`ast-grep`, for `scripts/lua_api_rules.py`)
+- [ast-grep](https://ast-grep.github.io/) (`ast-grep`, for `scripts/lua_api_rules.py` and `scripts/lua_typecheck.py`)
+- [lua-language-server](https://github.com/LuaLS/lua-language-server) (`lua-language-server`, pinned to `3.19.2` in CI, for strict contract checking in `scripts/lua_typecheck.py`)
 - Python 3 (`python3`)
 - Lua 5.4 (`lua`)
 - A `mare` 1.0.0+ binary (for `run-specs.sh` and E2E suites)
@@ -18,7 +19,7 @@
 Run these checks locally from the repository root:
 
 ```bash
-just lint
+MARE_TYPES_DIR=/path/to/mare/types just lint
 MARE_BIN=/path/to/mare just specs
 ```
 

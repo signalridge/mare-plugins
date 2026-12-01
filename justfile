@@ -7,6 +7,12 @@ lint:
     python3 scripts/lua_api_rules.py --self-test
     python3 tests/test_lua_api_rules.py
     python3 scripts/lua_api_rules.py
+    python3 scripts/lua_typecheck.py --self-test
+    python3 tests/test_lua_typecheck.py
+    python3 scripts/lua_typecheck.py
+
+typecheck *args:
+    python3 scripts/lua_typecheck.py {{args}}
 
 specs:
     ./tests/run-specs.sh

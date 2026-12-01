@@ -121,7 +121,7 @@ return {
 		},
 		shell_args = {
 			type = "list",
-			items = { type = "string" },
+			items = { type = "string", desc = "Shell launch argument." },
 			default = {},
 			desc = "Extra arguments passed when launching the shell.",
 			apply = "next_op",

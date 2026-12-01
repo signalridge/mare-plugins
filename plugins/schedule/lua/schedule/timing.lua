@@ -19,7 +19,8 @@ function M.normalize(timing, now)
 	if not ok then
 		return nil, err
 	end
-	local value, pattern = timing[key]
+	local value = timing[key]
+	local pattern
 	if timing.kind == "after" or timing.kind == "every" then
 		if not V.integer(value, timing.kind == "every" and 60 or 1, 9007199254740) then
 			return V.fail("invalid_rule", "Seconds must be safe positive integers; every requires at least 60")
@@ -115,13 +116,15 @@ function M.resolve(task, now)
 	if not resolved then
 		return nil, err
 	end
-	if resolved.next_ms == mare.json.null then
-		resolved.next_ms = nil
-	end
+	local next_ms = resolved.next_ms ~= mare.json.null and resolved.next_ms or nil
 	local count, capped = M.coalesced_count(task.pattern, scheduled_ms, resolved.occurrence_ms)
-	resolved.coalesced_count = count
-	resolved.coalesced_capped = capped
-	return resolved
+	return {
+		action = resolved.action,
+		occurrence_ms = resolved.occurrence_ms,
+		next_ms = next_ms,
+		coalesced_count = count,
+		coalesced_capped = capped,
+	}
 end
 function M.validate(task)
 	local timing, pattern = task.timing, task.pattern

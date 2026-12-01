@@ -319,7 +319,6 @@ local function default_spawn_runner(spawn_opts, opts)
 		local wok, wres = pcall(handle.wait, handle)
 		wait_ok, res = wok, wres
 		wait_settled = true
-		return wok, wres
 	end)
 
 	local timeout_ms = opts.timeout_ms
@@ -1061,6 +1060,7 @@ function M.new(deps)
 				local final_value = nil
 				local final_ok = outcome.ok == true
 				local final_status = outcome.status or (final_ok and "completed" or "failed")
+				---@type any
 				local final_err = outcome.error
 
 				if outcome.stop_unconfirmed then
@@ -1433,11 +1433,12 @@ function M.new(deps)
 				}
 			end
 			local job = job_or_err
+			local job_id = job.job_id or job.id
 			if job.over_limit then
 				bg_cancel:cancel()
 				finalize_job(1, "too many background jobs running", false)
-				if type(jobs_svc.kill) == "function" and job.job_id then
-					pcall(jobs_svc.kill, jobs_svc, job.job_id)
+				if type(jobs_svc.kill) == "function" and job_id then
+					pcall(jobs_svc.kill, jobs_svc, job_id)
 				end
 				return {
 					is_error = true,
@@ -1486,11 +1487,11 @@ function M.new(deps)
 			return {
 				content = ('workflow "%s" started in the background as job %s. Use job_output(%q) to read progress or job_kill(%q) to cancel.'):format(
 					params.meta.name,
-					tostring(job.job_id),
-					tostring(job.job_id),
-					tostring(job.job_id)
+					tostring(job_id),
+					tostring(job_id),
+					tostring(job_id)
 				),
-				details = { job_id = job.job_id, name = params.meta.name, background = true },
+				details = { job_id = job_id, name = params.meta.name, background = true },
 			}
 		end
 

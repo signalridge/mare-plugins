@@ -89,10 +89,9 @@ return function(ctx, cfg)
 		then
 			return V.fail("invalid_rule", "Invalid active filter or pagination")
 		end
-		local data
-		data, err = store.read()
+		local data, read_err = store.read()
 		if not data then
-			return nil, err
+			return nil, read_err
 		end
 		local all = {}
 		for _, task in ipairs(data.tasks) do
@@ -116,10 +115,9 @@ return function(ctx, cfg)
 		if not ok then
 			return nil, err
 		end
-		local data
-		data, err = store.read()
+		local data, read_err = store.read()
 		if not data then
-			return nil, err
+			return nil, read_err
 		end
 		local task = store.find(data, request.id)
 		if not task then
@@ -275,10 +273,9 @@ return function(ctx, cfg)
 		if request.before ~= nil and type(request.before) ~= "string" then
 			return V.fail("invalid_rule", "History cursor must be text")
 		end
-		local task
-		task, err = service.view(nil, nil, { id = request.id })
+		local task, view_err = service.view(nil, nil, { id = request.id })
 		if not task then
-			return nil, err
+			return nil, view_err
 		end
 		local records = task.delivery_history.records
 		local index = #records
@@ -340,10 +337,9 @@ return function(ctx, cfg)
 		if not ok then
 			return nil, err
 		end
-		local task
-		task, err = service.view(nil, nil, request)
+		local task, view_err = service.view(nil, nil, request)
 		if not task then
-			return nil, err
+			return nil, view_err
 		end
 		if task.target.session_id ~= ctx.session:info().session_id then
 			return V.fail("target_unavailable", "The selected target is not the current runtime")

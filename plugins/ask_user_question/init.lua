@@ -27,7 +27,8 @@ return {
 					}
 					return { content = mare.json.encode(result), details = result, is_error = true }
 				end
-				local execution_id = tctx and tctx.execution_id
+				local execution_id = type(tctx) == "table" and (tctx --[[@as { execution_id?: string }]]).execution_id
+					or nil
 				local restored = runtime:restore(lease, execution_id, args.questions)
 				local dirty = false
 				local result = require("ask_user_question.questions").ask(
