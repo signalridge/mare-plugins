@@ -76,6 +76,7 @@ return function(ctx, cfg, registry, caps)
 		opts = opts or {}
 		local done_token = mare.task.token()
 		local op_cancel = token:child()
+		local stop_wait_token, stop_error, stop_owner, stop_attempt = nil, nil, nil, 0
 		local op = {
 			started = mare.task.clock(),
 			cursor = 0,
@@ -86,12 +87,57 @@ return function(ctx, cfg, registry, caps)
 			background = opts.background == true,
 			empty = #text == 0,
 			op_cancel = op_cancel,
+			stop_state = "idle",
 		}
 		r.busy, r.operation = true, op
+		local function pty_signal()
+			if type(r.pty.exit_status) ~= "function" then
+				return nil
+			end
+			local ok, es = pcall(r.pty.exit_status, r.pty)
+			return ok and type(es) == "table" and es.signal or nil
+		end
+		local function settle(err, settle_opts)
+			if op.done then
+				return
+			end
+			if err ~= nil then
+				op.error = tostring(err)
+			end
+			if settle_opts then
+				if settle_opts.cancelled ~= nil then
+					op.cancelled = settle_opts.cancelled
+				end
+				if settle_opts.stop_unconfirmed ~= nil then
+					op.stop_unconfirmed = settle_opts.stop_unconfirmed
+				end
+				if settle_opts.signal ~= nil then
+					op.signal = settle_opts.signal
+				end
+				if settle_opts.reason ~= nil then
+					op.reason = settle_opts.reason
+				end
+			end
+			if r.operation == op then
+				r.busy, r.operation, r.job = false, nil, nil
+			end
+			op.pending_close = nil
+			op.done = true
+			done_token:cancel()
+		end
 		function op:status()
+			local code
+			if self.done then
+				if self.error or self.stop_unconfirmed or self.cancelled then
+					code = nil
+				else
+					code = 0
+				end
+			end
 			return {
 				state = self.done and "exited" or "running",
-				code = self.done and (self.error and 1 or 0) or nil,
+				code = code,
+				signal = self.done and self.signal or nil,
 				elapsed_ms = mare.task.clock() - self.started,
 				unread = self.buffer.finish - self.cursor,
 				bytes = self.buffer.finish,
@@ -116,8 +162,32 @@ return function(ctx, cfg, registry, caps)
 			return self.buffer:delta(self.buffer.start, n)
 		end
 		function op:kill()
+			if self.done then
+				return
+			end
 			self.cancelled = true
 			self.op_cancel:cancel()
+		end
+		function op:begin_close()
+			if self.done then
+				return
+			end
+			self.closing = true
+			self.cancelled = true
+			self.op_cancel:cancel()
+		end
+		function op:defer_settlement(reason, signal)
+			if self.done then
+				return
+			end
+			self.pending_close = { reason = reason or "Terminal operation closed", signal = signal }
+		end
+		function op:terminate(reason, terminate_opts)
+			if self.done then
+				return
+			end
+			self:kill()
+			settle(reason or "Terminal operation aborted", terminate_opts)
 		end
 		function op:wait(wait_opts)
 			wait_opts = wait_opts or {}
@@ -165,35 +235,148 @@ return function(ctx, cfg, registry, caps)
 			end
 			return self:status()
 		end
+		function op:abort_plugin_stop()
+			if self.stop_state == "running" and stop_owner == "plugin" then
+				local tok = stop_wait_token
+				stop_attempt = stop_attempt + 1
+				self.stop_state = "idle"
+				stop_owner = nil
+				stop_wait_token = nil
+				if tok then
+					tok:cancel()
+				end
+			end
+		end
+		local function settle_pending_close()
+			if not op.done and op.pending_close then
+				settle(op.pending_close.reason, {
+					stop_unconfirmed = op.stop_unconfirmed,
+					signal = op.pending_close.signal or pty_signal(),
+					reason = "session_exit",
+				})
+			end
+		end
+		local function run_pty_stop(stop_opts, propagate_error, allow_retry, owner_kind)
+			local waited = false
+			while true do
+				if op.stop_state == "done" and (waited or not (allow_retry and op.stop_unconfirmed)) then
+					if stop_error ~= nil and propagate_error then
+						error(stop_error, 0)
+					end
+					return { stopped = not op.stop_unconfirmed, stop_unconfirmed = op.stop_unconfirmed == true }
+				end
+				if op.stop_state == "running" then
+					if coroutine.isyieldable() and stop_wait_token then
+						local tok = stop_wait_token
+						waited = true
+						tok:wait()
+					else
+						return { stopped = false, stop_unconfirmed = true }
+					end
+				else
+					break
+				end
+			end
+			if type(r.pty.stop) ~= "function" then
+				pcall(r.pty.kill, r.pty)
+				op.stop_unconfirmed = true
+				stop_error = nil
+				op.stop_state = "done"
+				stop_owner = nil
+				if stop_wait_token then
+					local tok = stop_wait_token
+					stop_wait_token = nil
+					tok:cancel()
+				end
+				return { stopped = false, stop_unconfirmed = true }
+			end
+			if not coroutine.isyieldable() then
+				pcall(r.pty.kill, r.pty)
+				return { stopped = false, stop_unconfirmed = true }
+			end
+			stop_attempt = stop_attempt + 1
+			local my_attempt = stop_attempt
+			local my_token = mare.task.token()
+			op.stop_state = "running"
+			stop_owner = owner_kind or "external"
+			stop_wait_token = my_token
+			local completed = false
+			local _stop_guard <close> = setmetatable({}, {
+				__close = function()
+					if not completed and stop_attempt == my_attempt then
+						if op.stop_state == "running" then
+							op.stop_state = "idle"
+						end
+						stop_owner = nil
+						if stop_wait_token == my_token then
+							stop_wait_token = nil
+						end
+						my_token:cancel()
+					end
+				end,
+			})
+			local sok, res = pcall(r.pty.stop, r.pty, stop_opts or { grace_ms = cfg.stop_grace_ms })
+			if stop_attempt ~= my_attempt then
+				completed = true
+				if not sok and propagate_error then
+					error(res, 0)
+				end
+				if op.stop_state == "done" then
+					return { stopped = not op.stop_unconfirmed, stop_unconfirmed = op.stop_unconfirmed == true }
+				end
+				return { stopped = false, stop_unconfirmed = true }
+			end
+			local confirmed = sok and type(res) == "table" and res.stopped == true and not res.stop_unconfirmed
+			op.stop_unconfirmed = not confirmed
+			stop_error = not sok and res or nil
+			op.stop_state = "done"
+			stop_owner = nil
+			if stop_wait_token == my_token then
+				stop_wait_token = nil
+			end
+			completed = true
+			my_token:cancel()
+			if not sok and propagate_error then
+				error(res, 0)
+			end
+			return { stopped = confirmed, stop_unconfirmed = not confirmed }
+		end
+		function op:close_pty(stop_opts, retry, plugin_owned)
+			return run_pty_stop(stop_opts, true, retry ~= false, plugin_owned and "plugin" or "external")
+		end
 		function op:stop(stop_opts)
-			self:kill()
-			self:wait({ timeout_ms = (stop_opts or {}).grace_ms or cfg.stop_grace_ms })
-			return { stopped = self.done or false, stop_unconfirmed = not self.done }
+			if not self.closing and not self.done then
+				self:kill()
+				self:wait({ timeout_ms = (stop_opts or {}).grace_ms or cfg.stop_grace_ms })
+			end
+			if self.closing then
+				local res = run_pty_stop(stop_opts, false, false, "job")
+				if self.stop_state == "done" then
+					settle_pending_close()
+				end
+				return res
+			end
+			local stopped = self.done == true and not self.stop_unconfirmed
+			return { stopped = stopped, stop_unconfirmed = not stopped }
 		end
 		if type(opts.before_write) == "function" then
 			local bok, berr = pcall(opts.before_write, op)
 			if not bok then
-				op.done = true
-				done_token:cancel()
-				r.busy, r.operation, r.job = false, nil, nil
+				settle(berr)
 				error(berr, 0)
 			end
 		end
 		local ok, err = pcall(r.pty.write, r.pty, text)
 		if not ok then
-			op.done = true
-			done_token:cancel()
-			r.busy, r.operation, r.job = false, nil, nil
+			settle(err)
 			error(err, 0)
 		end
 		op.worker = ctx:spawn(function()
 			local wok, werr = pcall(poll_operation, cfg, caps, r, op, token, op_cancel)
-			op.error = not wok and tostring(werr) or nil
-			if r.operation == op then
-				r.busy, r.operation, r.job = false, nil, nil
+			if op.closing then
+				return
 			end
-			op.done = true
-			done_token:cancel()
+			settle(not wok and werr or nil)
 		end)
 		return op
 	end

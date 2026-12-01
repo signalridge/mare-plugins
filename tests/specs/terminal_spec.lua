@@ -21,6 +21,7 @@ local Backends = require("terminal.backends")
 local Buffer = require("terminal.buffer")
 local Registry = require("terminal.registry")
 local Operation = require("terminal.operation")
+local TerminalJobs = require("terminal.jobs")
 
 describe("terminal", function()
 	local orig_os, orig_which, orig_shell, orig_stat, orig_env, orig_agent_id, orig_pty_caps, orig_pty_spawn
@@ -741,7 +742,7 @@ describe("terminal", function()
 			local jobs_svc = {
 				track = function(_, spec)
 					tracked_handles[#tracked_handles + 1] = spec.handle
-					return { job_id = "job-1", over_limit = over_limit_flag }
+					return { id = "job-1", over_limit = over_limit_flag }
 				end,
 				cancel = function(_, id)
 					cancelled_jobs[#cancelled_jobs + 1] = id
@@ -816,6 +817,7 @@ describe("terminal", function()
 			)
 			expect.falsy(bg_res.is_error)
 			expect.eq(bg_res.details.wait_reason, "background")
+			expect.eq(bg_res.details.job_id, "job-1")
 			expect.eq(#pty_writes, 1)
 			call_tok:cancel()
 			expect.falsy(tracked_handles[#tracked_handles].cancelled)
@@ -1359,4 +1361,1281 @@ describe("terminal", function()
 		)
 		tools.terminal_close.execute({ session_id = win_pwsh_open.details.session_id }, { cancel = mare.task.token() })
 	end)
+
+	it(
+		"keeps enable_run_in_background reload metadata, compiled schema, and execution consistent across false -> true -> false",
+		function()
+			expect.eq(plugin.config_schema.enable_run_in_background.apply, "reload")
+
+			mare.os = "linux"
+			mare.proc.shell = nil
+			mare.env = function()
+				return nil
+			end
+			mare.proc.which = function(n)
+				if n == "bash" then
+					return "/bin/bash"
+				end
+				return nil
+			end
+			mare.fs.stat = function()
+				return { kind = "dir" }
+			end
+			capture_pty_spawns()
+
+			local function boot(enabled)
+				local tools, cleanups, job_counter = {}, {}, 0
+				local jobs_svc = {
+					track = function(_, spec)
+						job_counter = job_counter + 1
+						return { id = "job-" .. job_counter, over_limit = false, handle = spec.handle }
+					end,
+					cancel = function() end,
+				}
+				local svc_ctx = {
+					tools = {
+						register = function(_, name, def)
+							tools[name] = def
+						end,
+					},
+					context = { section = function() end },
+					on = function() end,
+					effect = function(_, setup)
+						local fn = setup()
+						if type(fn) == "function" then
+							cleanups[#cleanups + 1] = fn
+						end
+					end,
+					provide = function() end,
+					spawn = function()
+						return { abort = function() end }
+					end,
+					jobs = jobs_svc,
+					get = function(_, name)
+						if name == "jobs" then
+							return jobs_svc
+						end
+						return nil
+					end,
+				}
+				local cfg = copy_cfg()
+				cfg.enable_run_in_background = enabled
+				cfg.poll_interval_ms = 10
+				cfg.handoff_grace_ms = 10
+				cfg.prompt_tail_grace_ms = 10
+				plugin.apply(svc_ctx, cfg)
+				local schema = mare.schema.compile(tools.terminal_send.parameters)
+				local open_res = tools.terminal_open.execute(
+					{ name = "bg-cfg", cwd = "/tmp" },
+					{ cancel = mare.task.token() }
+				)
+				expect.falsy(open_res.is_error, tostring(open_res.content))
+				return {
+					cfg = cfg,
+					tools = tools,
+					schema = schema,
+					sid = open_res.details.session_id,
+					dispose = function()
+						for i = #cleanups, 1, -1 do
+							pcall(cleanups[i])
+						end
+					end,
+				}
+			end
+
+			-- 1. Initially disabled: compiled schema hides run_in_background and rejects it;
+			--    both schema and execute remain aligned even if cfg is mutated before reload.
+			local phase1 = boot(false)
+			expect.eq(phase1.schema:value().properties.run_in_background, nil)
+			expect.error(function()
+				phase1.schema:validate({ session_id = phase1.sid, text = "echo off", run_in_background = true })
+			end)
+			local p1_res = phase1.tools.terminal_send.execute(
+				{ session_id = phase1.sid, text = "echo off", run_in_background = true },
+				{ cancel = mare.task.token() }
+			)
+			expect.eq(p1_res.is_error, true)
+			expect.truthy(tostring(p1_res.content):find("Background send is disabled", 1, true))
+			phase1.cfg.enable_run_in_background = true
+			expect.error(function()
+				phase1.schema:validate({ session_id = phase1.sid, text = "echo still-off", run_in_background = true })
+			end)
+			local p1_mutated = phase1.tools.terminal_send.execute(
+				{ session_id = phase1.sid, text = "echo still-off", run_in_background = true },
+				{ cancel = mare.task.token() }
+			)
+			expect.eq(p1_mutated.is_error, true)
+			expect.truthy(tostring(p1_mutated.content):find("Background send is disabled", 1, true))
+			phase1.dispose()
+
+			-- 2. Reloaded with true: compiled schema exposes run_in_background and execute runs background job;
+			--    both remain aligned even if cfg is mutated before the next reload.
+			local phase2 = boot(true)
+			expect.eq(phase2.schema:value().properties.run_in_background, { type = "boolean" })
+			phase2.schema:validate({ session_id = phase2.sid, text = "echo on", run_in_background = true })
+			local p2_res = phase2.tools.terminal_send.execute(
+				{ session_id = phase2.sid, text = "echo on", run_in_background = true },
+				{ cancel = mare.task.token() }
+			)
+			expect.falsy(p2_res.is_error, tostring(p2_res.content))
+			expect.eq(p2_res.details.wait_reason, "background")
+			expect.eq(p2_res.details.job_id, "job-1")
+			local p2_list = phase2.tools.terminal_list.execute({}, { cancel = mare.task.token() })
+			expect.eq(p2_list.details.sessions[1].job_id, "job-1")
+			phase2.cfg.enable_run_in_background = false
+			local phase2_open2 = phase2.tools.terminal_open.execute(
+				{ name = "bg-cfg-2", cwd = "/tmp" },
+				{ cancel = mare.task.token() }
+			)
+			expect.falsy(phase2_open2.is_error, tostring(phase2_open2.content))
+			phase2.schema:validate({
+				session_id = phase2_open2.details.session_id,
+				text = "echo still-on",
+				run_in_background = true,
+			})
+			local p2_mutated = phase2.tools.terminal_send.execute(
+				{ session_id = phase2_open2.details.session_id, text = "echo still-on", run_in_background = true },
+				{ cancel = mare.task.token() }
+			)
+			expect.falsy(p2_mutated.is_error, tostring(p2_mutated.content))
+			expect.eq(p2_mutated.details.wait_reason, "background")
+			phase2.dispose()
+
+			-- 3. Reloaded back to false: compiled schema hides run_in_background and rejects it again.
+			local phase3 = boot(false)
+			expect.eq(phase3.schema:value().properties.run_in_background, nil)
+			expect.error(function()
+				phase3.schema:validate({ session_id = phase3.sid, text = "echo off-again", run_in_background = true })
+			end)
+			local p3_res = phase3.tools.terminal_send.execute(
+				{ session_id = phase3.sid, text = "echo off-again", run_in_background = true },
+				{ cancel = mare.task.token() }
+			)
+			expect.eq(p3_res.is_error, true)
+			expect.truthy(tostring(p3_res.content):find("Background send is disabled", 1, true))
+			phase3.dispose()
+		end
+	)
+
+	it("terminates active background operations cleanly and surfaces stop_unconfirmed on close and dispose", function()
+		mare.pty.capabilities = function()
+			return {
+				streaming_text = true,
+				terminal_view = true,
+				policy_fence = true,
+				max_write_bytes = 16384,
+				foreground = false,
+				foreground_signals = false,
+			}
+		end
+
+		local function make_case(opts)
+			local disposers = {}
+			local tasks = {}
+			local exit_val = nil
+			local pty_killed = false
+			local ctx = {
+				agent = {
+					id = function()
+						return "agent-op-dispose"
+					end,
+				},
+				on = function() end,
+				effect = function(_, setup)
+					local fn = setup()
+					if type(fn) == "function" then
+						disposers[#disposers + 1] = fn
+					end
+				end,
+				spawn = function(_, fn)
+					local handle = {
+						aborted = false,
+						abort = function(self)
+							self.aborted = true
+						end,
+					}
+					tasks[#tasks + 1] = { handle = handle, fn = fn }
+					return handle
+				end,
+			}
+			local cfg = copy_cfg()
+			cfg.poll_interval_ms = 10
+			cfg.handoff_grace_ms = 10
+			cfg.prompt_tail_grace_ms = 10
+			local caps = mare.pty.capabilities()
+			local reg = Registry(ctx, cfg, {
+				get = function()
+					return {
+						name = "bash",
+						active = true,
+						removed = mare.task.token(),
+						open = function()
+							return {
+								write = function() end,
+								page = function()
+									return { lines = {}, total = 0 }
+								end,
+								view = function()
+									return { prompt_generation = 1, tail = "" }
+								end,
+								foreground = function()
+									return nil
+								end,
+								exit_status = function()
+									return exit_val
+								end,
+								try_wait = function()
+									return exit_val and exit_val.code or nil
+								end,
+								read_text = function()
+									return nil
+								end,
+								kill = function()
+									pty_killed = true
+									if opts.confirmed_on_kill then
+										exit_val = { signal = 9 }
+									end
+								end,
+								stop = function()
+									if opts.confirmed_on_stop then
+										exit_val = { signal = 15 }
+										return { stopped = true, stop_unconfirmed = false }
+									end
+									return { stopped = false, stop_unconfirmed = true }
+								end,
+							}
+						end,
+					}
+				end,
+				on_remove = function() end,
+			})
+			mare.agent_id = "agent-op-dispose"
+			local ops = Operation(ctx, cfg, reg, caps)
+			local rec = reg:open("bg-dispose", "/tmp", { cancel = mare.task.token() }, "bash")
+			local op = ops:start(rec, "sleep 30\r", cfg.timeout_ms, mare.task.token(), { background = true })
+			return {
+				reg = reg,
+				rec = rec,
+				op = op,
+				tasks = tasks,
+				pty_killed = function()
+					return pty_killed
+				end,
+				dispose = function()
+					for i = #disposers, 1, -1 do
+						disposers[i]()
+					end
+				end,
+			}
+		end
+
+		-- 1. Confirmed stop on dispose: operation completes, wait() unblocks, code is nil (never 0),
+		--    sync dispose keeps stop_unconfirmed = true until op:stop() verifies full tree exit via pty:stop().
+		local c1 = make_case({ confirmed_on_stop = true })
+		c1.dispose()
+		expect.eq(c1.op.done, true)
+		local st1 = c1.op:wait({})
+		expect.eq(st1.state, "exited")
+		expect.eq(st1.code, nil)
+		expect.eq(st1.cancelled, true)
+		expect.eq(st1.stop_unconfirmed, true)
+		expect.eq(c1.op:stop(), { stopped = true, stop_unconfirmed = false })
+		expect.eq(c1.op:status().stop_unconfirmed, false)
+
+		-- 2. Unconfirmed stop on dispose: operation still completes so watchers unblock, but surfaces stop_unconfirmed = true.
+		local c2 = make_case({ confirmed_on_stop = false, confirmed_on_kill = false })
+		c2.dispose()
+		expect.eq(c2.pty_killed(), true)
+		expect.eq(c2.op.done, true)
+		local st2 = c2.op:wait({})
+		expect.eq(st2.state, "exited")
+		expect.eq(st2.code, nil)
+		expect.eq(st2.cancelled, true)
+		expect.eq(st2.stop_unconfirmed, true)
+		expect.eq(c2.op:stop(), { stopped = false, stop_unconfirmed = true })
+
+		-- 3. R:close with active operation settles operation immediately and preserves stop_unconfirmed.
+		local c3 = make_case({ confirmed_on_stop = false })
+		local closed3 = c3.reg:close(c3.rec, 10)
+		expect.eq(closed3.stop_unconfirmed, true)
+		expect.eq(c3.op.done, true)
+		expect.eq(c3.op:status().code, nil)
+		expect.eq(c3.op:status().stop_unconfirmed, true)
+		expect.eq(c3.op:stop(), { stopped = false, stop_unconfirmed = true })
+	end)
+
+	it(
+		"prevents close/on_remove worker races, keeps settled state immutable, wakes pre-waiting coroutines, deduplicates stop, handles direct close errors, and prevents max_jobs prune eviction",
+		function()
+			mare.pty.capabilities = function()
+				return {
+					streaming_text = true,
+					terminal_view = true,
+					policy_fence = true,
+					max_write_bytes = 16384,
+					foreground = false,
+					foreground_signals = false,
+				}
+			end
+
+			local function make_live_harness(opts)
+				opts = opts or {}
+				local disposers = {}
+				local spawned = {}
+				local remove_cb = nil
+				local exit_val = nil
+				local pty_stop_calls = 0
+				local pty_kill_calls = 0
+				local jobs_state = {}
+				local job_order = {}
+				local stop_gate = opts.stop_gate
+				local stop_entered = opts.stop_entered
+				local poll_entered = opts.poll_entered
+				local view_calls = 0
+				local ctx = {
+					agent = {
+						id = function()
+							return "agent-race"
+						end,
+					},
+					on = function() end,
+					effect = function(_, setup)
+						local fn = setup()
+						if type(fn) == "function" then
+							disposers[#disposers + 1] = fn
+						end
+					end,
+					spawn = opts.spawn or function(_, fn)
+						local h = mare.task.spawn(fn)
+						spawned[#spawned + 1] = h
+						return h
+					end,
+				}
+				local cfg = copy_cfg()
+				cfg.poll_interval_ms = 10
+				cfg.handoff_grace_ms = 10
+				cfg.prompt_tail_grace_ms = 10
+				cfg.stop_grace_ms = 50
+				local backend_obj = {
+					name = "bash",
+					active = true,
+					removed = mare.task.token(),
+					open = function()
+						return {
+							write = function() end,
+							page = function()
+								return { lines = {}, total = 0 }
+							end,
+							view = function()
+								view_calls = view_calls + 1
+								if poll_entered and view_calls >= 2 then
+									poll_entered:cancel()
+								end
+								return { prompt_generation = 1, tail = opts.prompt_tail or "" }
+							end,
+							foreground = function()
+								return nil
+							end,
+							exit_status = function()
+								return exit_val
+							end,
+							try_wait = function()
+								return exit_val and exit_val.code or nil
+							end,
+							read_text = function()
+								if opts.eof_immediate then
+									return nil
+								end
+								mare.task.sleep(200)
+								return nil
+							end,
+							kill = function()
+								pty_kill_calls = pty_kill_calls + 1
+							end,
+							stop = (not opts.no_pty_stop) and function()
+								pty_stop_calls = pty_stop_calls + 1
+								if stop_entered then
+									stop_entered:cancel()
+								end
+								if type(opts.stop_fn) == "function" then
+									return opts.stop_fn(pty_stop_calls, function(sig)
+										exit_val = { signal = sig or 15 }
+									end)
+								end
+								if opts.stop_error then
+									error(opts.stop_error, 0)
+								end
+								if stop_gate then
+									stop_gate:wait()
+								end
+								if opts.confirmed_on_stop then
+									exit_val = { signal = 15 }
+									return { stopped = true, stop_unconfirmed = false }
+								end
+								return { stopped = false, stop_unconfirmed = true }
+							end or nil,
+						}
+					end,
+				}
+				local reg = Registry(ctx, cfg, {
+					get = function()
+						return backend_obj
+					end,
+					on_remove = function(fn)
+						remove_cb = fn
+					end,
+				})
+				mare.agent_id = "agent-race"
+				local ops = Operation(ctx, cfg, reg, mare.pty.capabilities())
+				local max_jobs = opts.max_jobs or 64
+				local job_seq = 0
+				local function prune_jobs()
+					local excess = #job_order - max_jobs
+					if excess <= 0 then
+						return
+					end
+					local finished = {}
+					for _, id in ipairs(job_order) do
+						local j = jobs_state[id]
+						if j and j.status ~= "running" and not j.stop_unconfirmed then
+							finished[#finished + 1] = j
+						end
+					end
+					local drop = {}
+					for i = 1, math.min(excess, #finished) do
+						local fid = finished[i].id or finished[i].job_id
+						drop[fid] = true
+						jobs_state[fid] = nil
+					end
+					local kept = {}
+					for _, id in ipairs(job_order) do
+						if not drop[id] then
+							kept[#kept + 1] = id
+						end
+					end
+					job_order = kept
+				end
+				local jobs_missing = opts.jobs_missing == true
+				local svc
+				if not jobs_missing then
+					svc = {
+						track = function(_, spec)
+							job_seq = job_seq + 1
+							local id = "terminal-" .. job_seq
+							local j = {
+								-- Mare v1.0.0 jobs:track returns internal `id`, not `job_id`.
+								id = (not opts.job_id_only) and id or nil,
+								job_id = opts.job_id_only and id or nil,
+								status = "running",
+								handle = spec.handle,
+								stop_unconfirmed = false,
+								kill_requested = false,
+							}
+							jobs_state[id] = j
+							job_order[#job_order + 1] = id
+							prune_jobs()
+							mare.task.spawn(function()
+								local ok, st = pcall(spec.handle.wait, spec.handle, {})
+								if j.status == "running" then
+									j.code = ok and st and st.code or nil
+									j.signal = ok and st and st.signal or nil
+									if j.kill_requested then
+										j.status = "killed"
+									elseif j.code == 0 then
+										j.status = "completed"
+									else
+										j.status = "failed"
+									end
+									if type(opts.on_before_finish) == "function" then
+										opts.on_before_finish(j, svc)
+									end
+								end
+								if opts.watcher_done then
+									opts.watcher_done:cancel()
+								end
+							end)
+							return j
+						end,
+						cancel = function(_, id, reason)
+							if opts.unknown_job_on_cancel then
+								error("jobs.unknown_job: unknown job: " .. tostring(id), 0)
+							end
+							local j = jobs_state[id]
+							if not j or j.status ~= "running" then
+								return {}
+							end
+							j.kill_requested = true
+							j.kill_reason = reason
+							mare.task.spawn(function()
+								if opts.stop_handle_entered then
+									opts.stop_handle_entered:cancel()
+								end
+								local ok, r = pcall(j.handle.stop, j.handle, { grace_ms = 50 })
+								if ok and r and r.stop_unconfirmed then
+									j.stop_unconfirmed = true
+								end
+								if opts.stop_handle_done then
+									opts.stop_handle_done:cancel()
+								end
+							end)
+							if type(opts.on_cancel_yield) == "function" then
+								opts.on_cancel_yield(j, id)
+							end
+							return {}
+						end,
+					}
+				end
+				local track = TerminalJobs(ctx, function()
+					return svc
+				end)
+				return {
+					reg = reg,
+					ops = ops,
+					cfg = cfg,
+					backend = backend_obj,
+					jobs = jobs_state,
+					svc = svc,
+					track = track,
+					pty_stop_calls = function()
+						return pty_stop_calls
+					end,
+					pty_kill_calls = function()
+						return pty_kill_calls
+					end,
+					trigger_remove = function()
+						remove_cb(backend_obj)
+					end,
+					dispose = function()
+						for _, h in ipairs(spawned) do
+							pcall(h.abort, h)
+						end
+						for i = #disposers, 1, -1 do
+							disposers[i]()
+						end
+					end,
+				}
+			end
+
+			local function wait_token(tok, label, ms)
+				if tok:is_cancelled() then
+					return
+				end
+				local which = mare.task.select(function()
+					tok:wait()
+				end, function()
+					mare.task.sleep(ms or 1500)
+				end)
+				expect.eq(which, 1, "timed out waiting for " .. label)
+			end
+			local function wait_task(task, label, ms)
+				if task:done() then
+					return task:wait()
+				end
+				local which = mare.task.select(function()
+					task:wait()
+				end, function()
+					mare.task.sleep(ms or 1500)
+				end)
+				expect.eq(which, 1, "timed out waiting for task " .. label)
+			end
+
+			-- 1. Async pty:stop interleaving with worker exit: R:close() and operation agree on stop_unconfirmed = true
+			--    and v1.0.0 job.id cancel settles via op:stop without extra pty:stop calls.
+			local stop_gate1 = mare.task.token()
+			local stop_entered1 = mare.task.token()
+			local poll_entered1 = mare.task.token()
+			local watcher_done1 = mare.task.token()
+			local stop_handle_done1 = mare.task.token()
+			local h1 = make_live_harness({
+				confirmed_on_stop = false,
+				stop_gate = stop_gate1,
+				stop_entered = stop_entered1,
+				poll_entered = poll_entered1,
+				watcher_done = watcher_done1,
+				stop_handle_done = stop_handle_done1,
+			})
+			local rec1 = h1.reg:open("race-close", "/tmp", { cancel = mare.task.token() }, "bash")
+			local op1 = h1.ops:start(rec1, "sleep 30\r", h1.cfg.timeout_ms, mare.task.token(), {
+				background = true,
+				before_write = function(started)
+					rec1.job = h1.track(rec1, started)
+				end,
+			})
+			wait_token(poll_entered1, "poll_entered1")
+			local close_res1
+			local close_task1 = mare.task.spawn(function()
+				close_res1 = h1.reg:close(rec1, 50)
+			end)
+			wait_token(stop_entered1, "stop_entered1")
+			-- Operation must still be unsettled while pty:stop is awaiting stop_gate1, even after worker exited on r.closing.
+			expect.falsy(op1.done)
+			stop_gate1:cancel()
+			wait_task(close_task1, "close_task1")
+			wait_token(watcher_done1, "watcher_done1")
+			wait_token(stop_handle_done1, "stop_handle_done1")
+			expect.eq(close_res1.stop_unconfirmed, true)
+			expect.eq(op1.done, true)
+			expect.eq(op1:status().code, nil)
+			expect.eq(op1:status().stop_unconfirmed, true)
+			expect.eq(op1:stop(), { stopped = false, stop_unconfirmed = true })
+			expect.eq(h1.pty_stop_calls(), 1)
+			expect.eq(h1.jobs["terminal-1"].kill_requested, true)
+			expect.eq(h1.jobs["terminal-1"].stop_unconfirmed, true)
+			h1.dispose()
+
+			-- 2. Direct R:close() throwing inside pty:stop() still settles op (done = true, stop_unconfirmed = true) and clears busy.
+			local h_err = make_live_harness({ stop_error = "direct close stop boom" })
+			local rec_err = h_err.reg:open("close-err", "/tmp", { cancel = mare.task.token() }, "bash")
+			local op_err = h_err.ops:start(rec_err, "sleep 30\r", h_err.cfg.timeout_ms, mare.task.token(), {
+				background = true,
+			})
+			expect.error(function()
+				h_err.reg:close(rec_err, 50)
+			end, "direct close stop boom")
+			expect.eq(op_err.done, true)
+			expect.eq(op_err:status().code, nil)
+			expect.eq(op_err:status().stop_unconfirmed, true)
+			expect.eq(rec_err.busy, false)
+			h_err.dispose()
+
+			-- 3. backends.on_remove: worker never settles with code = 0; error inside R:close() and spawn-failure both settle op.
+			local h2 = make_live_harness({ stop_error = "boom in pty:stop" })
+			local rec2 = h2.reg:open("race-remove", "/tmp", { cancel = mare.task.token() }, "bash")
+			local op2 = h2.ops:start(rec2, "sleep 30\r", h2.cfg.timeout_ms, mare.task.token(), { background = true })
+			h2.trigger_remove()
+			op2:wait({})
+			expect.eq(op2.done, true)
+			expect.eq(op2:status().code, nil)
+			expect.eq(op2:status().cancelled, true)
+			expect.eq(op2:status().stop_unconfirmed, true)
+			h2.dispose()
+
+			local spawn_count = 0
+			local h2b = make_live_harness({
+				spawn = function(_, fn)
+					spawn_count = spawn_count + 1
+					-- Allow reader (1) and worker (2), fail backend removal cleanup spawn (3).
+					if spawn_count >= 3 then
+						error("cannot spawn cleanup", 0)
+					end
+					return mare.task.spawn(fn)
+				end,
+			})
+			local rec2b = h2b.reg:open("remove-spawn-fail", "/tmp", { cancel = mare.task.token() }, "bash")
+			local op2b =
+				h2b.ops:start(rec2b, "sleep 30\r", h2b.cfg.timeout_ms, mare.task.token(), { background = true })
+			h2b.trigger_remove()
+			expect.eq(op2b.done, true)
+			expect.eq(op2b:status().code, nil)
+			expect.eq(op2b:status().stop_unconfirmed, true)
+			h2b.dispose()
+
+			-- 4. Overlapping concurrent op:stop() calls invoke pty:stop() exactly once, and non-yieldable op:stop()
+			--    (even with active pending_close, idle or running) never prematurely settles or blocks yieldable confirmation.
+			local gate_conc = mare.task.token()
+			local entered_conc = mare.task.token()
+			local h_conc = make_live_harness({
+				confirmed_on_stop = true,
+				stop_gate = gate_conc,
+				stop_entered = entered_conc,
+			})
+			local rec_conc = h_conc.reg:open("conc-stop", "/tmp", { cancel = mare.task.token() }, "bash")
+			local op_conc = h_conc.ops:start(
+				rec_conc,
+				"sleep 30\r",
+				h_conc.cfg.timeout_ms,
+				mare.task.token(),
+				{ background = true }
+			)
+			op_conc:begin_close()
+			op_conc:defer_settlement("deferred during sync stop")
+			local orig_isyieldable = coroutine.isyieldable
+			coroutine.isyieldable = function()
+				return false
+			end
+			local sync_res = op_conc:stop()
+			coroutine.isyieldable = orig_isyieldable
+			expect.eq(sync_res, { stopped = false, stop_unconfirmed = true })
+			expect.eq(h_conc.pty_stop_calls(), 0)
+			expect.falsy(op_conc.done)
+			-- Now two concurrent yieldable op:stop() calls overlap while stop_gate holds pty:stop(),
+			-- plus a non-yieldable op:stop() call while stop_state == "running".
+			local s_res1, s_res2
+			local t_stop1 = mare.task.spawn(function()
+				s_res1 = op_conc:stop()
+			end)
+			wait_token(entered_conc, "entered_conc")
+			coroutine.isyieldable = function()
+				return false
+			end
+			local sync_running_res = op_conc:stop()
+			coroutine.isyieldable = orig_isyieldable
+			expect.eq(sync_running_res, { stopped = false, stop_unconfirmed = true })
+			expect.falsy(op_conc.done)
+			local stop2_entered = mare.task.token()
+			local t_stop2 = mare.task.spawn(function()
+				stop2_entered:cancel()
+				s_res2 = op_conc:stop()
+			end)
+			-- stop2_entered:cancel() does not yield, so t_stop2 advances directly into stop_wait_token:wait().
+			wait_token(stop2_entered, "stop2_entered")
+			expect.eq(t_stop1:done(), false)
+			expect.eq(t_stop2:done(), false)
+			gate_conc:cancel()
+			wait_task(t_stop1, "t_stop1")
+			wait_task(t_stop2, "t_stop2")
+			expect.eq(h_conc.pty_stop_calls(), 1)
+			expect.eq(s_res1, { stopped = true, stop_unconfirmed = false })
+			expect.eq(s_res2, { stopped = true, stop_unconfirmed = false })
+			expect.eq(op_conc.done, true)
+			expect.eq(op_conc:status().stop_unconfirmed, false)
+			h_conc.dispose()
+
+			-- 5. Immutable post-settlement state across kill / begin_close / terminate / stop.
+			local h3 = make_live_harness({ confirmed_on_stop = true, prompt_tail = "mare> " })
+			local rec3 = h3.reg:open("immutable", "/tmp", { cancel = mare.task.token() }, "bash")
+			local op3 = h3.ops:start(rec3, "echo ok\r", h3.cfg.timeout_ms, mare.task.token(), { background = true })
+			rec3.pty.view = function()
+				return { prompt_generation = 2, tail = "mare> " }
+			end
+			local waited3 = op3:wait({})
+			expect.eq(waited3.state, "exited")
+			expect.eq(waited3.code, 0)
+			expect.eq(waited3.cancelled, false)
+			local calls_before = h3.pty_stop_calls()
+			op3:kill()
+			op3:begin_close()
+			op3:terminate("late terminate", { stop_unconfirmed = true, signal = 9 })
+			local stop3 = op3:stop()
+			expect.eq(op3:status().code, 0)
+			expect.eq(op3:status().signal, nil)
+			expect.eq(op3:status().cancelled, false)
+			expect.eq(op3:status().stop_unconfirmed, false)
+			expect.eq(op3.error, nil)
+			expect.eq(stop3, { stopped = true, stop_unconfirmed = false })
+			expect.eq(h3.pty_stop_calls(), calls_before)
+			h3.dispose()
+
+			-- 6. Pre-waiting op:wait({}) coroutine wakes deterministically; missing jobs & unknown_job settle cleanly.
+			for _, case_opts in ipairs({
+				{ name = "missing-jobs", jobs_missing = true },
+				{ name = "unknown-job", unknown_job_on_cancel = true },
+			}) do
+				local h_iso = make_live_harness(case_opts)
+				local rec_iso = h_iso.reg:open(case_opts.name, "/tmp", { cancel = mare.task.token() }, "bash")
+				local op_iso = h_iso.ops:start(rec_iso, "sleep 30\r", h_iso.cfg.timeout_ms, mare.task.token(), {
+					background = true,
+					before_write = function(started)
+						if not case_opts.jobs_missing then
+							rec_iso.job = h_iso.track(rec_iso, started)
+						end
+					end,
+				})
+				local wait_started = mare.task.token()
+				local waiter_res
+				local waiter_task = mare.task.spawn(function()
+					wait_started:cancel()
+					waiter_res = op_iso:wait({})
+				end)
+				wait_token(wait_started, "wait_started_iso")
+				expect.eq(waiter_task:done(), false)
+				h_iso.dispose()
+				wait_task(waiter_task, "waiter_task_iso")
+				expect.eq(waiter_res.state, "exited")
+				expect.eq(waiter_res.code, nil)
+				expect.eq(waiter_res.cancelled, true)
+				expect.eq(waiter_res.stop_unconfirmed, true)
+			end
+
+			-- 7. max_jobs = 1 prune pressure: stop_unconfirmed is set synchronously before watcher transitions
+			--    status out of running, so concurrent track() never prunes the unconfirmed job.
+			for _, confirmed in ipairs({ true, false }) do
+				local watcher_done = mare.task.token()
+				local stop_handle_done = mare.task.token()
+				local h4 = make_live_harness({
+					confirmed_on_stop = confirmed,
+					max_jobs = 1,
+					watcher_done = watcher_done,
+					stop_handle_done = stop_handle_done,
+				})
+				local rec4 = h4.reg:open("prune-pressure", "/tmp", { cancel = mare.task.token() }, "bash")
+				local op4 = h4.ops:start(rec4, "sleep 30\r", h4.cfg.timeout_ms, mare.task.token(), {
+					background = true,
+					before_write = function(started)
+						rec4.job = h4.track(rec4, started)
+					end,
+				})
+				local waiter_started = mare.task.token()
+				local waiter_res
+				local waiter_task = mare.task.spawn(function()
+					waiter_started:cancel()
+					waiter_res = op4:wait({})
+				end)
+				wait_token(waiter_started, "waiter_started_prune")
+				expect.eq(waiter_task:done(), false)
+				h4.dispose()
+				wait_token(stop_handle_done, "stop_handle_done_prune")
+				wait_token(watcher_done, "watcher_done_prune")
+				wait_task(waiter_task, "waiter_task_prune")
+				expect.eq(waiter_res.state, "exited")
+				expect.eq(waiter_res.code, nil)
+				expect.eq(waiter_res.cancelled, true)
+				expect.eq(h4.jobs["terminal-1"].kill_requested, true)
+				expect.eq(h4.jobs["terminal-1"].stop_unconfirmed, not confirmed)
+				-- Track a second job under max_jobs = 1: unconfirmed job must stay retained, confirmed may be pruned.
+				h4.svc:track({
+					description = "pressure",
+					handle = {
+						wait = function()
+							return { state = "exited", code = 0 }
+						end,
+					},
+				})
+				expect.eq(h4.jobs["terminal-1"] ~= nil, not confirmed)
+			end
+
+			-- 8. R:cleanup() retry exhaustion settles active op when tracked via Mare v1.0.0 { id = ... } shape (job_id = nil)
+			--    and retries pty:stop() 3 times; R:snapshot also handles { job_id = ... } without id.
+			local cleanup_stop_done = mare.task.token()
+			local cleanup_watch_done = mare.task.token()
+			local h5 = make_live_harness({
+				confirmed_on_stop = false,
+				watcher_done = cleanup_watch_done,
+				stop_handle_done = cleanup_stop_done,
+			})
+			local rec5 = h5.reg:open("cleanup-fail", "/tmp", { cancel = mare.task.token() }, "bash")
+			local op5 = h5.ops:start(rec5, "sleep 30\r", h5.cfg.timeout_ms, mare.task.token(), {
+				background = true,
+				before_write = function(started)
+					rec5.job = h5.track(rec5, started)
+				end,
+			})
+			expect.eq(rec5.job.job_id, nil)
+			expect.eq(h5.reg:snapshot(rec5).job_id, "terminal-1")
+			expect.error(function()
+				h5.reg:cleanup()
+			end, "Terminal stop unconfirmed")
+			wait_token(cleanup_stop_done, "cleanup_stop_done")
+			wait_token(cleanup_watch_done, "cleanup_watch_done")
+			expect.eq(h5.pty_stop_calls(), 3)
+			expect.eq(rec5.retired, true)
+			expect.eq(rec5.cleanup_error, "Terminal stop unconfirmed; close via terminal_close")
+			expect.eq(op5.done, true)
+			expect.eq(op5:status().stop_unconfirmed, true)
+			expect.eq(h5.jobs["terminal-1"].stop_unconfirmed, true)
+			h5.dispose()
+
+			-- 8b. R:cleanup() transient error on attempt 1 recovers cleanly on attempt 2 while tracked by jobs.
+			local recov_stop_done = mare.task.token()
+			local recov_watch_done = mare.task.token()
+			local h5b = make_live_harness({
+				watcher_done = recov_watch_done,
+				stop_handle_done = recov_stop_done,
+				stop_fn = function(calls, mark_exited)
+					if calls == 1 then
+						error("transient stop failure", 0)
+					end
+					mark_exited(15)
+					return { stopped = true, stop_unconfirmed = false }
+				end,
+			})
+			local rec5b = h5b.reg:open("cleanup-recover", "/tmp", { cancel = mare.task.token() }, "bash")
+			local op5b = h5b.ops:start(rec5b, "sleep 30\r", h5b.cfg.timeout_ms, mare.task.token(), {
+				background = true,
+				before_write = function(started)
+					rec5b.job = h5b.track(rec5b, started)
+				end,
+			})
+			h5b.reg:cleanup()
+			wait_token(recov_stop_done, "recov_stop_done")
+			wait_token(recov_watch_done, "recov_watch_done")
+			expect.eq(h5b.pty_stop_calls(), 2)
+			expect.eq(rec5b.cleanup_error, nil)
+			expect.eq(rec5b.stop_unconfirmed, false)
+			expect.eq(op5b.done, true)
+			expect.eq(op5b:status().stop_unconfirmed, false)
+			expect.eq(h5b.jobs["terminal-1"].stop_unconfirmed, false)
+			h5b.dispose()
+
+			-- 8c. R:cleanup() thrown-error exhaustion preserves stop_error and settles tracked job as stop_unconfirmed.
+			local err_stop_done = mare.task.token()
+			local err_watch_done = mare.task.token()
+			local h5c = make_live_harness({
+				stop_error = "persistent cleanup stop error",
+				watcher_done = err_watch_done,
+				stop_handle_done = err_stop_done,
+			})
+			local rec5c = h5c.reg:open("cleanup-throw", "/tmp", { cancel = mare.task.token() }, "bash")
+			local op5c = h5c.ops:start(rec5c, "sleep 30\r", h5c.cfg.timeout_ms, mare.task.token(), {
+				background = true,
+				before_write = function(started)
+					rec5c.job = h5c.track(rec5c, started)
+				end,
+			})
+			expect.error(function()
+				h5c.reg:cleanup()
+			end, "Terminal stop unconfirmed")
+			wait_token(err_stop_done, "err_stop_done")
+			wait_token(err_watch_done, "err_watch_done")
+			expect.eq(h5c.pty_stop_calls(), 3)
+			expect.eq(rec5c.retired, true)
+			expect.eq(rec5c.cleanup_error, "persistent cleanup stop error")
+			expect.eq(op5c.done, true)
+			expect.eq(op5c:status().stop_unconfirmed, true)
+			expect.eq(h5c.jobs["terminal-1"].stop_unconfirmed, true)
+			h5c.dispose()
+
+			-- 8d. Direct R:close() thrown-error while tracked by jobs propagates error and marks stop_unconfirmed.
+			local dclose_stop_done = mare.task.token()
+			local dclose_watch_done = mare.task.token()
+			local h5d = make_live_harness({
+				stop_error = "direct close tracked boom",
+				job_id_only = true,
+				watcher_done = dclose_watch_done,
+				stop_handle_done = dclose_stop_done,
+			})
+			local rec5d = h5d.reg:open("direct-close-tracked", "/tmp", { cancel = mare.task.token() }, "bash")
+			local op5d = h5d.ops:start(rec5d, "sleep 30\r", h5d.cfg.timeout_ms, mare.task.token(), {
+				background = true,
+				before_write = function(started)
+					rec5d.job = h5d.track(rec5d, started)
+				end,
+			})
+			expect.eq(rec5d.job.id, nil)
+			expect.eq(h5d.reg:snapshot(rec5d).job_id, "terminal-1")
+			expect.error(function()
+				h5d.reg:close(rec5d, 50)
+			end, "direct close tracked boom")
+			wait_token(dclose_stop_done, "dclose_stop_done")
+			wait_token(dclose_watch_done, "dclose_watch_done")
+			expect.eq(h5d.pty_stop_calls(), 1)
+			expect.eq(rec5d.cleanup_error, "direct close tracked boom")
+			expect.eq(op5d.done, true)
+			expect.eq(op5d:status().stop_unconfirmed, true)
+			expect.eq(h5d.jobs["terminal-1"].stop_unconfirmed, true)
+			h5d.dispose()
+
+			-- 9. Missing pty.stop settles deferred op with stop_unconfirmed = true (never false).
+			local h6 = make_live_harness({ no_pty_stop = true })
+			local rec6 = h6.reg:open("no-pty-stop", "/tmp", { cancel = mare.task.token() }, "bash")
+			local op6 = h6.ops:start(rec6, "sleep 30\r", h6.cfg.timeout_ms, mare.task.token(), { background = true })
+			op6:begin_close()
+			op6:defer_settlement("missing pty stop")
+			local res6 = op6:stop()
+			expect.eq(res6, { stopped = false, stop_unconfirmed = true })
+			expect.eq(op6.done, true)
+			expect.eq(op6:status().stop_unconfirmed, true)
+			h6.dispose()
+
+			-- 10. R:close() in flight during dispose() wakes stop_handle before settling done_token,
+			--     preserving job retention under max_jobs = 1 prune pressure.
+			local gate_inflight = mare.task.token()
+			local entered_inflight = mare.task.token()
+			local watcher_inflight = mare.task.token()
+			local stop_handle_entered_inflight = mare.task.token()
+			local stop_handle_inflight = mare.task.token()
+			local h7 = make_live_harness({
+				confirmed_on_stop = false,
+				max_jobs = 1,
+				stop_gate = gate_inflight,
+				stop_entered = entered_inflight,
+				stop_handle_entered = stop_handle_entered_inflight,
+				watcher_done = watcher_inflight,
+				stop_handle_done = stop_handle_inflight,
+			})
+			local rec7 = h7.reg:open("inflight-dispose", "/tmp", { cancel = mare.task.token() }, "bash")
+			local op7 = h7.ops:start(rec7, "sleep 30\r", h7.cfg.timeout_ms, mare.task.token(), {
+				background = true,
+				before_write = function(started)
+					rec7.job = h7.track(rec7, started)
+				end,
+			})
+			local close_task7 = mare.task.spawn(function()
+				return h7.reg:close(rec7, 50)
+			end)
+			wait_token(entered_inflight, "entered_inflight")
+			h7.dispose()
+			wait_token(stop_handle_entered_inflight, "stop_handle_entered_inflight")
+			expect.falsy(op7.done)
+			gate_inflight:cancel()
+			wait_task(close_task7, "close_task7")
+			wait_token(stop_handle_inflight, "stop_handle_inflight")
+			wait_token(watcher_inflight, "watcher_inflight")
+			expect.eq(op7.done, true)
+			expect.eq(op7:status().stop_unconfirmed, true)
+			expect.eq(h7.jobs["terminal-1"].stop_unconfirmed, true)
+			h7.svc:track({
+				description = "pressure",
+				handle = {
+					wait = function()
+						return { state = "exited", code = 0 }
+					end,
+				},
+			})
+			expect.truthy(h7.jobs["terminal-1"])
+
+			-- 11. op:stop() entering self:wait() before concurrent begin_close + defer_settlement
+			--     still runs pty:stop() and settles pending_close instead of leaving op unsettled.
+			local h8 = make_live_harness({ confirmed_on_stop = false })
+			local rec8 = h8.reg:open("concurrent-wait-close", "/tmp", { cancel = mare.task.token() }, "bash")
+			local op8 = h8.ops:start(rec8, "sleep 30\r", h8.cfg.timeout_ms, mare.task.token(), { background = true })
+			local stop8_res
+			local stop8_task = mare.task.spawn(function()
+				stop8_res = op8:stop({ grace_ms = 30 })
+			end)
+			-- op8:kill() cancels op8.op_cancel right before entering op8:wait({ timeout_ms = 30 }).
+			wait_token(op8.op_cancel, "op8_cancel")
+			op8:begin_close()
+			op8:defer_settlement("concurrent close during wait")
+			wait_task(stop8_task, "stop8_task")
+			expect.eq(stop8_res, { stopped = false, stop_unconfirmed = true })
+			expect.eq(op8.done, true)
+			expect.eq(op8:status().stop_unconfirmed, true)
+			expect.eq(h8.pty_stop_calls(), 1)
+			h8.dispose()
+
+			-- 12. Yielding jobs:cancel() (bus emit lets stop_handle run op:stop() before jobs:cancel() returns)
+			--     still finds pending_close already armed and settles op, rec.busy, and job cleanly.
+			local y_stop_done = mare.task.token()
+			local y_watch_done = mare.task.token()
+			local h9 = make_live_harness({
+				confirmed_on_stop = true,
+				watcher_done = y_watch_done,
+				stop_handle_done = y_stop_done,
+				on_cancel_yield = function()
+					wait_token(y_stop_done, "y_stop_done_inside_cancel")
+				end,
+			})
+			local rec9 = h9.reg:open("yielding-cancel", "/tmp", { cancel = mare.task.token() }, "bash")
+			local op9 = h9.ops:start(rec9, "sleep 30\r", h9.cfg.timeout_ms, mare.task.token(), {
+				background = true,
+				before_write = function(started)
+					rec9.job = h9.track(rec9, started)
+				end,
+			})
+			h9.reg:close(rec9, 50)
+			wait_token(y_watch_done, "y_watch_done")
+			expect.eq(op9.done, true)
+			expect.eq(rec9.busy, false)
+			expect.eq(op9:status().stop_unconfirmed, false)
+			expect.eq(h9.jobs["terminal-1"].status, "killed")
+			h9.dispose()
+
+			-- 13. Plugin-owned close task (backends.on_remove ctx:spawn) aborted mid-pty:stop() on dispose():
+			--     abort_plugin_stop() wakes jobs stop_handle to take over pty:stop() and settle op cleanly.
+			local p_entered1 = mare.task.token()
+			local p_gate1 = mare.task.token()
+			local p_stop_done = mare.task.token()
+			local p_watch_done = mare.task.token()
+			local h10 = make_live_harness({
+				watcher_done = p_watch_done,
+				stop_handle_done = p_stop_done,
+				stop_fn = function(calls)
+					if calls == 1 then
+						p_entered1:cancel()
+						p_gate1:wait()
+						return { stopped = false, stop_unconfirmed = true }
+					end
+					return { stopped = false, stop_unconfirmed = true }
+				end,
+			})
+			local rec10 = h10.reg:open("plugin-abort-takeover", "/tmp", { cancel = mare.task.token() }, "bash")
+			local op10 = h10.ops:start(rec10, "sleep 30\r", h10.cfg.timeout_ms, mare.task.token(), {
+				background = true,
+				before_write = function(started)
+					rec10.job = h10.track(rec10, started)
+				end,
+			})
+			h10.trigger_remove()
+			wait_token(p_entered1, "p_entered1")
+			-- Simulate plugin unload: abort plugin-owned tasks + run registry disposer while p_gate1 stays blocked.
+			h10.dispose()
+			wait_token(p_stop_done, "p_stop_done")
+			wait_token(p_watch_done, "p_watch_done")
+			expect.eq(h10.pty_stop_calls(), 2)
+			expect.eq(op10.done, true)
+			expect.eq(rec10.busy, false)
+			expect.eq(op10:status().stop_unconfirmed, true)
+			expect.eq(h10.jobs["terminal-1"].stop_unconfirmed, true)
+			expect.eq(h10.jobs["terminal-1"].status, "killed")
+			p_gate1:cancel()
+
+			-- 13b. Superseded plugin close task resolving normally before takeover stop finishes
+			--      must not prematurely report stopped = true / closed[r.id] = true while op.stop_state ~= "done".
+			local s_entered1 = mare.task.token()
+			local s_entered2 = mare.task.token()
+			local s_gate1 = mare.task.token()
+			local s_gate2 = mare.task.token()
+			local s_stop_done = mare.task.token()
+			local s_watch_done = mare.task.token()
+			local s_spawn_tasks = {}
+			local h10b = make_live_harness({
+				watcher_done = s_watch_done,
+				stop_handle_done = s_stop_done,
+				spawn = function(_, fn)
+					local t = mare.task.spawn(fn)
+					s_spawn_tasks[#s_spawn_tasks + 1] = t
+					return t
+				end,
+				stop_fn = function(calls)
+					if calls == 1 then
+						s_entered1:cancel()
+						s_gate1:wait()
+						return { stopped = true, stop_unconfirmed = false }
+					end
+					s_entered2:cancel()
+					s_gate2:wait()
+					return { stopped = false, stop_unconfirmed = true }
+				end,
+			})
+			local rec10b = h10b.reg:open("superseded-while-running", "/tmp", { cancel = mare.task.token() }, "bash")
+			local op10b = h10b.ops:start(rec10b, "sleep 30\r", h10b.cfg.timeout_ms, mare.task.token(), {
+				background = true,
+				before_write = function(started)
+					rec10b.job = h10b.track(rec10b, started)
+				end,
+			})
+			h10b.trigger_remove()
+			wait_token(s_entered1, "s_entered1")
+			-- Abort plugin stop ownership without killing s_spawn_tasks[3] so call 1 can resolve late.
+			op10b:abort_plugin_stop()
+			op10b:begin_close()
+			op10b:defer_settlement("superseded close")
+			h10b.svc:cancel(op10b.job_id, "superseded close")
+			wait_token(s_entered2, "s_entered2")
+			-- Now takeover stop (call 2) is running (op10b.stop_state == "running", op10b.stop_unconfirmed == nil).
+			-- Resolve superseded call 1 with { stopped = true } and wait for s_spawn_tasks[3] to exit.
+			s_gate1:cancel()
+			wait_task(s_spawn_tasks[#s_spawn_tasks], "superseded_remove_task")
+			expect.falsy(op10b.done)
+			expect.eq(rec10b.stop_unconfirmed, true)
+			expect.falsy(h10b.reg:closed(rec10b.id))
+			-- Now finish takeover stop (call 2) with stop_unconfirmed = true.
+			s_gate2:cancel()
+			wait_token(s_stop_done, "s_stop_done")
+			wait_token(s_watch_done, "s_watch_done")
+			expect.eq(h10b.pty_stop_calls(), 2)
+			expect.eq(op10b.done, true)
+			expect.eq(op10b:status().stop_unconfirmed, true)
+			expect.eq(h10b.jobs["terminal-1"].stop_unconfirmed, true)
+			expect.eq(h10b.jobs["terminal-1"].status, "killed")
+			h10b.dispose()
+
+			-- 14. R:cleanup() retry overlapping with jobs stop_handle waking from attempt 1 token after
+			--     attempt 2 already entered running: stop_handle re-waits through attempts 2 & 3 and settles op.
+			local r_e1, r_e2, r_e3 = mare.task.token(), mare.task.token(), mare.task.token()
+			local r_g1, r_g2, r_g3 = mare.task.token(), mare.task.token(), mare.task.token()
+			local r_stop_entered = mare.task.token()
+			local r_stop_done = mare.task.token()
+			local r_watch_done = mare.task.token()
+			local h11 = make_live_harness({
+				stop_handle_entered = r_stop_entered,
+				stop_handle_done = r_stop_done,
+				watcher_done = r_watch_done,
+				stop_fn = function(calls)
+					if calls == 1 then
+						r_e1:cancel()
+						r_g1:wait()
+					elseif calls == 2 then
+						r_e2:cancel()
+						r_g2:wait()
+					else
+						r_e3:cancel()
+						r_g3:wait()
+					end
+					return { stopped = false, stop_unconfirmed = true }
+				end,
+			})
+			local rec11 = h11.reg:open("cleanup-retry-overlap", "/tmp", { cancel = mare.task.token() }, "bash")
+			local op11 = h11.ops:start(rec11, "sleep 30\r", h11.cfg.timeout_ms, mare.task.token(), {
+				background = true,
+				before_write = function(started)
+					rec11.job = h11.track(rec11, started)
+				end,
+			})
+			local cleanup_err11
+			local cleanup_task11 = mare.task.spawn(function()
+				local ok, err = pcall(h11.reg.cleanup, h11.reg)
+				if not ok then
+					cleanup_err11 = err
+				end
+			end)
+			wait_token(r_e1, "r_e1")
+			-- Dispose during attempt 1 so jobs stop_handle blocks on attempt 1's stop_wait_token.
+			h11.dispose()
+			wait_token(r_stop_entered, "r_stop_entered")
+			expect.falsy(op11.done)
+			-- Release attempt 1; cleanup_task11 advances directly into attempt 2 (waiting on r_g2) before
+			-- stop_handle finishes waking, forcing stop_handle to re-wait on attempt 2 and attempt 3 tokens.
+			r_g1:cancel()
+			wait_token(r_e2, "r_e2")
+			expect.falsy(op11.done)
+			r_g2:cancel()
+			wait_token(r_e3, "r_e3")
+			expect.falsy(op11.done)
+			r_g3:cancel()
+			wait_task(cleanup_task11, "cleanup_task11")
+			wait_token(r_stop_done, "r_stop_done")
+			wait_token(r_watch_done, "r_watch_done")
+			expect.truthy(cleanup_err11 and tostring(cleanup_err11):find("Terminal stop unconfirmed", 1, true))
+			expect.eq(h11.pty_stop_calls(), 3)
+			expect.eq(op11.done, true)
+			expect.eq(rec11.busy, false)
+			expect.eq(op11:status().stop_unconfirmed, true)
+			expect.eq(h11.jobs["terminal-1"].stop_unconfirmed, true)
+			expect.eq(h11.jobs["terminal-1"].status, "killed")
+
+			-- 15. max_jobs = 1 prune pressure triggered right inside watcher's finish(j) race window
+			--     must retain the unconfirmed job because stop_unconfirmed is set before done_token wakes watcher.
+			local race_gate = mare.task.token()
+			local race_entered = mare.task.token()
+			local race_stop_entered = mare.task.token()
+			local race_stop_done = mare.task.token()
+			local race_watch_done = mare.task.token()
+			local h12
+			h12 = make_live_harness({
+				confirmed_on_stop = false,
+				max_jobs = 1,
+				stop_gate = race_gate,
+				stop_entered = race_entered,
+				stop_handle_entered = race_stop_entered,
+				stop_handle_done = race_stop_done,
+				watcher_done = race_watch_done,
+				on_before_finish = function(finished_job, svc)
+					if finished_job.id == "terminal-1" then
+						svc:track({
+							description = "in-race-pressure",
+							handle = {
+								wait = function()
+									return { state = "exited", code = 0 }
+								end,
+							},
+						})
+					end
+				end,
+			})
+			local rec12 = h12.reg:open("live-race-prune", "/tmp", { cancel = mare.task.token() }, "bash")
+			local op12 = h12.ops:start(rec12, "sleep 30\r", h12.cfg.timeout_ms, mare.task.token(), {
+				background = true,
+				before_write = function(started)
+					rec12.job = h12.track(rec12, started)
+				end,
+			})
+			local close_task12 = mare.task.spawn(function()
+				return h12.reg:close(rec12, 50)
+			end)
+			wait_token(race_entered, "race_entered")
+			h12.dispose()
+			wait_token(race_stop_entered, "race_stop_entered")
+			race_gate:cancel()
+			wait_task(close_task12, "close_task12")
+			wait_token(race_stop_done, "race_stop_done")
+			wait_token(race_watch_done, "race_watch_done")
+			expect.eq(op12.done, true)
+			expect.eq(h12.jobs["terminal-1"].stop_unconfirmed, true)
+			expect.eq(h12.jobs["terminal-1"].status, "killed")
+			expect.truthy(h12.jobs["terminal-1"])
+			expect.truthy(h12.jobs["terminal-2"])
+		end
+	)
 end)

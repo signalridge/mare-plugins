@@ -46,7 +46,7 @@ return function(ctx, cfg, backends)
 			name = r.name,
 			type = r.backend.name,
 			pid = r.pty.pid and r.pty:pid() or nil,
-			job_id = r.job and r.job.job_id,
+			job_id = r.job and (r.job.job_id or r.job.id),
 			status = r.closing and "closing" or (outcome ~= nil and "exited" or "running"),
 			exit_code = code,
 			exit_signal = outcome and outcome.signal,
@@ -60,16 +60,85 @@ return function(ctx, cfg, backends)
 			cleanup_error = r.cleanup_error,
 		}
 	end
-	function R:close(r, grace_ms)
-		r.closing = true
-		if r.operation and not r.operation.done then
+	local function pty_signal(pty)
+		if type(pty.exit_status) ~= "function" then
+			return nil
+		end
+		local ok, es = pcall(pty.exit_status, pty)
+		return ok and type(es) == "table" and es.signal or nil
+	end
+	local function begin_operation_close(r)
+		if not r.operation or r.operation.done then
+			return
+		end
+		if type(r.operation.begin_close) == "function" then
+			r.operation:begin_close()
+		else
 			r.operation:kill()
 		end
-		local stopped = r.pty:stop({ grace_ms = grace_ms or cfg.stop_grace_ms })
+	end
+	local function resolve_jobs_service(op)
+		if type(op) ~= "table" or type(op.job_id) ~= "string" or type(op.jobs_of) ~= "function" then
+			return nil
+		end
+		local ok_svc, svc = pcall(op.jobs_of)
+		if ok_svc and type(svc) == "table" and type(svc.cancel) == "function" then
+			return svc
+		end
+		return nil
+	end
+	local function terminate_operation(r, reason, stop_unconfirmed, signal)
+		if not r.operation or r.operation.done then
+			return
+		end
+		if type(r.operation.terminate) == "function" then
+			r.operation:terminate(reason, {
+				stop_unconfirmed = stop_unconfirmed or nil,
+				signal = signal,
+				reason = "session_exit",
+			})
+		else
+			r.operation:kill()
+		end
+	end
+	local function settle_close_operation(r, op, reason, stop_unconfirmed)
+		if not op or op.done or op.pending_close then
+			return
+		end
+		local sig = pty_signal(r.pty)
+		local svc = resolve_jobs_service(op)
+		if svc and type(op.defer_settlement) == "function" then
+			-- Arm pending_close BEFORE jobs:cancel() can yield to bus listeners / stop_handle.
+			op:defer_settlement(reason, sig)
+			local ok_cancel = pcall(svc.cancel, svc, op.job_id, reason)
+			if not ok_cancel and not op.done then
+				op.pending_close = nil
+				terminate_operation(r, reason, stop_unconfirmed, sig)
+			end
+		else
+			terminate_operation(r, reason, stop_unconfirmed, sig)
+		end
+	end
+	local function close_record(r, grace_ms, settle_on_unconfirmed, plugin_owned)
+		local op = r.operation
+		begin_operation_close(r)
+		r.closing = true
+		local stop_opts = { grace_ms = grace_ms or cfg.stop_grace_ms }
+		local ok_stop, stopped_or_err
+		if op and type(op.close_pty) == "function" then
+			ok_stop, stopped_or_err = pcall(op.close_pty, op, stop_opts, nil, plugin_owned)
+		else
+			ok_stop, stopped_or_err = pcall(r.pty.stop, r.pty, stop_opts)
+		end
+		local stopped = ok_stop and type(stopped_or_err) == "table" and stopped_or_err
+			or { stopped = false, stop_unconfirmed = true }
 		r.stop_unconfirmed = stopped.stop_unconfirmed
 		if stopped.stopped then
+			r.cleanup_error = nil
 			r.eof = true
-			r.reader:abort()
+			if r.reader and type(r.reader.abort) == "function" then
+				r.reader:abort()
+			end
 			closed[r.id] = true
 			closed_order[#closed_order + 1] = r.id
 			if #closed_order > 64 then
@@ -82,9 +151,21 @@ return function(ctx, cfg, backends)
 				end
 			end
 		else
-			r.cleanup_error = r.cleanup_error or "Terminal stop unconfirmed"
+			r.cleanup_error = ok_stop and "Terminal stop unconfirmed" or tostring(stopped_or_err)
+		end
+		if op and not op.done and (stopped.stopped or settle_on_unconfirmed) then
+			local reason = ok_stop
+					and (stopped.stop_unconfirmed and "Terminal stop unconfirmed during close" or "Terminal session closed")
+				or ("Terminal close error: " .. tostring(stopped_or_err))
+			settle_close_operation(r, op, reason, stopped.stop_unconfirmed)
+		end
+		if not ok_stop then
+			error(stopped_or_err, 0)
 		end
 		return stopped
+	end
+	function R:close(r, grace_ms)
+		return close_record(r, grace_ms, true)
 	end
 	function R:cleanup()
 		local failures = {}
@@ -93,12 +174,12 @@ return function(ctx, cfg, backends)
 			snapshot[#snapshot + 1] = r
 		end
 		for _, r in ipairs(snapshot) do
-			local ok, result = pcall(R.close, R, r)
+			local ok, result = pcall(close_record, r, nil, false)
 			if not ok or not result.stopped then
 				-- Bounded retry on transient stop failure before retiring to cleanup-only status.
 				local retry_grace = math.min(cfg.stop_grace_ms, 250)
 				for _ = 1, 2 do
-					ok, result = pcall(R.close, R, r, retry_grace)
+					ok, result = pcall(close_record, r, retry_grace, false)
 					if ok and result.stopped then
 						break
 					end
@@ -111,6 +192,7 @@ return function(ctx, cfg, backends)
 				end
 				r.stop_unconfirmed = true
 				r.cleanup_error = ok and "Terminal stop unconfirmed; close via terminal_close" or tostring(result)
+				settle_close_operation(r, r.operation, r.cleanup_error, true)
 				failures[#failures + 1] = r.id
 			end
 		end
@@ -248,20 +330,24 @@ return function(ctx, cfg, backends)
 	backends.on_remove(function(backend)
 		for _, r in pairs(records) do
 			if r.backend == backend then
+				local op = r.operation
+				begin_operation_close(r)
 				r.closing = true
 				r.stop_unconfirmed = true
 				pcall(r.pty.kill, r.pty)
 				r.reader:abort()
 				local scheduled, spawn_error = pcall(ctx.spawn, ctx, function()
-					local ok, stopped = pcall(R.close, R, r, 0)
+					local ok, stopped = pcall(close_record, r, 0, true, true)
 					if not ok or not stopped.stopped then
 						r.cleanup_error = ok and "Backend removal: stop_unconfirmed" or tostring(stopped)
 						mare.log("warn", r.cleanup_error)
+						settle_close_operation(r, op, r.cleanup_error, true)
 					end
 				end)
 				if not scheduled then
 					r.cleanup_error = "Backend removal cleanup could not be scheduled: " .. tostring(spawn_error)
 					mare.log("warn", r.cleanup_error)
+					settle_close_operation(r, op, r.cleanup_error, true)
 				end
 			end
 		end
@@ -280,17 +366,24 @@ return function(ctx, cfg, backends)
 			R:cleanup()
 		end)
 	end
-	-- Dispose callbacks cannot yield; immediate tree kill is the synchronous fallback.
+	-- Dispose callbacks are synchronous: kill PTYs and either defer settlement to jobs' surviving
+	-- stop_handle via jobs:cancel (closing the prune window) or settle immediately if untracked.
 	ctx:effect(function()
 		return function()
 			for _, r in pairs(records) do
+				local op = r.operation
+				begin_operation_close(r)
+				if op and type(op.abort_plugin_stop) == "function" then
+					op:abort_plugin_stop()
+				end
 				r.closing = true
 				r.eof = true
-				if r.operation and not r.operation.done then
-					r.operation:kill()
-				end
 				pcall(r.pty.kill, r.pty)
-				r.reader:abort()
+				r.stop_unconfirmed = true
+				settle_close_operation(r, op, "Terminals plugin reloaded", true)
+				if r.reader and type(r.reader.abort) == "function" then
+					r.reader:abort()
+				end
 			end
 		end
 	end)

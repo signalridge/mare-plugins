@@ -129,8 +129,8 @@ return {
 		enable_run_in_background = {
 			type = "boolean",
 			default = true,
-			desc = "Allow terminal sessions to continue running in the background.",
-			apply = "live",
+			desc = "Allow terminal sessions to continue running in the background. Runtime writes (including same-value writes) reload terminals, closing open terminals, attempting to stop their processes, and invalidating existing session_ids; writes commit to config immediately, while the running instance keeps its previously applied value across busy/pre-switch reload failures until a retry reload succeeds.",
+			apply = "reload",
 		},
 		timeout_ms = {
 			type = "integer",
@@ -196,11 +196,14 @@ return {
 		)
 		local Config = require("terminal.config")
 		Config.validate(cfg)
+		-- Freeze for this plugin instance so schema and execute() stay aligned even if a runtime
+		-- write commits a new cfg value while a reload fails (takes effect once reload succeeds).
+		local allow_run_in_background = cfg.enable_run_in_background == true
+		-- Follow optional jobs before registry so jobs_of() stays readable during registry's LIFO dispose.
+		local jobs_of = require("mare_lib").follow(ctx, "jobs")
 		local backends = require("terminal.backends")(ctx, cfg)
 		local registry = require("terminal.registry")(ctx, cfg, backends)
 		local operations = require("terminal.operation")(ctx, cfg, registry, caps)
-		-- jobs is optional: follow it while its provider is available.
-		local jobs_of = require("mare_lib").follow(ctx, "jobs")
 		local track = require("terminal.jobs")(ctx, jobs_of)
 		local function has_tool(name)
 			if type(ctx.tools.get) ~= "function" then
@@ -281,9 +284,10 @@ return {
 			return mare.fs.resolve(raw)
 		end
 		local function register(name, description, properties, required, effect, execute, extra)
-			-- the schema follows the config only: jobs is followed and may come up after apply,
-			-- so its availability is checked when a call asks for run_in_background
-			if not cfg.enable_run_in_background then
+			-- the schema follows the config only (reloaded via apply = "reload" on change):
+			-- jobs is followed and may come up after apply, so its availability is checked
+			-- when a call asks for run_in_background
+			if not allow_run_in_background then
 				properties.run_in_background = nil
 			end
 			local def = {
@@ -541,10 +545,10 @@ return {
 					"Terminal input must be at most 16384 bytes and contain no NUL"
 				)
 				local ms = integer(args.wait_ms, cfg.timeout_ms, 0, cfg.timeout_ms)
-				assert(
-					not args.run_in_background or (cfg.enable_run_in_background and jobs_of()),
-					"Background send requires the jobs service"
-				)
+				if args.run_in_background then
+					assert(allow_run_in_background, "Background send is disabled by enable_run_in_background")
+					assert(jobs_of(), "Background send requires the jobs service")
+				end
 				if tool.cancel:is_cancelled() then
 					abort_error("Terminal send cancelled before write")
 				end
@@ -589,7 +593,7 @@ return {
 				snapshot.output, snapshot.cursor, snapshot.truncated =
 					r.buffer:delta(op.initial_cursor, cfg.read_max_bytes)
 				snapshot.wait_reason = job and "background" or (op.reason or "wait_elapsed")
-				snapshot.job_id = job and job.job_id
+				snapshot.job_id = job and (job.job_id or job.id)
 				return snapshot
 			end,
 			{
