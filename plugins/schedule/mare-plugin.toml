@@ -31,3 +31,17 @@ hooks = [
     "app/shutdown",
 ]
 services = ["schedule"]
+
+[web]
+dir = "dist"
+build_manifest = "web-build.json"
+
+[[web.panels]]
+panel_id = "overview"
+title = "Schedule"
+icon = "chart"
+slot = "inspector"
+entry = "index.html"
+scope = "session"
+requires_services = [{ service = "schedule", methods = ["snapshot", "view", "history", "control", "toggle_durable"] }]
+order = 50

@@ -293,7 +293,7 @@ def main() -> None:
         (probe_dir / "init.lua").write_text(PROBE_PLUGIN_LUA, encoding="utf-8")
 
         subprocess.run(["git", "-C", str(pkg_dir), "init", "-q", "-b", "main"], check=True)
-        subprocess.run(["git", "-C", str(pkg_dir), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(pkg_dir), "add", "-f", "-A"], check=True)
         subprocess.run(
             [
                 "git",
@@ -373,6 +373,38 @@ def main() -> None:
         if isinstance(svc_list_data, dict):
             svc_list_data = svc_list_data.get("data")
         assert "error" not in svc_list_res and isinstance(svc_list_data, list), f"services.list failed: {svc_list_res}"
+        svc_scopes = {
+            f"{svc.get('name')}.{mname}": minfo.get("scope")
+            for svc in svc_list_data
+            if isinstance(svc, dict) and isinstance(svc.get("methods"), dict)
+            for mname, minfo in svc["methods"].items()
+            if isinstance(minfo, dict)
+        }
+        expected_scopes = {
+            "todo.snapshot": "session",
+            "workflows.tool_name": "host",
+            "workflows.snapshot": "session",
+            "workflows.inspect": "session",
+            "terminals.list": "host",
+            "terminals.snapshot": "session",
+            "terminals.inspect": "session",
+            "terminals.signal": "session",
+            "team.list": "session",
+            "team.snapshot": "session",
+            "team.release_lease": "session",
+            "schedule.list": "session",
+            "schedule.control": "session",
+            "schedule.snapshot": "session",
+            "schedule.list_durable": "host",
+            "schedule.view": "host",
+            "schedule.history": "host",
+            "schedule.delivery_limits": "host",
+            "schedule.toggle_durable": "host",
+        }
+        for full_name, want_scope in expected_scopes.items():
+            assert svc_scopes.get(full_name) == want_scope, (
+                f"services.list scope mismatch for {full_name}: got {svc_scopes.get(full_name)!r}, want {want_scope!r}"
+            )
         pos_call_res = req(4, "llm.list_models", {})
         assert "error" not in pos_call_res and "result" in pos_call_res, f"positive llm.list_models failed: {pos_call_res}"
         rpc_call_res = req(5, "goals.pause", {"ref": {"goal_id": "x"}})

@@ -17,7 +17,7 @@ cp "$repo_root/mare-plugin.toml" "$tmp_root/package/"
 cp -R "$repo_root/plugins/schedule" "$tmp_root/package/plugins/"
 cp -R "$repo_root/tests/fixtures/schedule-probe" "$tmp_root/package/plugins/"
 git -C "$tmp_root/package" init -q -b main
-git -C "$tmp_root/package" add -A
+git -C "$tmp_root/package" add -f -A
 git -C "$tmp_root/package" -c user.name='mare test' -c user.email='test@example.invalid' -c commit.gpgsign=false commit -qm fixture
 export MARE_HOME="$tmp_root/home" SCHEDULE_REPORT="$tmp_root/report.json"
 cat >"$MARE_HOME/config/init.lua" <<LUA

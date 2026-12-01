@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "plugin": "team",
+  "dist_digest": "sha256:3c8f057f9732b7d4066a7100b0b51c2ad85e837252d439b88602501fb5d27cf8",
+  "files": [
+    {
+      "path": "index.html",
+      "size": 32191,
+      "sha256": "sha256:e26e45db5450b65cdf0db3d6b021f08f73e6d27148cb3d78d5f2442b74c655c4"
+    }
+  ]
+}

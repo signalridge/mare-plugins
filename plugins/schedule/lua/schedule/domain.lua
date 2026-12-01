@@ -71,12 +71,19 @@ return function(ctx, cfg)
 		end, options and options.cancel, { change = "created", id = id })
 	end
 
+	local function normalize_null(v)
+		if mare and mare.json and v == mare.json.null then
+			return nil
+		end
+		return v
+	end
+
 	function service.create(_, _, raw, options)
 		return engine.create_by(nil, raw, options)
 	end
 
 	function service.list(_, _, request)
-		request = V.copy(request or {})
+		request = V.copy(normalize_null(request) or {})
 		local ok, err = V.object(request, { active = true, limit = true, offset = true })
 		if not ok then
 			return nil, err
@@ -164,7 +171,8 @@ return function(ctx, cfg)
 				if not task then
 					return false, nil, { code = "schedule_not_found", message = "Unknown task" }
 				end
-				if request.expected_updated_at ~= nil and request.expected_updated_at ~= task.updated_at then
+				local expected_updated_at = normalize_null(request.expected_updated_at)
+				if expected_updated_at ~= nil and expected_updated_at ~= task.updated_at then
 					return false, nil, { code = "schedule_conflict", message = "Task changed; reread before saving" }
 				end
 				if request.action == "delete" then

@@ -318,6 +318,54 @@ assert(
 	sched_methods.delivery_limits.scope == "host" and sched_methods.delivery_limits.result.type == "object",
 	"schedule.delivery_limits must be host object"
 )
+assert(
+	sched_methods.snapshot.expose == "both"
+		and sched_methods.snapshot.access == "peer"
+		and sched_methods.snapshot.scope == "session"
+		and sched_methods.snapshot.result.type == "object",
+	"schedule.snapshot must be session-scoped peer RPC returning object"
+)
+assert(
+	sched_methods.toggle_durable.expose == "both"
+		and sched_methods.toggle_durable.access == "primary"
+		and sched_methods.toggle_durable.scope == "host"
+		and sched_methods.toggle_durable.result.type == "object",
+	"schedule.toggle_durable must be host-scoped primary RPC returning object"
+)
+-- Mixed host/session schedule surface relied on by services.list-driven PanelHost routing:
+for _, m in ipairs({ "list", "control", "snapshot" }) do
+	assert(
+		sched_methods[m].expose == "both" and sched_methods[m].scope == "session",
+		"schedule." .. m .. " must be session-scoped"
+	)
+end
+for _, m in ipairs({ "list_durable", "view", "history", "delivery_limits", "toggle_durable" }) do
+	assert(
+		sched_methods[m].expose == "both" and sched_methods[m].scope == "host",
+		"schedule." .. m .. " must be host-scoped"
+	)
+end
+
+local todo_plugin = assert(loadfile("plugins/todo/init.lua"))()
+assert(
+	todo_plugin.contracts.todo.methods.snapshot.expose == "both"
+		and todo_plugin.contracts.todo.methods.snapshot.scope == "session",
+	"todo.snapshot must be session-scoped remote RPC"
+)
+local workflow_plugin = assert(loadfile("plugins/workflow/init.lua"))()
+assert(
+	workflow_plugin.contracts.workflows.methods.tool_name.scope == "host"
+		and workflow_plugin.contracts.workflows.methods.snapshot.scope == "session"
+		and workflow_plugin.contracts.workflows.methods.inspect.scope == "session",
+	"workflows mixed host/session scopes must be declared"
+)
+local team_plugin = assert(loadfile("plugins/team/init.lua"))()
+assert(
+	team_plugin.contracts.team.methods.snapshot.scope == "session"
+		and team_plugin.contracts.team.methods.release_lease.scope == "session"
+		and team_plugin.contracts.team.methods.release_lease.access == "primary",
+	"team web panel methods must be session-scoped"
+)
 
 local terminal_plugin = assert(loadfile("plugins/terminals/init.lua"))()
 local term_reg = terminal_plugin.contracts.terminals.methods.register

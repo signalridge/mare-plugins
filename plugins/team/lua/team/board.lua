@@ -26,6 +26,13 @@ local function trim(s)
 	return s:match("^%s*(.-)%s*$") or ""
 end
 
+local function normalize_null(v)
+	if mare and mare.json and v == mare.json.null then
+		return nil
+	end
+	return v
+end
+
 local function copy_list(src)
 	local out = mare and mare.json and mare.json.array and mare.json.array({}) or {}
 	for i, v in ipairs(src or {}) do
@@ -229,7 +236,7 @@ function M.task_view(board, task, now, blocks_map)
 end
 
 function M.snapshot(board, opts, now)
-	opts = opts or {}
+	opts = normalize_null(opts) or {}
 	local blocks_map = downstream_blocks(board)
 	local tasks = mare and mare.json and mare.json.array and mare.json.array({}) or {}
 	local counts = {
@@ -468,16 +475,18 @@ local function resolve_caller_owner(args)
 end
 
 local function check_ownership_guard(task, args, now)
-	if args.expected_revision ~= nil and task.revision ~= args.expected_revision then
+	local expected_revision = normalize_null(args.expected_revision)
+	local lease_token = normalize_null(args.lease_token)
+	if expected_revision ~= nil and task.revision ~= expected_revision then
 		return false,
 			("stale revision for %s: expected %s, actual %d"):format(
 				task.id,
-				tostring(args.expected_revision),
+				tostring(expected_revision),
 				task.revision
 			),
 			"team.conflict"
 	end
-	if args.lease_token ~= nil and task.lease_token ~= args.lease_token then
+	if lease_token ~= nil and task.lease_token ~= lease_token then
 		return false, ("stale lease_token for %s"):format(task.id), "team.stale_lease"
 	end
 	if args.force ~= true and task.status == "in_progress" then
@@ -619,11 +628,14 @@ function M.update(board, args, now, cfg)
 	if
 		(task.status == "completed" or task.status == "cancelled")
 		and next_status ~= task.status
-		and args.force ~= true
+		and (args.force ~= true or args.disallow_reopen == true)
 	then
 		return nil,
 			("task %s is already %s (pass force=true to transition)"):format(task.id, task.status),
 			"team.invalid_state"
+	end
+	if args.require_in_progress == true and task.status ~= "in_progress" then
+		return nil, ("task %s is not in_progress"):format(task.id), "team.invalid_state"
 	end
 
 	-- Compute unresolved blockers using the staged blocker list
@@ -724,7 +736,7 @@ function M.update(board, args, now, cfg)
 		if ntext ~= "" then
 			task.notes[#task.notes + 1] = {
 				timestamp = now,
-				author = trim(args.owner or task.owner or (mare and mare.agent_id) or "main"),
+				author = trim(args.note_author or args.owner or task.owner or (mare and mare.agent_id) or "main"),
 				text = ntext,
 			}
 		end

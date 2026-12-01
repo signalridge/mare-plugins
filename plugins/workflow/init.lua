@@ -1,17 +1,83 @@
 local PROMPT_GUIDANCE =
 	"Use workflow only when the user explicitly requests workflow or large-scale multi-agent orchestration; use ordinary subagents for one or two delegations."
 
+local WORKFLOW_COUNTS_SCHEMA = {
+	type = "object",
+	additionalProperties = false,
+	required = { "total", "running", "completed", "failed", "cancelled", "interrupted" },
+	properties = {
+		total = { type = "integer" },
+		running = { type = "integer" },
+		completed = { type = "integer" },
+		failed = { type = "integer" },
+		cancelled = { type = "integer" },
+		interrupted = { type = "integer" },
+	},
+}
+
+local WORKFLOW_RUN_SCHEMA = {
+	type = "object",
+	additionalProperties = false,
+	required = {
+		"run_id",
+		"name",
+		"description",
+		"status",
+		"background",
+		"stop_unconfirmed",
+		"counts",
+		"phases",
+		"agents",
+		"logs",
+	},
+	properties = {
+		run_id = { type = "string" },
+		name = { type = "string" },
+		description = { type = "string" },
+		status = { type = "string" },
+		background = { type = "boolean" },
+		current_phase = { type = { "string", "null" } },
+		started_at_ms = { type = { "integer", "null" } },
+		ended_at_ms = { type = { "integer", "null" } },
+		duration_ms = { type = { "integer", "null" } },
+		error = { type = { "string", "null" } },
+		stop_unconfirmed = { type = "boolean" },
+		counts = {
+			type = "object",
+			additionalProperties = false,
+			required = { "total", "running", "queued", "completed", "failed", "cancelled", "interrupted" },
+			properties = {
+				total = { type = "integer" },
+				running = { type = "integer" },
+				queued = { type = "integer" },
+				completed = { type = "integer" },
+				failed = { type = "integer" },
+				cancelled = { type = "integer" },
+				interrupted = { type = "integer" },
+			},
+		},
+		phases = { type = "array", items = { type = "object" } },
+		agents = { type = "array", items = { type = "object" } },
+		logs = { type = "array", items = { type = "object" } },
+		truncated = { type = "boolean" },
+	},
+}
+
 return {
 	name = "workflow",
 	tags = {},
 	provide = { "workflows" },
 	contracts = {
 		workflows = {
-			doc = "Workflow orchestration tool registration state.",
+			doc = "Workflow orchestration tool registration and session run state.",
+			errors = {
+				unknown_run = { doc = "no workflow run exists with the given run_id" },
+			},
 			methods = {
 				tool_name = {
 					doc = "Return the currently registered workflow orchestration tool name.",
-					expose = "lua",
+					expose = "both",
+					access = "peer",
 					scope = "host",
 					params = {
 						type = "object",
@@ -20,6 +86,47 @@ return {
 					},
 					order = {},
 					result = { type = "string" },
+				},
+				snapshot = {
+					doc = "Return a detached read-only snapshot of workflow runs, phases, and agents in the current session.",
+					expose = "both",
+					access = "peer",
+					scope = "session",
+					params = {
+						type = "object",
+						properties = {},
+						additionalProperties = false,
+					},
+					order = {},
+					result = {
+						type = "object",
+						additionalProperties = false,
+						required = { "enabled", "tool_name", "counts", "runs" },
+						properties = {
+							enabled = { type = "boolean" },
+							tool_name = { type = "string" },
+							counts = WORKFLOW_COUNTS_SCHEMA,
+							runs = { type = "array", items = WORKFLOW_RUN_SCHEMA },
+							truncated = { type = "boolean" },
+						},
+					},
+				},
+				inspect = {
+					doc = "Return a detached read-only inspection view for a single workflow run in the current session.",
+					expose = "both",
+					access = "peer",
+					scope = "session",
+					params = {
+						type = "object",
+						properties = {
+							run_id = { type = "string" },
+						},
+						required = { "run_id" },
+						additionalProperties = false,
+					},
+					order = { "run_id" },
+					result = WORKFLOW_RUN_SCHEMA,
+					errors = { "unknown_run" },
 				},
 			},
 		},
@@ -362,6 +469,16 @@ return {
 		require("mare_lib").service(ctx, "workflows", {
 			tool_name = function()
 				return registered_tool_name
+			end,
+			snapshot = function()
+				return summary.snapshot(enabled, registered_tool_name)
+			end,
+			inspect = function(_, _, run_id)
+				local run = summary.inspect(run_id)
+				if not run then
+					lib.fail("workflows.unknown_run", "Unknown workflow run: " .. tostring(run_id))
+				end
+				return run
 			end,
 		})
 

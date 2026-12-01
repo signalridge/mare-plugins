@@ -15,7 +15,7 @@ mkdir -p "$tmp_root/package/plugins" "$tmp_root/home/config" "$tmp_root/work"
 cp "$repo_root/mare-plugin.toml" "$tmp_root/package/"
 cp -R "$repo_root/plugins/workflow" "$tmp_root/package/plugins/"
 git_clean -C "$tmp_root/package" init -q -b main
-git_clean -C "$tmp_root/package" add -A
+git_clean -C "$tmp_root/package" add -f -A
 git_clean -C "$tmp_root/package" -c user.name='mare test' -c user.email='test@example.invalid' -c commit.gpgsign=false commit -qm fixture
 
 export MARE_HOME="$tmp_root/home"

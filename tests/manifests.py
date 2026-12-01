@@ -1,8 +1,10 @@
 """Validate the repository and plugin manifests."""
 
+import hashlib
 import json
 import pathlib
 import re
+import struct
 import tomllib
 
 MANIFEST = "mare-plugin.toml"
@@ -21,6 +23,19 @@ PROVIDES = {
     "flags",
     "mcp",
 }
+SHORT_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
+ICON_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_:-]{0,63}$")
+SHA256_DIGEST_RE = re.compile(r"^sha256:([0-9a-f]{64})$")
+GIT_OID_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+
+MAX_BUILD_MANIFEST_BYTES = 4 * 1024 * 1024
+MAX_PANELS_PER_PLUGIN = 64
+MAX_SERVICES_PER_PANEL = 64
+MAX_METHODS_OR_CAPS_PER_SERVICE = 128
+MAX_DIST_FILES = 4096
+MAX_STATIC_FILE_BYTES = 32 * 1024 * 1024
+MAX_DIST_TOTAL_BYTES = 256 * 1024 * 1024
+DIST_DIGEST_PREFIX = b"mare-dist-v1\0"
 
 # Matches the syntax consumed by semver::VersionReq in mare-plugin-manager's health check.
 COMPARATOR = re.compile(
@@ -98,6 +113,362 @@ def read_release_version(repo_root: pathlib.Path) -> str:
         f"{path}: missing root version in {RELEASE_MANIFEST}"
     )
     return version
+
+
+def is_control_char(ch: str) -> bool:
+    code = ord(ch)
+    return code < 0x20 or code == 0x7F or 0x80 <= code <= 0x9F
+
+
+def validate_normalized_relative_path(raw: object, context: str) -> str:
+    assert isinstance(raw, str) and 1 <= len(raw.encode("utf-8")) <= 512, (
+        f"{context}: relative path must be 1..=512 bytes"
+    )
+    assert raw == raw.strip(), (
+        f"{context}: relative path {raw!r} must not have leading or trailing whitespace"
+    )
+    assert not any(is_control_char(ch) for ch in raw), (
+        f"{context}: relative path {raw!r} contains control characters"
+    )
+    for bad in ("\\", "?", "#", "%", ":"):
+        assert bad not in raw, (
+            f"{context}: relative path {raw!r} contains forbidden characters"
+        )
+    assert not raw.startswith("/") and not raw.endswith("/"), (
+        f"{context}: relative path {raw!r} must not start or end with '/'"
+    )
+    for seg in raw.split("/"):
+        assert seg not in {"", ".", ".."}, (
+            f"{context}: relative path {raw!r} contains invalid segment {seg!r}"
+        )
+    return raw
+
+
+def validate_normalized_html_entry(raw: object, context: str) -> str:
+    norm = validate_normalized_relative_path(raw, context)
+    lower = norm.lower()
+    assert lower.endswith((".html", ".htm")), (
+        f"{context}: panel entry {raw!r} must be an .html or .htm file"
+    )
+    return norm
+
+
+def compute_dist_digest(entries: list[tuple[str, int, bytes]]) -> str:
+    sorted_entries = sorted(entries, key=lambda item: item[0].encode("utf-8"))
+    hasher = hashlib.sha256(DIST_DIGEST_PREFIX)
+    for rel_path, size, raw_sha256 in sorted_entries:
+        path_bytes = rel_path.encode("utf-8")
+        hasher.update(struct.pack(">I", len(path_bytes)))
+        hasher.update(path_bytes)
+        hasher.update(struct.pack(">Q", size))
+        hasher.update(raw_sha256)
+    return f"sha256:{hasher.hexdigest()}"
+
+
+def verify_no_symlink_components(root: pathlib.Path, rel: str, context: str) -> pathlib.Path:
+    cur = root
+    for seg in rel.split("/"):
+        cur = cur / seg
+        assert cur.exists() or cur.is_symlink(), f"{context}: missing path {rel!r}"
+        assert not cur.is_symlink(), (
+            f"{context}: {rel!r} must not traverse or be a symlink"
+        )
+    return cur
+
+
+def validate_web_panels(
+    panels: object, dist_dir: pathlib.Path, manifest_path: pathlib.Path
+) -> list[str]:
+    assert isinstance(panels, list), f"{manifest_path}: invalid web.panels list"
+    assert len(panels) <= MAX_PANELS_PER_PLUGIN, (
+        f"{manifest_path}: web.panels exceeds maximum of {MAX_PANELS_PER_PLUGIN} panels"
+    )
+    allowed_panel_keys = {
+        "panel_id",
+        "title",
+        "icon",
+        "slot",
+        "entry",
+        "scope",
+        "requires_services",
+        "requires_remote_admin",
+        "order",
+    }
+    seen_ids: set[str] = set()
+    entries: list[str] = []
+    for idx, panel in enumerate(panels):
+        ctx = f"{manifest_path}: web.panels[{idx}]"
+        assert isinstance(panel, dict), f"{ctx}: panel must be a table"
+        assert "plugin" not in panel, (
+            f"{ctx}: panel declaration must not specify `plugin`; plugin identity is derived by the host"
+        )
+        unknown = set(panel.keys()) - allowed_panel_keys
+        assert not unknown, f"{ctx}: unsupported panel fields {sorted(unknown)}"
+
+        panel_id = panel.get("panel_id")
+        assert isinstance(panel_id, str) and SHORT_ID_RE.fullmatch(panel_id), (
+            f"{ctx}: invalid panel_id {panel_id!r}"
+        )
+        assert panel_id not in seen_ids, (
+            f"{manifest_path}: duplicate panel_id {panel_id!r} in web.panels"
+        )
+        seen_ids.add(panel_id)
+
+        title = panel.get("title")
+        assert (
+            isinstance(title, str)
+            and title.strip()
+            and 1 <= len(title) <= 128
+            and not any(is_control_char(ch) for ch in title)
+        ), f"{ctx}: invalid title"
+
+        if "icon" in panel:
+            icon = panel["icon"]
+            assert isinstance(icon, str) and ICON_KEY_RE.fullmatch(icon), (
+                f"{ctx}: invalid icon key {icon!r}"
+            )
+
+        slot = panel.get("slot")
+        assert isinstance(slot, str) and SHORT_ID_RE.fullmatch(slot), (
+            f"{ctx}: invalid slot {slot!r}"
+        )
+
+        entry = validate_normalized_html_entry(panel.get("entry"), ctx)
+        entry_file = verify_no_symlink_components(dist_dir, entry, ctx)
+        assert entry_file.is_file(), f"{ctx}: panel entry missing on disk: {entry!r}"
+        entries.append(entry)
+
+        if "scope" in panel:
+            assert panel["scope"] in {"session", "host"}, (
+                f"{ctx}: invalid scope {panel['scope']!r}"
+            )
+
+        if "requires_remote_admin" in panel:
+            assert isinstance(panel["requires_remote_admin"], bool), (
+                f"{ctx}: requires_remote_admin must be boolean"
+            )
+
+        if "order" in panel:
+            order = panel["order"]
+            assert (
+                isinstance(order, int)
+                and not isinstance(order, bool)
+                and -(2**31) <= order <= 2**31 - 1
+            ), f"{ctx}: order must be a 32-bit signed integer"
+
+        if "requires_services" in panel:
+            reqs = panel["requires_services"]
+            assert isinstance(reqs, list) and len(reqs) <= MAX_SERVICES_PER_PANEL, (
+                f"{ctx}: invalid requires_services"
+            )
+            seen_services: set[str] = set()
+            for ridx, req in enumerate(reqs):
+                rctx = f"{ctx}.requires_services[{ridx}]"
+                assert isinstance(req, dict), f"{rctx}: requirement must be a table"
+                unknown_req = set(req.keys()) - {"service", "methods", "capabilities"}
+                assert not unknown_req, (
+                    f"{rctx}: unsupported fields {sorted(unknown_req)}"
+                )
+                service = req.get("service")
+                assert (
+                    isinstance(service, str)
+                    and "*" not in service
+                    and "?" not in service
+                    and SHORT_ID_RE.fullmatch(service)
+                ), f"{rctx}: invalid service name {service!r}"
+                assert service not in seen_services, (
+                    f"{ctx}: duplicate service {service!r}"
+                )
+                seen_services.add(service)
+                for field in ("methods", "capabilities"):
+                    if field not in req:
+                        continue
+                    vals = req[field]
+                    assert (
+                        isinstance(vals, list)
+                        and len(vals) <= MAX_METHODS_OR_CAPS_PER_SERVICE
+                    ), f"{rctx}: invalid {field}"
+                    seen_vals: set[str] = set()
+                    for item in vals:
+                        assert (
+                            isinstance(item, str)
+                            and "*" not in item
+                            and "?" not in item
+                            and SHORT_ID_RE.fullmatch(item)
+                        ), f"{rctx}: invalid {field} identifier {item!r}"
+                        assert item not in seen_vals, (
+                            f"{rctx}: duplicate {field} identifier {item!r}"
+                        )
+                        seen_vals.add(item)
+    return entries
+
+
+def walk_dist_dir(dist_dir: pathlib.Path, context: str) -> dict[str, tuple[int, bytes, str]]:
+    assert not dist_dir.is_symlink(), f"{context}: web.dir must not be a symlink"
+    disk_files: dict[str, tuple[int, bytes, str]] = {}
+    seen_folded: set[str] = set()
+    total_bytes = 0
+
+    def walk(cur_dir: pathlib.Path, prefix: str) -> None:
+        nonlocal total_bytes
+        for child in sorted(cur_dir.iterdir(), key=lambda p: p.name):
+            assert not child.is_symlink(), (
+                f"{context}: symlinks are not allowed in web.dir: {child.name}"
+            )
+            rel = f"{prefix}/{child.name}" if prefix else child.name
+            validate_normalized_relative_path(rel, context)
+            folded = rel.lower()
+            assert folded not in seen_folded, (
+                f"{context}: case-alias collision in web assets: {rel!r}"
+            )
+            seen_folded.add(folded)
+            if child.is_dir():
+                walk(child, rel)
+                continue
+            assert child.is_file(), (
+                f"{context}: non-regular file in web assets: {rel!r}"
+            )
+            assert len(disk_files) < MAX_DIST_FILES, (
+                f"{context}: web assets exceed maximum of {MAX_DIST_FILES} files"
+            )
+            raw = child.read_bytes()
+            size = len(raw)
+            assert size <= MAX_STATIC_FILE_BYTES, (
+                f"{context}: web asset {rel!r} exceeds {MAX_STATIC_FILE_BYTES} bytes"
+            )
+            total_bytes += size
+            assert total_bytes <= MAX_DIST_TOTAL_BYTES, (
+                f"{context}: web assets exceed {MAX_DIST_TOTAL_BYTES} total bytes"
+            )
+            raw_hash = hashlib.sha256(raw).digest()
+            disk_files[rel] = (size, raw_hash, f"sha256:{raw_hash.hex()}")
+
+    walk(dist_dir, "")
+    return disk_files
+
+
+def validate_web_build_manifest(
+    plugin_root: pathlib.Path,
+    dist_dir: pathlib.Path,
+    build_manifest_rel: str,
+    expected_plugin: str,
+    panel_entries: list[str],
+    manifest_path: pathlib.Path,
+) -> None:
+    rel = validate_normalized_relative_path(
+        build_manifest_rel, f"{manifest_path}: web.build_manifest"
+    )
+    canon_root = plugin_root.resolve()
+    canon_dist = dist_dir.resolve()
+    bm_path = verify_no_symlink_components(
+        canon_root, rel, f"{manifest_path}: web.build_manifest"
+    )
+    canon_bm = bm_path.resolve()
+    assert canon_bm.is_relative_to(canon_root), (
+        f"{manifest_path}: web.build_manifest escapes plugin root"
+    )
+    assert not canon_bm.is_relative_to(canon_dist), (
+        f"{manifest_path}: web.build_manifest must live outside web.dir"
+    )
+    assert canon_bm.is_file(), (
+        f"{manifest_path}: web.build_manifest must be a regular file"
+    )
+    raw_bytes = canon_bm.read_bytes()
+    assert len(raw_bytes) <= MAX_BUILD_MANIFEST_BYTES, (
+        f"{manifest_path}: web.build_manifest exceeds {MAX_BUILD_MANIFEST_BYTES} bytes"
+    )
+    doc = json.loads(raw_bytes.decode("utf-8"))
+    assert isinstance(doc, dict), f"{bm_path}: web-build.json must be a JSON object"
+    unknown_keys = set(doc.keys()) - {
+        "schema_version",
+        "plugin",
+        "source_commit",
+        "release_tag",
+        "dist_digest",
+        "files",
+    }
+    assert not unknown_keys, (
+        f"{bm_path}: unsupported web-build.json fields {sorted(unknown_keys)}"
+    )
+    sv = doc.get("schema_version")
+    assert isinstance(sv, int) and not isinstance(sv, bool) and sv == 1, (
+        f"{bm_path}: unsupported schema_version {sv!r}; expected 1"
+    )
+    assert doc.get("plugin") == expected_plugin, (
+        f"{bm_path}: plugin {doc.get('plugin')!r} does not match {expected_plugin!r}"
+    )
+    if "source_commit" in doc:
+        sc = doc["source_commit"]
+        assert isinstance(sc, str) and GIT_OID_RE.fullmatch(sc), (
+            f"{bm_path}: invalid source_commit {sc!r}"
+        )
+    if "release_tag" in doc:
+        tag = doc["release_tag"]
+        assert (
+            isinstance(tag, str)
+            and tag.strip()
+            and tag == tag.strip()
+            and not any(is_control_char(ch) for ch in tag)
+        ), f"{bm_path}: invalid release_tag"
+    dist_digest = doc.get("dist_digest")
+    assert isinstance(dist_digest, str) and SHA256_DIGEST_RE.fullmatch(dist_digest), (
+        f"{bm_path}: invalid dist_digest {dist_digest!r}"
+    )
+    files = doc.get("files")
+    assert isinstance(files, list) and len(files) <= MAX_DIST_FILES, (
+        f"{bm_path}: invalid files array"
+    )
+
+    manifest_files: dict[str, tuple[int, str]] = {}
+    seen_folded: set[str] = set()
+    for idx, entry in enumerate(files):
+        ectx = f"{bm_path}: files[{idx}]"
+        assert isinstance(entry, dict), f"{ectx}: entry must be an object"
+        unknown_e = set(entry.keys()) - {"path", "size", "sha256"}
+        assert not unknown_e, f"{ectx}: unsupported fields {sorted(unknown_e)}"
+        epath = validate_normalized_relative_path(entry.get("path"), ectx)
+        esize = entry.get("size")
+        assert (
+            isinstance(esize, int)
+            and not isinstance(esize, bool)
+            and 0 <= esize <= MAX_STATIC_FILE_BYTES
+        ), f"{ectx}: invalid size {esize!r}"
+        esha = entry.get("sha256")
+        assert isinstance(esha, str) and SHA256_DIGEST_RE.fullmatch(esha), (
+            f"{ectx}: invalid sha256 {esha!r}"
+        )
+        folded = epath.lower()
+        assert folded not in seen_folded and epath not in manifest_files, (
+            f"{bm_path}: duplicate or colliding path {epath!r}"
+        )
+        seen_folded.add(folded)
+        manifest_files[epath] = (esize, esha)
+
+    disk_files = walk_dist_dir(canon_dist, str(manifest_path))
+    for path in disk_files:
+        assert path in manifest_files, (
+            f"{bm_path}: missing extra file on disk: {path!r}"
+        )
+    for path, (exp_size, exp_sha) in manifest_files.items():
+        assert path in disk_files, f"{bm_path}: lists missing file: {path!r}"
+        act_size, _, act_sha = disk_files[path]
+        assert act_size == exp_size, (
+            f"{bm_path}: size mismatch for {path!r}: manifest {exp_size}, disk {act_size}"
+        )
+        assert act_sha == exp_sha, (
+            f"{bm_path}: sha256 mismatch for {path!r}: manifest {exp_sha}, disk {act_sha}"
+        )
+    for entry in panel_entries:
+        assert entry in manifest_files, (
+            f"{bm_path}: missing declared panel entry {entry!r}"
+        )
+
+    computed = compute_dist_digest(
+        [(p, sz, raw_hash) for p, (sz, raw_hash, _) in disk_files.items()]
+    )
+    assert computed == dist_digest, (
+        f"{bm_path}: dist_digest mismatch: manifest {dist_digest}, computed {computed}"
+    )
 
 
 def check_manifest(
@@ -183,7 +554,14 @@ def check_manifest(
     if "web" in data:
         web = data["web"]
         assert isinstance(web, dict), f"{path}: invalid web table"
-        unknown_web = set(web.keys()) - {"dir", "prefix", "index", "fallback"}
+        unknown_web = set(web.keys()) - {
+            "dir",
+            "prefix",
+            "index",
+            "fallback",
+            "build_manifest",
+            "panels",
+        }
         assert not unknown_web, (
             f"{path}: unsupported web fields {sorted(unknown_web)}"
         )
@@ -192,7 +570,9 @@ def check_manifest(
         assert isinstance(value, str) and value.strip(), (
             f"{path}: invalid web.dir"
         )
-        candidate = (path.parent / value).resolve()
+        raw_dir = path.parent / value
+        assert not raw_dir.is_symlink(), f"{path}: web.dir must not be a symlink"
+        candidate = raw_dir.resolve()
         assert candidate.is_relative_to(path.parent.resolve()) and candidate.is_dir(), (
             f"{path}: missing or external web.dir: {value}"
         )
@@ -201,6 +581,18 @@ def check_manifest(
                 assert isinstance(web[key], str) and web[key].strip(), (
                     f"{path}: invalid web.{key}"
                 )
+        panel_entries: list[str] = []
+        if "panels" in web:
+            panel_entries = validate_web_panels(web["panels"], candidate, path)
+        if "build_manifest" in web:
+            validate_web_build_manifest(
+                path.parent,
+                candidate,
+                web["build_manifest"],
+                data["name"],
+                panel_entries,
+                path,
+            )
     return data
 
 

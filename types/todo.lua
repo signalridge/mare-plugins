@@ -8,6 +8,8 @@
 ---@class mare.TodoSnapshot
 ---@field todos mare.TodoItem[]?
 ---@field explanation? string
+---@field total? integer
+---@field truncated? boolean
 
 ---@class mare.Ctx
 ---@field todo? mare.TodoService

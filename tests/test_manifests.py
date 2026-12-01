@@ -510,6 +510,152 @@ class ManifestCheckerTests(unittest.TestCase):
         result = self.check()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_web_panels_and_build_manifest_golden_vectors_and_tampering(self):
+        import hashlib
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("manifests_mod", VALIDATOR)
+        assert spec and spec.loader
+        manifests_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(manifests_mod)
+
+        # 1. Exact Core golden vectors: empty tree and 5-file UTF-8 byte-sorted tree
+        empty_digest = manifests_mod.compute_dist_digest([])
+        self.assertEqual(
+            empty_digest,
+            "sha256:9eb52ef1e7aaac977683e269968ced9ab06c4486c1d454d8ca14a3c368bc8f4a",
+        )
+
+        golden_files = [
+            ("assets/app.js", b"console.log(1);\n"),
+            ("empty.bin", b""),
+            ("index.html", b"<h1>mare</h1>\n"),
+            ("utf8/\uff01.txt", b"fullwidth-bang\n"),
+            ("utf8/\U0001f600.txt", b"grinning\n"),
+        ]
+        golden_entries = [
+            (p, len(b), hashlib.sha256(b).digest()) for p, b in reversed(golden_files)
+        ]
+        self.assertEqual(
+            manifests_mod.compute_dist_digest(golden_entries),
+            "sha256:6b1fe741e02f6b435d4fa40b584a29dd84519da48e69a5eb547bde156532d0ad",
+        )
+
+        # 2. Valid [[web.panels]] + web-build.json passes
+        beta = self.root / "plugins" / "beta"
+        dist = beta / "dist"
+        dist.mkdir()
+        index_bytes = b"<!doctype html><html><body>beta</body></html>\n"
+        (dist / "index.html").write_bytes(index_bytes)
+        index_hash = hashlib.sha256(index_bytes)
+        digest = manifests_mod.compute_dist_digest(
+            [("index.html", len(index_bytes), index_hash.digest())]
+        )
+        bm_data = {
+            "schema_version": 1,
+            "plugin": "beta",
+            "dist_digest": digest,
+            "files": [
+                {
+                    "path": "index.html",
+                    "size": len(index_bytes),
+                    "sha256": f"sha256:{index_hash.hexdigest()}",
+                }
+            ],
+        }
+        (beta / "web-build.json").write_text(
+            json.dumps(bm_data, indent=2) + "\n", encoding="utf-8"
+        )
+        valid_web = (
+            '[web]\n'
+            'dir = "dist"\n'
+            'build_manifest = "web-build.json"\n\n'
+            '[[web.panels]]\n'
+            'panel_id = "overview"\n'
+            'title = "Beta Overview"\n'
+            'icon = "chart"\n'
+            'slot = "inspector"\n'
+            'entry = "index.html"\n'
+            'scope = "session"\n'
+            'requires_services = [{ service = "beta", methods = ["snapshot"] }]\n'
+            'order = 10\n'
+        )
+        self.write_manifest(beta, "beta", valid_web)
+        result = self.check()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        # 3. Reject plugin forgery in [[web.panels]]
+        self.write_manifest(beta, "beta", valid_web + 'plugin = "forged"\n')
+        self.assert_rejected("must not specify `plugin`")
+
+        # 4. Reject duplicate panel_id
+        self.write_manifest(
+            beta,
+            "beta",
+            valid_web
+            + '\n[[web.panels]]\npanel_id = "overview"\ntitle = "Dup"\nslot = "main"\nentry = "index.html"\n',
+        )
+        self.assert_rejected("duplicate panel_id")
+
+        # 5. Reject wildcards in requires_services
+        self.write_manifest(
+            beta,
+            "beta",
+            valid_web.replace('methods = ["snapshot"]', 'methods = ["*"]'),
+        )
+        self.assert_rejected("invalid methods identifier")
+
+        # 6. Reject non-html entry or traversal
+        for bad_entry in ("app.js", "../index.html", "/index.html"):
+            with self.subTest(bad_entry=bad_entry):
+                self.write_manifest(
+                    beta,
+                    "beta",
+                    valid_web.replace('entry = "index.html"', f'entry = "{bad_entry}"'),
+                )
+                self.assertNotEqual(self.check().returncode, 0)
+
+        self.write_manifest(beta, "beta", valid_web)
+
+        # 7. Reject extra file on disk and modified byte in dist/
+        (dist / "extra.js").write_bytes(b"console.log(1);\n")
+        self.assert_rejected("missing extra file on disk")
+        (dist / "extra.js").unlink()
+
+        (dist / "index.html").write_bytes(b"<!doctype html><html><body>tampered</body></html>\n")
+        self.assert_rejected("size mismatch")
+        (dist / "index.html").write_bytes(index_bytes)
+
+        # 8. Reject case-alias collision in web-build.json
+        bad_bm = dict(bm_data)
+        bad_bm["files"] = [
+            bm_data["files"][0],
+            {
+                "path": "INDEX.HTML",
+                "size": len(index_bytes),
+                "sha256": f"sha256:{index_hash.hexdigest()}",
+            },
+        ]
+        (beta / "web-build.json").write_text(json.dumps(bad_bm), encoding="utf-8")
+        self.assert_rejected("duplicate or colliding path")
+        (beta / "web-build.json").write_text(json.dumps(bm_data), encoding="utf-8")
+
+        # 9. Reject build_manifest placed inside web.dir
+        (dist / "inside.json").write_text(json.dumps(bm_data), encoding="utf-8")
+        self.write_manifest(
+            beta,
+            "beta",
+            valid_web.replace('build_manifest = "web-build.json"', 'build_manifest = "dist/inside.json"'),
+        )
+        self.assert_rejected("must live outside web.dir")
+        (dist / "inside.json").unlink()
+        self.write_manifest(beta, "beta", valid_web)
+
+        # 10. Reject symlink inside dist/
+        (dist / "leak.html").symlink_to(beta / "web-build.json")
+        self.assert_rejected("symlinks are not allowed")
+        (dist / "leak.html").unlink()
+
 
 if __name__ == "__main__":
     unittest.main()

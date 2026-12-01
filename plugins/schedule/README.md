@@ -57,3 +57,8 @@ Keep four stages distinct: creating a temporary `/loop`, saving a durable `/sche
 Forking a session clears `/loop` tasks and leaves durable definitions pointing at the source session unchanged. If the source session had active `/loop` entries or non-ended durable tasks targeting it, `schedule` emits a non-waking `agent:notify(..., { wake = false })` reminder in the fork. `schedule_create` also guides approximate recurring schedules toward off-peak minutes instead of `0` or `30`.
 
 The provider-owned coroutine wakes on a single next-due `mare.task.sleep` timer or change token, batches due recurring tasks for the same target, drains non-waking `[SCHEDULE CHANGE]` notices before teardown, reconciles unconfirmed receipts, and summarizes coalesced missed runs. Background runtime support (`new`, `new_once`, unloaded session targeting, and archive cleanup) depends on external core background runtime support.
+
+## Service (`schedule`) and Web Panel
+
+- **`expose = "lua"`**: `create`, `submit`, `create_durable`, `edit`, `delete_inactive`, and `run`.
+- **`expose = "both"`**: `list`, `list_durable`, `view`, `history`, `delivery_limits`, and `snapshot` (`access = "peer"`), plus `control` and `toggle_durable` (`access = "primary"`) used by the co-located Web Panel (`panel_id = "overview"`, `slot = "inspector"`, `scope = "session"`).

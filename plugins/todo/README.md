@@ -13,9 +13,10 @@ Whole-list session task checklists with diff tracking, a collapsible `above-edit
   - Optional: `explanation` (`string`).
   - Rejects writes in child sessions (`tool_context_unavailable`), read-only sessions (`readonly_session`), or when blocked by the `plan-mode` gate while `plan_mode` is active with `enforce = true` (`todo_write` is excluded from plan mode unless `enforce = false` or listed in `allow_tools`).
 
-## Lua service (`todo`)
+## Service (`todo`) and Web Panel
 
-Session-scoped Lua contract (`expose = "lua"`): `snapshot()`.
+- **Service (`todo`, `expose = "both"`, `access = "peer"`, `session` scope)**: `snapshot()`.
+- **Web Panel (`[web]`)**: `panel_id = "checklist"` (`slot = "inspector"`, `scope = "session"`, entry `dist/index.html` with `web-build.json`).
 
 ## Configuration
 

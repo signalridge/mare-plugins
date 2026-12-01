@@ -12,7 +12,7 @@ Reference for the 20 plugins in `mare-plugins`: manifest metadata, slash command
 
 ### Service scope vs. entry point and optional dependencies
 
-- **Lua-only service contracts (`expose = "lua"`)**: All 12 add-on service contracts (`btw`, `codemode`, `goals`, `plan_mode`, `presets`, `schedule`, `secrets`, `session_title`, `team`, `terminals`, `todo`, `workflows`) set `expose = "lua"`. `scope = "host"` controls lifetime and ownership rather than RPC access; direct RPC calls such as `goals.pause` are rejected (`method_not_found` / not exported).
+- **Lua-only vs. Web Panel RPC contracts (`expose = "lua"` vs. `expose = "both"`)**: Add-on service contracts (`btw`, `codemode`, `goals`, `plan_mode`, `presets`, `schedule`, `secrets`, `session_title`, `team`, `terminals`, `todo`, `workflows`) default to `expose = "lua"`, while the read-only snapshot/query and bounded primary interactive methods used by official Web Panels (`todo.snapshot`, `workflows.{tool_name,snapshot,inspect}`, `terminals.{list,snapshot,inspect,signal}`, `team.{list,snapshot,release_lease}`, and `schedule.{list,list_durable,view,history,delivery_limits,control,snapshot,toggle_durable}`) use `expose = "both"` (`access = "peer"` for read queries, `access = "primary"` for interactive actions). `scope = "host"` controls lifetime and ownership rather than RPC access; Lua-only methods such as `goals.pause` remain rejected over RPC (`method_not_found` / not exported).
 - **Optional dependency following**: Plugins dynamically follow optional services when loaded and degrade when absent:
   - `goal` and `schedule` follow optional `plan_mode`.
   - `plan-mode` follows optional `usage` (omits the context-usage label in the review dialog when absent), `workflows` (reads the active registered workflow tool name for the plan-mode gate), and `options` (fallback lookup for `plugins.workflow.tool_name` when `workflows` is absent).
@@ -87,7 +87,10 @@ Durable scheduled prompts stored in `mare.state` (`schedule.tasks`) plus tempora
   - `/schedule <list|view|create|edit|pause|resume|delete|delete-inactive|run|history|limits> [JSON|id]`
     - Timing selectors in `/schedule create` / `edit` JSON: `kind = "after"` with `after_seconds` (`>= 1`), `kind = "every"` with `every_seconds` (`>= 60`), `at`, `daily`, `weekly`, `cron`, and `rrule`.
   - `/loop [interval] <prompt> | list | pause|resume|stop <id>` (temporary session-scoped loop with 7-day expiry; durable `/schedule` definitions do not expire after 7 days).
-- **Service (`schedule`, `expose = "lua"`)**: session loop methods (`create`, `list`, `control`, `submit`) and host durable methods (`create_durable`, `list_durable`, `view`, `edit`, `history`, `delete_inactive`, `run`, `delivery_limits`).
+- **Service (`schedule`)**:
+  - `expose = "lua"`: `create`, `submit`, `create_durable`, `edit`, `delete_inactive`, `run`
+  - `expose = "both"`: `list`, `list_durable`, `view`, `history`, `delivery_limits`, `snapshot` (`access = "peer"`), plus `control`, `toggle_durable` (`access = "primary"`)
+- **Web Panel (`[web]`)**: `panel_id = "overview"`, `slot = "inspector"`, `scope = "session"` (`dist/index.html`, `web-build.json`)
 - **Options**:
   - `delivery_history_days` (`integer`, default `30`, `1..3650`): retention window for delivery history.
   - `delivery_history_records` (`integer`, default `200`, `1..10000`): maximum retained records per task.
@@ -111,7 +114,10 @@ Shared multi-agent task board with directed acyclic dependencies, exclusive owne
   - `team_update`: required `id` (`string`); optional `title`, `description`, `status`, `priority`, `owner`, `add_blocked_by`, `remove_blocked_by`, `note`, `renew_lease`, `lease_ms`, `expected_revision`, `lease_token`, `force`.
   - `team_complete`: required `id` (`string`); optional `owner`, `result`, `note`, `expected_revision`, `lease_token`, `force`. Returns `{ task, unblocked }`.
 - **Command**: `/team [status|clear|widget on|off]` (no args opens the read-only tabbed inspector on a nonempty board, or prints `Team board is empty.`)
-- **Service (`team`, `expose = "lua"`)**: `create`, `list`, `claim`, `update`, `complete`, `clear` (all `session` scope)
+- **Service (`team`)**:
+  - `expose = "lua"` (`session` scope): `create`, `claim`, `update`, `complete`, `clear`
+  - `expose = "both"` (`session` scope): `list`, `snapshot` (`access = "peer"`), `release_lease` (`access = "primary"`)
+- **Web Panel (`[web]`)**: `panel_id = "board"`, `slot = "inspector"`, `scope = "session"` (`dist/index.html`, `web-build.json`)
 - **Bus events (`expose = "lua"`)**: `team/task-created`, `team/task-claimed`, `team/task-updated`, `team/task-completed`, `team/board-cleared`
 - **Options**:
   - `default_lease_ms` (`integer`, default `300000` ms, min `1000`): default lease duration on claim/assign.
@@ -131,7 +137,8 @@ Whole-list task checklists with diff tracking, collapsible UI progress widget, a
   - Optional: `explanation` (`string`).
   - Rejects writes in child sessions (`tool_context_unavailable`), read-only sessions (`readonly_session`), or when blocked by the `plan-mode` gate while `plan_mode` is active with `enforce = true` (`todo_write` is excluded from plan mode unless `enforce = false` or listed in `allow_tools`).
 - **Command**: `/todos [expand|collapse|toggle]`
-- **Service (`todo`, `expose = "lua"`)**: `snapshot` (`session` scope)
+- **Service (`todo`, `expose = "both"`)**: `snapshot` (`session` scope, `access = "peer"`)
+- **Web Panel (`[web]`)**: `panel_id = "checklist"`, `slot = "inspector"`, `scope = "session"` (`dist/index.html`, `web-build.json`)
 - **Options**:
   - `allow_parallel_in_progress` (`boolean`, default `false`): allow more than one item to be `in_progress` at once.
 
@@ -146,7 +153,8 @@ Deterministic Lua multi-agent workflow orchestration running inside a bounded `m
   - Optional: `args` (JSON object exposed as `args`), `run_in_background` (`boolean`, requires optional `jobs` service).
   - Script globals: `agent(prompt, opts?)`, `parallel(fns)`, `pipeline(items, stage1, ...)`, `phase(title)`, `log(msg)`, `args`, `json`. `setTimeout`, `clearTimeout`, and `sleep` are hidden from scripts.
 - **Command**: `/workflow [on|off|status]` (persists `workflow_enabled` in `state.json`)
-- **Service (`workflows`, `expose = "lua"`)**: `tool_name()` (`host` scope) — returns the currently registered workflow tool name captured when the plugin applied (not a pending un-reloaded `plugins.workflow.tool_name` option update).
+- **Service (`workflows`, `expose = "both"`)**: `tool_name()` (`host` scope, `access = "peer"`) — returns the currently registered workflow tool name captured when the plugin applied (not a pending un-reloaded `plugins.workflow.tool_name` option update); `snapshot()` and `inspect(run_id)` (`session` scope, `access = "peer"`).
+- **Web Panel (`[web]`)**: `panel_id = "runs"`, `slot = "inspector"`, `scope = "session"` (`dist/index.html`, `web-build.json`)
 - **Bus events**: emits `workflow/changed`, `workflow/started`, `workflow/phase`, `workflow/log`, `workflow/agent-started`, `workflow/agent-completed`, and `workflow/completed` on `ctx.bus` with bus listener isolation.
 - **Options**:
   - Activation and naming: `tool_enabled` (`boolean`, default `false`), `tool_name` (`string`, default `"workflow"`), `provider` (`string`, default `"spawn"`).
@@ -288,7 +296,10 @@ Persistent interactive PTY sessions for REPLs and multi-step prompts. See [plugi
   - `terminal_list`: no parameters.
   - `terminal_signal`: required `session_id`, `signal` (`"SIGINT" | "SIGTERM" | "SIGKILL" | "SIGTSTP" | "SIGHUP"`). Requires `mare.pty.capabilities().foreground_signals` (`false` on Windows). Rejects `SIGKILL` targeting the shell process group itself.
   - `terminal_close`: required `session_id`. Returns `stopped` and `stop_unconfirmed`; check `stopped == true` before assuming the process tree exited.
-- **Service (`terminals`, `expose = "lua"`)**: `register` (`host` scope registration with `open`, optional `bootstrap`, and optional `shell` = `"bash" | "powershell" | "pwsh"` for `terminal_send` permission analysis; undeclared `shell` and custom `open` launch commands are treated as non-analyzable, so they cannot be auto-allowed by command allow rules and are governed by host permission policy including session-level approvals), `list` (`host` scope)
+- **Service (`terminals`)**:
+  - `expose = "lua"`: `register` (`host` scope registration with `open`, optional `bootstrap`, and optional `shell` = `"bash" | "powershell" | "pwsh"` for `terminal_send` permission analysis; undeclared `shell` and custom `open` launch commands are treated as non-analyzable, so they cannot be auto-allowed by command allow rules and are governed by host permission policy including session-level approvals)
+  - `expose = "both"`: `list` (`host` scope, `access = "peer"`), `snapshot` and `inspect` (`session` scope, `access = "peer"`), `signal` (`session` scope, `access = "primary"`)
+- **Web Panel (`[web]`)**: `panel_id = "sessions"`, `slot = "inspector"`, `scope = "session"` (`dist/index.html`, `web-build.json`)
 - **Options**:
   - Shell selection (`bash` and `pwsh` are built-in backends; an installed shell executable is still required):
     - `shell_dialect` (`"bash" | "pwsh"`, default `"bash"`): on Windows, `bash` resolves `PATH`, `mare.proc.shell()`, and Git Bash under `ProgramFiles`/`ProgramFiles(x86)`; `pwsh` checks `pwsh`, `pwsh.exe`, `powershell.exe`, and `powershell`.

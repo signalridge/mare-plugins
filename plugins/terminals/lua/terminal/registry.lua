@@ -25,11 +25,11 @@ return function(ctx, cfg, backends)
 		end
 		return r
 	end
-	function R:list()
+	function R:list(max_screen_bytes)
 		local list = {}
 		for _, r in pairs(records) do
 			if r.owner == owner() and (r.generation == generation or (r.retired and r.stop_unconfirmed)) then
-				list[#list + 1] = R:snapshot(r)
+				list[#list + 1] = R:snapshot(r, max_screen_bytes)
 			end
 		end
 		table.sort(list, function(a, b)
@@ -37,10 +37,11 @@ return function(ctx, cfg, backends)
 		end)
 		return mare.json.array(list)
 	end
-	function R:snapshot(r)
+	function R:snapshot(r, max_screen_bytes)
 		local outcome = r.pty:exit_status()
 		local code = outcome and outcome.code
-		local view = r.pty:view({ max_bytes = cfg.read_max_bytes })
+		local view_bytes = max_screen_bytes and math.min(cfg.read_max_bytes, max_screen_bytes) or cfg.read_max_bytes
+		local view = r.pty:view({ max_bytes = view_bytes })
 		return {
 			session_id = r.id,
 			name = r.name,

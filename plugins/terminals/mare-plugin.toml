@@ -25,3 +25,17 @@ tools = [
 ]
 hooks = ["app/shutdown", "session/changed", "tool/before", "workspace/changed"]
 services = ["terminals"]
+
+[web]
+dir = "dist"
+build_manifest = "web-build.json"
+
+[[web.panels]]
+panel_id = "sessions"
+title = "Terminals"
+icon = "terminal"
+slot = "inspector"
+entry = "index.html"
+scope = "session"
+requires_services = [{ service = "terminals", methods = ["snapshot", "inspect", "signal"] }]
+order = 30

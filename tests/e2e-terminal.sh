@@ -14,7 +14,7 @@ mare.plugin("jobs", {notify_inline_bytes=0})
 mare.plugins.add { { "test/terminal", url = "file://$tmp_root/package" } }
 LUA
 git -C "$tmp_root/package" init -q -b main
-git -C "$tmp_root/package" add -A
+git -C "$tmp_root/package" add -f -A
 git -C "$tmp_root/package" -c user.name='mare test' -c user.email='test@example.invalid' -c commit.gpgsign=false commit -qm fixture
 "$mare_bin" -C "$tmp_root/work" plugin sync
 printf '[{"text":"terminal probe complete"}]' > "$tmp_root/script.json"

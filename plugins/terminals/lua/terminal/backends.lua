@@ -5,6 +5,7 @@ return function(ctx, cfg)
 	---@type fun(entry: table)
 	local cleanup = function(_entry) end
 	local entries, disposing = {}, false
+	local session_handlers = nil
 	local service = {}
 	local function normalize_shell(shell)
 		if shell == nil then
@@ -55,6 +56,27 @@ return function(ctx, cfg)
 		end
 		table.sort(names)
 		return mare.json.array(names)
+	end
+	function service:snapshot()
+		assert(
+			session_handlers and type(session_handlers.snapshot) == "function",
+			"Terminal session registry unavailable"
+		)
+		return session_handlers.snapshot()
+	end
+	function service:inspect(_, session_id, offset, count)
+		assert(
+			session_handlers and type(session_handlers.inspect) == "function",
+			"Terminal session registry unavailable"
+		)
+		return session_handlers.inspect(session_id, offset, count)
+	end
+	function service:signal(_, session_id, sig)
+		assert(
+			session_handlers and type(session_handlers.signal) == "function",
+			"Terminal session registry unavailable"
+		)
+		return session_handlers.signal(session_id, sig)
 	end
 	local function native_launch(dialect)
 		local effective = table.copy(cfg)
@@ -115,6 +137,12 @@ return function(ctx, cfg)
 		end,
 		on_remove = function(fn)
 			cleanup = fn
+		end,
+		names = function()
+			return service:list()
+		end,
+		bind_session = function(handlers)
+			session_handlers = handlers
 		end,
 	}
 end

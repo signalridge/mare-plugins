@@ -8,7 +8,8 @@ return {
 			methods = {
 				snapshot = {
 					doc = "Return a detached read-only snapshot of the current session's checklist.",
-					expose = "lua",
+					expose = "both",
+					access = "peer",
 					scope = "session",
 					params = {
 						type = "object",
@@ -32,6 +33,8 @@ return {
 								},
 							},
 							explanation = { type = { "string", "null" } },
+							total = { type = "integer" },
+							truncated = { type = "boolean" },
 						},
 						required = { "todos" },
 						additionalProperties = false,
@@ -264,14 +267,105 @@ return {
 		-- Public, detached read-only snapshot. null means no checklist for this
 		-- work; [] means the model explicitly wrote an empty checklist.
 		local function snapshot()
+			local PANEL_MAX_PAYLOAD_BYTES = 512 * 1024
+			local PANEL_MAX_ITEM_BYTES = 4096
+			local PANEL_MAX_EXPL_BYTES = 8192
+			local lib = require("mare_lib")
+			local function encoded_size(val)
+				local ok_enc, encoded = pcall(mare.json.encode_strict, val)
+				if ok_enc and type(encoded) == "string" then
+					return #encoded
+				end
+				return PANEL_MAX_PAYLOAD_BYTES + 1
+			end
+			local function clip_str(s, max_bytes)
+				if type(s) ~= "string" then
+					return s, false
+				end
+				if type(lib.truncate_utf8) == "function" then
+					return lib.truncate_utf8(s, { max_bytes = max_bytes, keep = "head" })
+				end
+				if #s <= max_bytes then
+					return s, false
+				end
+				return s:sub(1, max_bytes), true
+			end
+
+			local explanation = state.explanation
 			local value = mare.json.null
+			---@type integer?
+			local total = nil
+			local truncated = false
 			if state.todos ~= nil then
+				total = #state.todos
 				value = mare.json.array({})
 				for _, item in ipairs(state.todos) do
 					value[#value + 1] = { content = item.content, status = item.status }
 				end
 			end
-			return { todos = value, explanation = state.explanation }
+			local out = { todos = value, explanation = explanation }
+			if total ~= nil then
+				out.total = total
+			end
+
+			if encoded_size(out) > PANEL_MAX_PAYLOAD_BYTES then
+				truncated = true
+				if type(explanation) == "string" and #explanation > PANEL_MAX_EXPL_BYTES then
+					explanation = clip_str(explanation, PANEL_MAX_EXPL_BYTES)
+				end
+				if type(value) == "table" then
+					for _, item in ipairs(value) do
+						if type(item.content) == "string" and #item.content > PANEL_MAX_ITEM_BYTES then
+							item.content = clip_str(item.content, PANEL_MAX_ITEM_BYTES)
+						end
+					end
+				end
+				out = { todos = value, explanation = explanation, total = total, truncated = true }
+				if encoded_size(out) > PANEL_MAX_PAYLOAD_BYTES then
+					local base = encoded_size({
+						todos = type(value) == "table" and mare.json.array({}) or mare.json.null,
+						explanation = explanation,
+						total = total,
+						truncated = true,
+					})
+					if base > PANEL_MAX_PAYLOAD_BYTES - 1024 and type(explanation) == "string" then
+						explanation = clip_str(explanation, 256)
+						base = encoded_size({
+							todos = type(value) == "table" and mare.json.array({}) or mare.json.null,
+							explanation = explanation,
+							total = total,
+							truncated = true,
+						})
+					end
+					if type(value) == "table" then
+						local kept = mare.json.array({})
+						local used_bytes = base
+						for _, item in ipairs(value) do
+							local c = encoded_size(item) + 1
+							if used_bytes + c <= PANEL_MAX_PAYLOAD_BYTES then
+								kept[#kept + 1] = item
+								used_bytes = used_bytes + c
+							else
+								break
+							end
+						end
+						value = kept
+					end
+					out = { todos = value, explanation = explanation, total = total, truncated = true }
+					if encoded_size(out) > PANEL_MAX_PAYLOAD_BYTES then
+						out = {
+							todos = type(value) == "table" and mare.json.array({}) or mare.json.null,
+							explanation = nil,
+							total = total,
+							truncated = true,
+						}
+					end
+				end
+			end
+			if truncated then
+				out.truncated = true
+			end
+			return out
 		end
 		require("mare_lib").service(ctx, "todo", { snapshot = snapshot })
 		ctx.agent:register_activity("todo", function()
