@@ -1,4 +1,4 @@
-return function(ctx, store, runtime, policy)
+return function(ctx, store, runtime, policy, cfg)
 	local display = require("goal.display")(ctx, store, runtime)
 	local references = require("goal.input")(ctx, store, runtime)
 	local function reply(value, err, completion_report)
@@ -15,7 +15,7 @@ return function(ctx, store, runtime, policy)
 		return { content = mare.json.encode(view), details = view }
 	end
 	local function register(name, description, properties, required, fn, read)
-		ctx.tools:register(name, {
+		return ctx.tools:register(name, {
 			description = description,
 			side_effect = read and "read" or "write",
 			idempotent = read == true,
@@ -64,24 +64,58 @@ return function(ctx, store, runtime, policy)
 			return g, err
 		end
 	)
-	register("update_goal", policy.update, {
-		status = { type = "string", enum = { "complete", "blocked", "paused" } },
-		goal_id = { type = "string" },
-		revision = { type = "integer" },
-		blocked_reason = { type = "string" },
-	}, { "status", "goal_id", "revision" }, function(a)
-		local g, err = runtime.status(a.status, false, { goal_id = a.goal_id, revision = a.revision }, a.blocked_reason)
-		local report
-		if g and a.status == "complete" and (g.token_budget ~= nil or (g.time_used_seconds or 0) > 0) then
-			report = string.format(
-				"Report the final token and time budget usage in your closing message using the authoritative numbers in this payload: tokens_used=%d, token_budget=%s, time_used_seconds=%.1f.",
-				g.tokens_used,
-				g.token_budget ~= nil and tostring(g.token_budget) or "none",
-				g.time_used_seconds or 0
-			)
+	local remove_update_goal
+	local registered_update_threshold
+	local function register_update_goal()
+		local previous_remove = remove_update_goal
+		remove_update_goal = register("update_goal", policy.update, {
+			status = { type = "string", enum = { "complete", "blocked", "paused" } },
+			goal_id = { type = "string" },
+			revision = { type = "integer" },
+			blocked_reason = { type = "string" },
+		}, { "status", "goal_id", "revision" }, function(a)
+			local g, err =
+				runtime.status(a.status, false, { goal_id = a.goal_id, revision = a.revision }, a.blocked_reason)
+			local report
+			if g and a.status == "complete" and (g.token_budget ~= nil or (g.time_used_seconds or 0) > 0) then
+				report = string.format(
+					"Report the final token and time budget usage in your closing message using the authoritative numbers in this payload: tokens_used=%d, token_budget=%s, time_used_seconds=%.1f.",
+					g.tokens_used,
+					g.token_budget ~= nil and tostring(g.token_budget) or "none",
+					g.time_used_seconds or 0
+				)
+			end
+			return g, err, report
+		end)
+		registered_update_threshold = policy.threshold
+		if require("mare_lib").callable(previous_remove) then
+			pcall(previous_remove)
 		end
-		return g, err, report
-	end)
+	end
+	local function sync_guidance()
+		if not cfg or cfg.blocked_after_consecutive_rounds == nil then
+			return
+		end
+		if require("mare_lib").callable(runtime.sync_policy) then
+			runtime.sync_policy()
+		elseif policy.threshold ~= cfg.blocked_after_consecutive_rounds then
+			require("goal.policy").render(cfg.blocked_after_consecutive_rounds, policy)
+			if ctx.context and require("mare_lib").callable(ctx.context.invalidate) then
+				pcall(ctx.context.invalidate, ctx.context)
+			end
+		end
+		if registered_update_threshold ~= policy.threshold then
+			register_update_goal()
+		end
+	end
+	register_update_goal()
+	if type(ctx.on) == "function" then
+		ctx:on("option/changed", function(ev)
+			if type(ev) == "table" and ev.name == "plugins.goal.blocked_after_consecutive_rounds" then
+				sync_guidance()
+			end
+		end)
+	end
 	local function notify(ok, err)
 		mare.ui.notify(err or display.summary(), err and "error" or "info")
 		return ok
@@ -297,6 +331,7 @@ return function(ctx, store, runtime, policy)
 		order = 1510,
 		interpolate = false,
 		text = function()
+			sync_guidance()
 			local g = store.get()
 			return g
 					and (policy.update .. "\nCurrent goal data (use get_goal for authoritative state):\n" .. mare.json.encode(

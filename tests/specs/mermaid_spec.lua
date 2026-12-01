@@ -428,4 +428,267 @@ describe("mermaid", function()
 			expect.eq(tool_res2.for_program, nil)
 		end
 	)
+
+	it("synchronizes automatic, streaming_preview, and presenter timeout_ms on live config updates", function()
+		env = H.make_env()
+		local _, cfg = H.apply_plugin(env)
+		expect.truthy(env.presenters.mermaid and env.presenters.mmd)
+		expect.eq(env.presenters.mermaid.preview, true)
+		expect.eq(env.presenters.mermaid.timeout_ms, 25000)
+		expect.eq(env.presenters.mmd.preview, true)
+		expect.eq(env.presenters.mmd.timeout_ms, 25000)
+
+		-- Live streaming_preview update re-registers presenters with preview = false.
+		cfg.streaming_preview = false
+		env.emit_event("option/changed", { name = "plugins.mermaid.streaming_preview", value = false })
+		expect.eq(env.presenters.mermaid.preview, false)
+		expect.eq(env.presenters.mmd.preview, false)
+		expect.eq(env.presenters.mermaid.timeout_ms, 25000)
+
+		-- Next-op timeout_ms update updates both presenter deadline (timeout_ms + 10000) and subprocess timeout.
+		cfg.timeout_ms = 45000
+		env.emit_event("option/changed", { name = "plugins.mermaid.timeout_ms", value = 45000 })
+		expect.eq(env.presenters.mermaid.timeout_ms, 55000)
+		expect.eq(env.presenters.mmd.timeout_ms, 55000)
+		expect.eq(env.presenters.mermaid.preview, false)
+
+		local tool_res = env.tools.mermaid.execute({ source = "graph TD\nT1-->T2" }, { cancel = mare.task.token() })
+		expect.truthy(tool_res.details and tool_res.details.artifact)
+		expect.eq(env.proc_runs[#env.proc_runs].timeout_ms, 45000)
+
+		-- Live automatic = false unregisters presenters and flips status to off.
+		cfg.automatic = false
+		env.emit_event("option/changed", { name = "plugins.mermaid.automatic", value = false })
+		expect.eq(env.presenters.mermaid, nil)
+		expect.eq(env.presenters.mmd, nil)
+		env.commands.mermaid.run("status")
+		expect.truthy(env.notifications[#env.notifications].msg:find("auto=off", 1, true))
+
+		-- Live automatic = true re-registers presenters with latest streaming_preview and timeout_ms.
+		cfg.automatic = true
+		env.emit_event("option/changed", { name = "plugins.mermaid.automatic", value = true })
+		expect.truthy(env.presenters.mermaid and env.presenters.mmd)
+		expect.eq(env.presenters.mermaid.preview, false)
+		expect.eq(env.presenters.mermaid.timeout_ms, 55000)
+		expect.eq(env.presenters.mmd.preview, false)
+		expect.eq(env.presenters.mmd.timeout_ms, 55000)
+		expect.eq(env.presenter_count(), 2)
+	end)
+
+	it("avoids leaking parent effects across presenter rebuilds and serializes interleaved updates", function()
+		env = H.make_env({ async_plugin = true })
+		local _, cfg = H.apply_plugin(env)
+		expect.eq(env.presenter_count(), 2)
+		local baseline_effects = env.parent_effect_count()
+
+		-- Repeated live updates must not grow parent effects or leave duplicate stack entries.
+		for i = 1, 5 do
+			cfg.streaming_preview = (i % 2 == 0)
+			env.emit_event(
+				"option/changed",
+				{ name = "plugins.mermaid.streaming_preview", value = cfg.streaming_preview }
+			)
+			cfg.timeout_ms = 20000 + i * 1000
+			env.emit_event("option/changed", { name = "plugins.mermaid.timeout_ms", value = cfg.timeout_ms })
+			expect.eq(env.presenter_count(), 2)
+			expect.eq(env.parent_effect_count(), baseline_effects)
+		end
+
+		-- Interleaved option/changed arriving while a presenter registration is yielded
+		-- must converge to exactly 2 active registrations matching the latest config.
+		local paused_tx, paused_rx = mare.task.channel()
+		local gate_tx, gate_rx = mare.task.channel()
+		local armed_yield = true
+		env.set_presenter_hooks({
+			on_register = function(lang)
+				if armed_yield and lang == "mermaid" then
+					armed_yield = false
+					paused_tx:send(true)
+					gate_rx:recv()
+				end
+			end,
+		})
+
+		local first_done_tx, first_done_rx = mare.task.channel()
+		mare.task.spawn(function()
+			cfg.streaming_preview = true
+			env.emit_event("option/changed", { name = "plugins.mermaid.streaming_preview", value = true })
+			first_done_tx:send(true)
+		end)
+		expect.truthy(paused_rx:recv())
+
+		-- While the first rebuild is paused mid-registration, fire two interleaved updates.
+		cfg.streaming_preview = false
+		env.emit_event("option/changed", { name = "plugins.mermaid.streaming_preview", value = false })
+		cfg.timeout_ms = 75000
+		env.emit_event("option/changed", { name = "plugins.mermaid.timeout_ms", value = 75000 })
+
+		gate_tx:send(true)
+		first_done_rx:recv()
+
+		expect.eq(env.presenter_count(), 2)
+		expect.eq(env.parent_effect_count(), baseline_effects)
+		expect.eq(env.presenters.mermaid.preview, false)
+		expect.eq(env.presenters.mermaid.timeout_ms, 85000)
+		expect.eq(env.presenters.mmd.preview, false)
+		expect.eq(env.presenters.mmd.timeout_ms, 85000)
+
+		-- Disposing plugin tears down presenters and leaves zero parent effects.
+		env.dispose()
+		expect.eq(env.presenter_count(), 0)
+		expect.eq(env.parent_effect_count(), 0)
+	end)
+
+	it("handles child fiber registration failure and mid-registration dispose cleanly", function()
+		-- 1. Failed child fiber registration rolls back partial presenter and recovers on next update.
+		env = H.make_env({ async_plugin = true })
+		local _, cfg = H.apply_plugin(env)
+		expect.eq(env.presenter_count(), 2)
+		local baseline_effects = env.parent_effect_count()
+
+		local fail_second = true
+		env.set_presenter_hooks({
+			on_register = function(lang)
+				if fail_second and lang == "mmd" then
+					fail_second = false
+					error("simulated presenter registration failure", 0)
+				end
+			end,
+		})
+		cfg.timeout_ms = 31000
+		env.emit_event("option/changed", { name = "plugins.mermaid.timeout_ms", value = 31000 })
+		expect.eq(env.presenter_count(), 0)
+		expect.eq(env.parent_effect_count(), baseline_effects - 1)
+
+		-- Subsequent valid config update with same or updated values recovers to 2 active presenters.
+		cfg.timeout_ms = 32000
+		env.emit_event("option/changed", { name = "plugins.mermaid.timeout_ms", value = 32000 })
+		expect.eq(env.presenter_count(), 2)
+		expect.eq(env.parent_effect_count(), baseline_effects)
+		expect.eq(env.presenters.mermaid.timeout_ms, 42000)
+		env.dispose()
+		env.restore()
+
+		-- 2. Disposing parent plugin WHILE child fiber registration is yielded leaves 0 presenters & 0 effects.
+		env = H.make_env({ async_plugin = true })
+		local _, cfg2 = H.apply_plugin(env)
+		expect.eq(env.presenter_count(), 2)
+
+		local mid_tx, mid_rx = mare.task.channel()
+		local release_tx, release_rx = mare.task.channel()
+		local disp_enter_tx, disp_enter_rx = mare.task.channel()
+		local armed_mid = true
+		local armed_dispose_enter = true
+		env.set_presenter_hooks({
+			on_register = function(lang)
+				if armed_mid and lang == "mermaid" then
+					armed_mid = false
+					mid_tx:send(true)
+					release_rx:recv()
+				end
+			end,
+			on_dispose_enter = function(child_disposed)
+				if armed_dispose_enter then
+					armed_dispose_enter = false
+					disp_enter_tx:send({
+						child_disposed = child_disposed,
+						presenter_count = env.presenter_count(),
+					})
+				end
+			end,
+		})
+
+		local update_done = false
+		local update_tx, update_rx = mare.task.channel()
+		mare.task.spawn(function()
+			cfg2.streaming_preview = false
+			env.emit_event("option/changed", { name = "plugins.mermaid.streaming_preview", value = false })
+			update_done = true
+			update_tx:send(true)
+		end)
+		expect.truthy(mid_rx:recv())
+
+		-- Dispose parent while child fiber registration is paused mid-flight.
+		local disp_done = false
+		local disp_tx, disp_rx = mare.task.channel()
+		mare.task.spawn(function()
+			env.dispose()
+			disp_done = true
+			disp_tx:send(true)
+		end)
+		local enter_info = disp_enter_rx:recv()
+		expect.eq(enter_info.child_disposed, true)
+		expect.eq(enter_info.presenter_count, 0)
+		-- Both child registration and env.dispose() async future await remain blocked until release_tx unblocks:
+		expect.eq(update_done, false)
+		expect.eq(disp_done, false)
+
+		release_tx:send(true)
+		disp_rx:recv()
+		update_rx:recv()
+
+		expect.eq(disp_done, true)
+		expect.eq(update_done, true)
+		expect.eq(env.presenter_count(), 0)
+		expect.eq(env.parent_effect_count(), 0)
+
+		-- Also verify mid-registration disposal against real Cordis Fiber lifecycle (cordis.Context + plugin + dispose():await()).
+		local booted = require("mare_kernel.test").boot()
+		local cordis, host = booted.cordis, booted.host
+		local real_root = cordis.Context.new({ host = host })
+		local r_mid_tx, r_mid_rx = mare.task.channel()
+		local r_rel_f, r_rel_resolve = cordis.Future.withResolvers(host)
+		local r_enter_tx, r_enter_rx = mare.task.channel()
+		local active_presenters = {}
+		local mmd_registered = false
+		local real_plugin_fiber
+		real_plugin_fiber = cordis.await(real_root:use(function(pctx)
+			local child = pctx:plugin(cordis.async(function(sub)
+				pcall(function()
+					for _, lang in ipairs({ "mermaid", "mmd" }) do
+						sub:effect(function()
+							return function()
+								active_presenters[lang] = nil
+							end
+						end)
+						active_presenters[lang] = { lang = lang }
+						if lang == "mmd" then
+							mmd_registered = true
+						end
+						if lang == "mermaid" then
+							r_mid_tx:send(true)
+							cordis.await(r_rel_f)
+						end
+					end
+				end)
+			end))
+			pctx:effect(function()
+				return function()
+					local fut = child:dispose()
+					r_enter_tx:send({ state = child.state, uid = child.uid })
+					fut:await()
+				end
+			end)
+		end))
+		expect.truthy(r_mid_rx:recv())
+		local real_close_done = false
+		local r_close_tx, r_close_rx = mare.task.channel()
+		mare.task.spawn(function()
+			cordis.await(real_root:close())
+			real_close_done = true
+			r_close_tx:send(true)
+		end)
+		local entered = r_enter_rx:recv()
+		expect.eq(entered.state, cordis.FiberState.LOADING)
+		expect.eq(entered.uid, nil)
+		expect.eq(real_close_done, false)
+		r_rel_resolve(nil)
+		r_close_rx:recv()
+		expect.eq(real_close_done, true)
+		expect.eq(mmd_registered, false)
+		expect.eq(active_presenters.mermaid, nil)
+		expect.eq(active_presenters.mmd, nil)
+		expect.eq(real_plugin_fiber.state, cordis.FiberState.DISPOSED)
+		expect.eq(real_root.fiber.state, cordis.FiberState.DISPOSED)
+	end)
 end)

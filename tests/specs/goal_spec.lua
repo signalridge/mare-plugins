@@ -1367,4 +1367,636 @@ describe("goal", function()
 		expect.eq(state.get().id, "pre-compact-goal")
 		expect.eq(state.get().status, "active")
 	end)
+
+	it(
+		"suppresses plan_mode-unloaded warning on goal unload and host shutdown, but warns when plan_mode unloads while goal stays active",
+		function()
+			local function make_cordis_teardown_harness(opts)
+				opts = opts or {}
+				local ui_notices = {}
+				mare.ui.notify = function(msg, level)
+					ui_notices[#ui_notices + 1] = { msg = msg, level = level }
+				end
+				local plan_up = true
+				local pm_state = { active = true, pending = false }
+				local plan_svc = {
+					active = function()
+						return pm_state.active
+					end,
+					state = function()
+						return pm_state
+					end,
+				}
+				local listeners = {}
+				local parent_disposables = {}
+				local child_disposables = {}
+				local spawned_tasks = {}
+				local reload_active = false
+				local reload_gate = nil
+				local barrier_entered_tx, barrier_entered_rx = mare.task.channel()
+				local kernel_svc = {
+					reload_barrier = function()
+						if reload_active and reload_gate then
+							barrier_entered_tx:send(true)
+							reload_gate:wait()
+						end
+					end,
+				}
+				local g_services = {}
+				local g_records = {}
+				local g_ctx
+				g_ctx = {
+					session = {
+						info = function()
+							return {
+								session_id = "s-unload",
+								session_epoch = "e1",
+								ephemeral = false,
+								readonly = false,
+								unstable = false,
+							}
+						end,
+						available = function()
+							return true
+						end,
+						list_records = function()
+							return { data = g_records }
+						end,
+						add_record = function(_, _, value)
+							g_records[#g_records + 1] = value
+							return { durable = true }
+						end,
+					},
+					agent = {
+						get = function()
+							return { busy = false, queued = 0 }
+						end,
+						prompt = function()
+							return { status = "started", turn_id = "t-u1" }
+						end,
+						cancel = function() end,
+						register_activity = function() end,
+					},
+					context = { invalidate = function() end, section = function() end },
+					ui = { invalidate = function() end },
+					commands = { register = function() end },
+					tools = { register = function() end },
+					policy = { voter = function() end },
+					bus = { emit = function() end },
+					on = function(_, name, fn)
+						listeners[name] = listeners[name] or {}
+						listeners[name][#listeners[name] + 1] = fn
+					end,
+					provide = function(_, name, svc)
+						g_services[name] = svc
+					end,
+					after = function()
+						return { cancel = function() end }
+					end,
+					spawn = function(self, fn, ...)
+						local args = table.pack(...)
+						local handle = mare.task.spawn(function()
+							fn(table.unpack(args, 1, args.n))
+						end)
+						spawned_tasks[#spawned_tasks + 1] = handle
+						-- Mirror mare_kernel/plugins/task.lua: fiber owns task and aborts on unload.
+						self:effect(function()
+							return function()
+								if
+									handle
+									and type(handle.done) == "function"
+									and not handle:done()
+									and type(handle.abort) == "function"
+								then
+									pcall(handle.abort, handle)
+								end
+							end
+						end)
+						return handle
+					end,
+					get = function(_, name)
+						if name == "plan_mode" and plan_up then
+							return plan_svc
+						end
+						if name == "kernel" then
+							return kernel_svc
+						end
+						return nil
+					end,
+					effect = function(_, setup)
+						parent_disposables[#parent_disposables + 1] = setup()
+					end,
+					inject = function(self, names, fn)
+						local child_scope
+						child_scope = {
+							plan_mode = plan_svc,
+							get = function(_, name)
+								return self:get(name)
+							end,
+							effect = function(_, setup)
+								child_disposables[#child_disposables + 1] = setup()
+							end,
+						}
+						-- Parent fiber owns the child fiber disposer; when parent unloads,
+						-- child disposer schedules child effects concurrently in reverse order.
+						parent_disposables[#parent_disposables + 1] = function()
+							local list = child_disposables
+							child_disposables = {}
+							local done_tx, done_rx = mare.task.channel()
+							local pending = #list
+							if pending == 0 then
+								return
+							end
+							for i = #list, 1, -1 do
+								local d = list[i]
+								mare.task.spawn(function()
+									if type(d) == "function" then
+										d()
+									end
+									pending = pending - 1
+									if pending == 0 then
+										done_tx:send(true)
+									end
+								end)
+							end
+							done_rx:recv()
+						end
+						fn(child_scope)
+					end,
+				}
+				plugin.apply(g_ctx, { default_max_rounds = 256, blocked_after_consecutive_rounds = 3 })
+				local function fire(name, ev)
+					for _, fn in ipairs(listeners[name] or {}) do
+						fn(ev)
+					end
+				end
+				local function wait_owned_tasks()
+					for _, h in ipairs(spawned_tasks) do
+						if h and type(h.done) == "function" and not h:done() and type(h.wait) == "function" then
+							pcall(h.wait, h)
+						end
+					end
+				end
+				local function unload_parent_cordis_order()
+					local list = parent_disposables
+					parent_disposables = {}
+					local indices = {}
+					if opts.forward_order then
+						for i = 1, #list do
+							indices[#indices + 1] = i
+						end
+					else
+						for i = #list, 1, -1 do
+							indices[#indices + 1] = i
+						end
+					end
+					local done_tx, done_rx = mare.task.channel()
+					local pending = #indices
+					for _, idx in ipairs(indices) do
+						local d = list[idx]
+						mare.task.spawn(function()
+							if type(d) == "function" then
+								d()
+							end
+							pending = pending - 1
+							if pending == 0 then
+								done_tx:send(true)
+							end
+						end)
+					end
+					if pending > 0 then
+						done_rx:recv()
+					end
+				end
+				local function unload_plan_mode(skip_wait)
+					plan_up = false
+					local list = child_disposables
+					child_disposables = {}
+					for i = #list, 1, -1 do
+						if type(list[i]) == "function" then
+							list[i]()
+						end
+					end
+					if not skip_wait then
+						wait_owned_tasks()
+					end
+				end
+				local function forced_root_close()
+					-- Mirror Cordis root:close(): plan-mode and goal fibers unload concurrently
+					-- without pre-aborting owned tasks beforehand.
+					local done1_tx, done1_rx = mare.task.channel()
+					local done2_tx, done2_rx = mare.task.channel()
+					mare.task.spawn(function()
+						unload_plan_mode(true)
+						done1_tx:send(true)
+					end)
+					mare.task.spawn(function()
+						unload_parent_cordis_order()
+						done2_tx:send(true)
+					end)
+					done1_rx:recv()
+					done2_rx:recv()
+					wait_owned_tasks()
+				end
+				local function begin_reload()
+					reload_active = true
+					reload_gate = mare.task.token()
+				end
+				local function end_reload(skip_wait)
+					reload_active = false
+					if reload_gate then
+						reload_gate:cancel()
+						reload_gate = nil
+					end
+					if not skip_wait then
+						wait_owned_tasks()
+					end
+				end
+				local function reattach_plan_mode()
+					plan_up = true
+					-- Re-run the plan_mode inject follower as Cordis does when plan_mode restarts.
+					g_ctx:inject({ "plan_mode" }, function() end)
+				end
+				return {
+					ctx = g_ctx,
+					goals = g_services.goals,
+					ui_notices = ui_notices,
+					fire = fire,
+					unload_parent = unload_parent_cordis_order,
+					unload_plan_mode = unload_plan_mode,
+					forced_root_close = forced_root_close,
+					begin_reload = begin_reload,
+					end_reload = end_reload,
+					wait_barrier_entered = function(timeout_ms)
+						local res_tx, res_rx = mare.task.channel()
+						local done = false
+						local waiter = mare.task.spawn(function()
+							local ok, val = pcall(barrier_entered_rx.recv, barrier_entered_rx)
+							if not done then
+								done = true
+								res_tx:send(ok and val or false)
+							end
+						end)
+						local timer = mare.task.spawn(function()
+							mare.task.sleep(timeout_ms or 2000)
+							if not done then
+								done = true
+								pcall(waiter.abort, waiter)
+								res_tx:send(false)
+							end
+						end)
+						local val = res_rx:recv()
+						pcall(timer.abort, timer)
+						return val
+					end,
+					set_plan_up = function(v)
+						plan_up = v
+					end,
+					reattach_plan_mode = reattach_plan_mode,
+					wait_owned_tasks = wait_owned_tasks,
+				}
+			end
+
+			-- 1. Unloading/reloading goal itself while plan_mode is active must NOT emit warning.
+			local h_reverse = make_cordis_teardown_harness({ forward_order = false })
+			h_reverse.goals:create(nil, "Goal unload reverse order")
+			h_reverse.unload_parent()
+			expect.eq(#h_reverse.ui_notices, 0)
+
+			-- Also verify forward parent disposer ordering does not race into a false warning.
+			local h_forward = make_cordis_teardown_harness({ forward_order = true })
+			h_forward.goals:create(nil, "Goal unload forward order")
+			h_forward.unload_parent()
+			expect.eq(#h_forward.ui_notices, 0)
+
+			-- 2. Full /reload where plan-mode unloads BEFORE goal must enter reload_barrier and NOT emit warning.
+			local h_full_reload = make_cordis_teardown_harness()
+			h_full_reload.goals:create(nil, "Full reload")
+			h_full_reload.begin_reload()
+			h_full_reload.unload_plan_mode(true)
+			expect.truthy(h_full_reload.wait_barrier_entered())
+			h_full_reload.unload_parent()
+			h_full_reload.end_reload()
+			expect.eq(#h_full_reload.ui_notices, 0)
+
+			-- 3. Single plan-mode reload where plan-mode restarts before reload_barrier releases must NOT emit warning.
+			local h_pm_reload = make_cordis_teardown_harness()
+			h_pm_reload.goals:create(nil, "Plan mode reload")
+			h_pm_reload.begin_reload()
+			h_pm_reload.unload_plan_mode(true)
+			expect.truthy(h_pm_reload.wait_barrier_entered())
+			h_pm_reload.set_plan_up(true)
+			h_pm_reload.end_reload()
+			expect.eq(#h_pm_reload.ui_notices, 0)
+
+			-- 4. Host shutdown (both normal app/shutdown and timed-out app/shutdown + concurrent root:close) must NOT emit warning.
+			local h_shutdown = make_cordis_teardown_harness()
+			h_shutdown.goals:create(nil, "Host shutdown")
+			h_shutdown.fire("app/shutdown")
+			h_shutdown.unload_plan_mode()
+			expect.eq(#h_shutdown.ui_notices, 0)
+
+			local h_shutdown_timeout = make_cordis_teardown_harness()
+			h_shutdown_timeout.goals:create(nil, "Host shutdown timeout")
+			h_shutdown_timeout.forced_root_close()
+			expect.eq(#h_shutdown_timeout.ui_notices, 0)
+
+			-- 5. Unloading/disabling plan_mode while goal remains active and plan_mode is active MUST emit warning.
+			local h_pm_unload = make_cordis_teardown_harness()
+			h_pm_unload.goals:create(nil, "Plan mode unloaded while active")
+			h_pm_unload.unload_plan_mode()
+			expect.eq(#h_pm_unload.ui_notices, 1)
+			expect.eq(h_pm_unload.ui_notices[1].level, "warning")
+			expect.truthy(h_pm_unload.ui_notices[1].msg:find("plan_mode was unloaded while active", 1, true))
+			expect.eq(h_pm_unload.goals:get().goal.activation, "disarmed")
+
+			local h_pm_disabled = make_cordis_teardown_harness()
+			h_pm_disabled.goals:create(nil, "Plan mode disabled via config")
+			h_pm_disabled.begin_reload()
+			h_pm_disabled.unload_plan_mode(true)
+			expect.truthy(h_pm_disabled.wait_barrier_entered())
+			h_pm_disabled.end_reload()
+			expect.eq(#h_pm_disabled.ui_notices, 1)
+			expect.eq(h_pm_disabled.ui_notices[1].level, "warning")
+			expect.truthy(h_pm_disabled.ui_notices[1].msg:find("plan_mode was unloaded while active", 1, true))
+
+			-- 6. Real Cordis lifecycle verification: isolated cordis.Context + TaskService + real root:close().
+			local booted = require("mare_kernel.test").boot()
+			local cordis, host = booted.cordis, booted.host
+			local task_prims = {
+				owner = {
+					current = function()
+						return nil
+					end,
+					enter = function(_, fn, ...)
+						return fn(...)
+					end,
+				},
+			}
+			local function mount_real_cordis_goal(session_id, on_barrier_wait, on_notify)
+				local r_root = cordis.Context.new({ host = host })
+				local records = {}
+				cordis.await(r_root:use(require("mare_kernel.plugins.task"), { prims = task_prims }))
+				cordis.await(r_root:use(function(s_ctx)
+					s_ctx:provide("session", {
+						info = function()
+							return {
+								session_id = session_id,
+								session_epoch = "e1",
+								ephemeral = false,
+								readonly = false,
+								unstable = false,
+							}
+						end,
+						available = function()
+							return true
+						end,
+						list_records = function()
+							return { data = records }
+						end,
+						add_record = function(_, _, value)
+							records[#records + 1] = value
+							return { durable = true }
+						end,
+					})
+					s_ctx:provide("agent", {
+						get = function()
+							return { busy = false, queued = 0 }
+						end,
+						prompt = function()
+							return { status = "started", turn_id = "t-" .. session_id }
+						end,
+						cancel = function() end,
+						register_activity = function() end,
+					})
+					s_ctx:provide("context", { invalidate = function() end, section = function() end })
+					s_ctx:provide("ui", { invalidate = function() end })
+					s_ctx:provide("commands", { register = function() end })
+					s_ctx:provide("tools", { register = function() end })
+					s_ctx:provide("policy", { voter = function() end })
+					s_ctx:provide("bus", { emit = function() end })
+					s_ctx:provide("kernel", {
+						reload_barrier = function()
+							if on_barrier_wait then
+								on_barrier_wait()
+							end
+						end,
+					})
+				end))
+				local pm_fiber = cordis.await(r_root:use(function(p_ctx)
+					p_ctx:provide("plan_mode", {
+						active = function()
+							return true
+						end,
+						state = function()
+							return { active = true, pending = false }
+						end,
+					})
+				end))
+				mare.ui.notify = on_notify
+				local g_runtime = nil
+				local g_fiber = cordis.await(r_root:inject(plugin.inject, function(g_ctx)
+					local cfg = { default_max_rounds = 256, blocked_after_consecutive_rounds = 3 }
+					local pol = require("goal.policy").render(cfg.blocked_after_consecutive_rounds)
+					local store = require("goal.state")(g_ctx)
+					local serial = require("goal.queue")(function() end)
+					g_runtime = require("goal.runtime")(g_ctx, store, serial, pol, cfg)
+					require("goal.interface")(g_ctx, store, g_runtime, pol, cfg)
+					g_runtime.restore()
+					require("goal.activity")(g_ctx, g_runtime)
+				end))
+				return {
+					root = r_root,
+					pm_fiber = pm_fiber,
+					goal_fiber = g_fiber,
+					runtime = g_runtime,
+				}
+			end
+
+			local real_notices = {}
+			local real1 = mount_real_cordis_goal("s-real-cordis", nil, function(msg, level)
+				real_notices[#real_notices + 1] = { msg = msg, level = level }
+			end)
+			local g1, err1 = real1.runtime.create("Real Cordis root close")
+			expect.eq(err1, nil)
+			expect.truthy(g1)
+			-- Real Cordis root:close() tears down fibers & aborts TaskService tasks without app/shutdown: 0 warnings.
+			cordis.await(real1.root:close())
+			expect.eq(#real_notices, 0)
+			expect.eq(real1.goal_fiber.state, cordis.FiberState.DISPOSED)
+			expect.eq(real1.pm_fiber.state, cordis.FiberState.DISPOSED)
+			expect.eq(real1.root.fiber.state, cordis.FiberState.DISPOSED)
+
+			-- Also verify single plan_mode fiber disposal via real Cordis while goal stays ACTIVE + barrier opens -> 1 warning.
+			local real_notices2 = {}
+			local real_reload_gate2 = mare.task.token()
+			local real_barrier_tx2, real_barrier_rx2 = mare.task.channel()
+			local notice_tx2, notice_rx2 = mare.task.channel()
+			local real2 = mount_real_cordis_goal("s-real-cordis-2", function()
+				real_barrier_tx2:send(true)
+				real_reload_gate2:wait()
+			end, function(msg, level)
+				real_notices2[#real_notices2 + 1] = { msg = msg, level = level }
+				notice_tx2:send(true)
+			end)
+			local g2, err2 = real2.runtime.create("Real Cordis single pm unload")
+			expect.eq(err2, nil)
+			expect.truthy(g2)
+			cordis.await(real2.pm_fiber:dispose())
+			expect.truthy(real_barrier_rx2:recv())
+			real_reload_gate2:cancel()
+			expect.truthy(notice_rx2:recv())
+			expect.eq(#real_notices2, 1)
+			expect.eq(real_notices2[1].level, "warning")
+			expect.truthy(real_notices2[1].msg:find("plan_mode was unloaded while active", 1, true))
+			expect.eq(real2.goal_fiber.state, cordis.FiberState.ACTIVE)
+			cordis.await(real2.root:close())
+		end
+	)
+
+	it(
+		"keeps update_goal, goal:state context section, and audit prompt in sync when blocked_after_consecutive_rounds updates",
+		function()
+			local listeners, prompts, g_tools, g_sections = {}, {}, {}, {}
+			local g_services = {}
+			local g_records = {}
+			local agent_busy = false
+			local cached_prompt = nil
+			local invalidate_calls = 0
+			local g_ctx = {
+				session = {
+					info = function()
+						return {
+							session_id = "s-policy",
+							session_epoch = "e1",
+							ephemeral = false,
+							readonly = false,
+							unstable = false,
+						}
+					end,
+					available = function()
+						return true
+					end,
+					list_records = function()
+						return { data = g_records }
+					end,
+					add_record = function(_, _, value)
+						g_records[#g_records + 1] = value
+						return { durable = true }
+					end,
+				},
+				agent = {
+					get = function()
+						return { busy = agent_busy, queued = 0 }
+					end,
+					list_queue = function()
+						return { data = {} }
+					end,
+					prompt = function(_, text)
+						agent_busy = true
+						prompts[#prompts + 1] = text
+						return { status = "started", turn_id = "auto-pol-" .. #prompts }
+					end,
+					cancel = function() end,
+					register_activity = function() end,
+				},
+				context = {
+					invalidate = function()
+						invalidate_calls = invalidate_calls + 1
+						cached_prompt = nil
+					end,
+					section = function(_, spec)
+						g_sections[spec.name] = spec
+					end,
+					system_prompt = function(_, model, agent)
+						local key = (model and model.ref or "") .. "|" .. (agent or "")
+						if cached_prompt and cached_prompt.key == key then
+							return cached_prompt.text
+						end
+						local text = g_sections["goal:state"].text() or ""
+						cached_prompt = { key = key, text = text }
+						return text
+					end,
+				},
+				ui = { invalidate = function() end },
+				commands = { register = function() end },
+				tools = {
+					register = function(_, name, spec)
+						g_tools[name] = spec
+						return function()
+							if g_tools[name] == spec then
+								g_tools[name] = nil
+							end
+						end
+					end,
+				},
+				policy = { voter = function() end },
+				bus = { emit = function() end },
+				on = function(_, name, fn)
+					listeners[name] = listeners[name] or {}
+					listeners[name][#listeners[name] + 1] = fn
+				end,
+				provide = function(_, name, svc)
+					g_services[name] = svc
+				end,
+				after = function()
+					return { cancel = function() end }
+				end,
+				effect = function() end,
+				inject = function() end,
+			}
+			local function fire(name, ev)
+				for _, fn in ipairs(listeners[name] or {}) do
+					fn(ev)
+				end
+			end
+
+			local cfg = { default_max_rounds = 256, blocked_after_consecutive_rounds = 3 }
+			plugin.apply(g_ctx, cfg)
+			local goals = assert(g_services.goals)
+			fire("app/ready")
+			goals:create(nil, "Policy sync objective")
+
+			expect.truthy(g_tools.update_goal.description:find("3 consecutive automatic goal rounds", 1, true))
+			expect.truthy(g_sections["goal:state"].text():find("3 consecutive automatic goal rounds", 1, true))
+			expect.truthy(
+				g_ctx.context:system_prompt({ ref = "faux/echo" }):find("3 consecutive automatic goal rounds", 1, true)
+			)
+			expect.eq(#prompts, 1)
+			expect.truthy(prompts[1]:find("3 consecutive automatic goal rounds", 1, true))
+
+			-- Finish round 1 so another automatic turn can be kicked.
+			fire("turn/started", { turn_id = "auto-pol-1", trigger = "prompt", source = "goal" })
+			fire("step/started", { request_id = "req-pol-1" })
+			fire("item/completed", {
+				item = {
+					type = "message",
+					message = { role = "assistant", content = { { type = "text", text = "working" } } },
+				},
+			})
+			fire("turn/completed", { turn_id = "auto-pol-1", status = "completed", termination_reason = "completed" })
+			expect.eq(goals:get().fault, nil)
+			expect.eq(goals:get().goal.activation, "armed")
+
+			-- Update blocked_after_consecutive_rounds on the running instance.
+			local inv_before = invalidate_calls
+			cfg.blocked_after_consecutive_rounds = 5
+			fire("option/changed", { name = "plugins.goal.blocked_after_consecutive_rounds", value = 5 })
+
+			expect.truthy(invalidate_calls > inv_before)
+			expect.truthy(g_tools.update_goal.description:find("5 consecutive automatic goal rounds", 1, true))
+			expect.falsy(g_tools.update_goal.description:find("3 consecutive automatic goal rounds", 1, true))
+			expect.truthy(g_sections["goal:state"].text():find("5 consecutive automatic goal rounds", 1, true))
+			expect.falsy(g_sections["goal:state"].text():find("3 consecutive automatic goal rounds", 1, true))
+			local refreshed_prompt = g_ctx.context:system_prompt({ ref = "faux/echo" })
+			expect.truthy(refreshed_prompt:find("5 consecutive automatic goal rounds", 1, true))
+			expect.falsy(refreshed_prompt:find("3 consecutive automatic goal rounds", 1, true))
+
+			agent_busy = false
+			fire("agent/settled", { busy = false })
+			expect.eq(#prompts, 2)
+			expect.truthy(prompts[2]:find("5 consecutive automatic goal rounds", 1, true))
+			expect.falsy(prompts[2]:find("3 consecutive automatic goal rounds", 1, true))
+		end
+	)
 end)

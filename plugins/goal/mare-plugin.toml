@@ -25,5 +25,6 @@ hooks = [
     "plan-mode/changed",
     "app/shutdown",
     "goal/changed",
+    "option/changed",
 ]
 services = ["goals"]

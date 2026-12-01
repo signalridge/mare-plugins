@@ -119,7 +119,7 @@ return function(ctx, store, serial, policy, cfg)
 						return
 					end
 				end
-				local prompt = policy.audit
+				local prompt = (M.sync_policy() or policy.audit)
 					.. "\nGoal turn "
 					.. tostring(g.audit_rounds + 1)
 					.. " (audit epoch "
@@ -689,7 +689,29 @@ return function(ctx, store, serial, policy, cfg)
 			M.kick()
 		end
 	end)
+	function M.sync_policy()
+		if
+			cfg
+			and cfg.blocked_after_consecutive_rounds ~= nil
+			and policy.threshold ~= cfg.blocked_after_consecutive_rounds
+		then
+			require("goal.policy").render(cfg.blocked_after_consecutive_rounds, policy)
+			if ctx.context and require("mare_lib").callable(ctx.context.invalidate) then
+				pcall(ctx.context.invalidate, ctx.context)
+			end
+		end
+		return policy.audit
+	end
+	local plan_teardown_epoch = 0
+	local function mark_disposed()
+		M.disposed = true
+		M.stopped = true
+	end
+	ctx:effect(function()
+		return mark_disposed
+	end)
 	ctx:inject({ "plan_mode" }, function(scope)
+		plan_teardown_epoch = plan_teardown_epoch + 1
 		local ok, state = pcall(scope.plan_mode.state, scope.plan_mode)
 		if ok and type(state) == "table" then
 			M.plan = plan_state_gated(state)
@@ -701,14 +723,54 @@ return function(ctx, store, serial, policy, cfg)
 		end
 		scope:effect(function()
 			return function()
-				if M.plan then
-					M.plan = true
+				plan_teardown_epoch = plan_teardown_epoch + 1
+				local epoch = plan_teardown_epoch
+				local lib = require("mare_lib")
+				local function plan_still_up()
+					if not lib.callable(ctx.get) then
+						return false
+					end
+					local ok_pm, pm_svc = pcall(ctx.get, ctx, "plan_mode")
+					return ok_pm and pm_svc ~= nil
+				end
+				if not M.plan then
+					M.plan = false
+					return
+				end
+				if M.disposed or M.host_shutdown or plan_still_up() then
+					return
+				end
+				M.plan = true
+				local function maybe_warn()
+					if
+						plan_teardown_epoch ~= epoch
+						or M.disposed
+						or M.host_shutdown
+						or not M.plan
+						or plan_still_up()
+					then
+						return
+					end
 					mare.ui.notify(
 						"Goal continuation remains paused because plan_mode was unloaded while active.",
 						"warning"
 					)
+				end
+				if lib.callable(ctx.spawn) then
+					pcall(ctx.spawn, ctx, function()
+						if lib.callable(ctx.get) then
+							local ok_k, kernel = pcall(ctx.get, ctx, "kernel")
+							if ok_k and kernel and lib.callable(kernel.reload_barrier) then
+								pcall(kernel.reload_barrier, kernel)
+							end
+						end
+						if mare and mare.task and type(mare.task.sleep) == "function" then
+							mare.task.sleep(0)
+						end
+						maybe_warn()
+					end)
 				else
-					M.plan = false
+					maybe_warn()
 				end
 			end
 		end)
@@ -720,8 +782,7 @@ return function(ctx, store, serial, policy, cfg)
 	end)
 	ctx:effect(function()
 		return function()
-			M.disposed = true
-			M.stopped = true
+			mark_disposed()
 			local run = M.run or M.pending_turn
 			if run and run.automatic and store.same(run.owner, store.owner()) then
 				ctx.agent:cancel({ turn_id = run.turn_id, clear_queue = false, reason = "disposed" })
