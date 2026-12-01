@@ -88,7 +88,19 @@ return function(cmd, payload, env, operation)
 		end
 	end
 	local spill_path = can_spill_to_file() and spill.new_path() or nil
-	local result = mare.proc.run({
+	local function clear_active_spill()
+		if type(operation) == "table" then
+			operation.spill_path = nil
+		end
+	end
+	local function discard_spill()
+		spill.remove(spill_path)
+		clear_active_spill()
+	end
+	if type(operation) == "table" and spill_path then
+		operation.spill_path = spill_path
+	end
+	local ok_run, result = pcall(mare.proc.run, {
 		cmd = program,
 		args = args,
 		cwd = payload.cwd,
@@ -102,24 +114,28 @@ return function(cmd, payload, env, operation)
 		stderr = "pipe",
 		sandbox = "current",
 	})
+	if not ok_run then
+		discard_spill()
+		error(result, 0)
+	end
 	if result.timed_out or result.cancelled or result.signal then
-		spill.remove(spill_path)
+		discard_spill()
 		error("hook timed out, cancelled or signalled", 0)
 	end
 	if result.sandbox_failed or result.denial or result.sandbox_denied then
-		spill.remove(spill_path)
+		discard_spill()
 		error("hook sandbox refused execution", 0)
 	end
 	local stdout, saved_spill = result.stdout, nil
 	if result.dropped and result.dropped ~= 0 then
 		local full = read_spill_file(spill_path)
 		if full and #full <= MAX_PIPE_OUTPUT_BYTES and full == result.stdout then
-			spill.remove(spill_path)
+			discard_spill()
 		elseif not full and result.stdout == "" and #(result.stderr or "") >= 512 * 1024 then
-			spill.remove(spill_path)
+			discard_spill()
 		else
 			if not full then
-				spill.remove(spill_path)
+				discard_spill()
 				error("hook output exceeded 1MiB", 0)
 			end
 			saved_spill = spill_path
@@ -131,16 +147,18 @@ return function(cmd, payload, env, operation)
 			end
 			if is_json then
 				stdout = full
-				spill.remove(spill_path)
+				discard_spill()
 				saved_spill = nil
 			elseif cmd.event == "SessionStart" or cmd.event == "UserPromptSubmit" then
 				stdout = spill.preview(full, spill_path, 8192)
+				clear_active_spill()
 			else
+				clear_active_spill()
 				error("hook output exceeded 1MiB (saved to " .. spill_path .. ")", 0)
 			end
 		end
 	else
-		spill.remove(spill_path)
+		discard_spill()
 	end
 	local stderr = result.stderr:gsub("%s+", " "):match("^%s*(.-)%s*$")
 	stderr = stderr:sub(1, (utf8.offset(stderr, cmd.stderr_limit + 1) or (#stderr + 1)) - 1)

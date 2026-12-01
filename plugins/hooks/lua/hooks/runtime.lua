@@ -62,6 +62,10 @@ local session_owner = require("hooks.session_owner")
 local MAX_CONCURRENT_ASYNC_HOOKS = 8
 local MAX_QUEUED_ASYNC_HOOKS = 64
 local MAX_QUEUED_ASYNC_BYTES = 4 * 1024 * 1024
+local ASYNC_SHUTDOWN_DRAIN_MS = 2700
+local ASYNC_CANCEL_GRACE_MS = 500
+local ASYNC_ABORT_REAP_MS = 200
+local ASYNC_DISPATCHER_REAP_MS = 100
 
 return function(ctx, commands, turn, state)
 	local active_runs, recent_runs, replayed_runs = {}, {}, {}
@@ -77,6 +81,7 @@ return function(ctx, commands, turn, state)
 	local dispatcher_woken = false
 	local async_tasks = {}
 	local async_tx, async_rx, dispatcher_task
+	local drain_tx, drain_rx
 	local async_initialized = false
 	local active_command_set = {}
 	for _, cmd in ipairs(commands) do
@@ -252,57 +257,135 @@ return function(ctx, commands, turn, state)
 		end
 	end) -- session/loaded: the session's own records are ready.
 
+	local function is_handle_done(handle)
+		return handle ~= nil and type(handle.done) == "function" and select(2, pcall(handle.done, handle)) == true
+	end
+
+	local function is_item_done(item)
+		if type(item) ~= "table" then
+			return false
+		end
+		if item.task and type(item.task.done) == "function" then
+			return is_handle_done(item.task)
+		end
+		return item.job and item.job.worker_done == true or false
+	end
+
+	local function collect_unfinished(items)
+		local unfinished = {}
+		for _, item in ipairs(items) do
+			if not is_item_done(item) then
+				unfinished[#unfinished + 1] = item
+			end
+		end
+		return unfinished
+	end
+
+	-- Stage 1 (drain) and stage 2 (cancel grace) avoid TaskHandle:wait(), which consumes
+	-- result_rx/JoinHandle across timed-out calls; stage 3 uses at most one wait() plus done()
+	-- checks so stragglers are still genuinely reaped after earlier timeouts.
+	local function wait_until_settled(items, timeout_ms, allow_unbounded, allow_task_wait_once)
+		if #items == 0 then
+			return
+		end
+		local function wait_all()
+			if allow_task_wait_once then
+				for _, item in ipairs(items) do
+					if not is_item_done(item) and type(item.task.wait) == "function" then
+						pcall(item.task.wait, item.task)
+					end
+				end
+			end
+			while true do
+				local unfinished = collect_unfinished(items)
+				if #unfinished == 0 then
+					return
+				end
+				local any_worker_done = false
+				for _, item in ipairs(unfinished) do
+					if item.job and item.job.worker_done then
+						any_worker_done = true
+						break
+					end
+				end
+				if any_worker_done then
+					if mare.task and type(mare.task.sleep) == "function" then
+						mare.task.sleep(1)
+					elseif mare.task and type(mare.task.yield) == "function" then
+						mare.task.yield()
+					else
+						return
+					end
+				elseif not allow_task_wait_once and drain_rx and type(drain_rx.recv) == "function" then
+					drain_rx:recv()
+				elseif mare.task and type(mare.task.sleep) == "function" then
+					mare.task.sleep(5)
+				else
+					return
+				end
+			end
+		end
+		if mare.task and type(mare.task.timeout) == "function" then
+			pcall(mare.task.timeout, timeout_ms, wait_all)
+		elseif allow_unbounded then
+			wait_all()
+		end
+	end
+
 	local function cleanup_async_tasks(wait_drain)
 		disposed = true
 		async_queue = {}
 		async_head, async_tail = 1, 0
 		async_queued_count, async_queued_bytes = 0, 0
 		dispatcher_woken = false
+		if async_tx and type(async_tx.send) == "function" then
+			pcall(async_tx.send, async_tx, false)
+		end
+		local pending = {}
+		for task, job in pairs(async_tasks) do
+			pending[#pending + 1] = { task = task, job = type(job) == "table" and job or nil }
+		end
+		if wait_drain and #pending > 0 and mare.task and type(mare.task.channel) == "function" then
+			drain_tx, drain_rx = mare.task.channel()
+		end
+		if wait_drain and #pending > 0 then
+			wait_until_settled(pending, ASYNC_SHUTDOWN_DRAIN_MS, true, false)
+		end
 		if session_token then
 			pcall(session_token.cancel, session_token)
 		end
 		if lifetime then
 			pcall(lifetime.cancel, lifetime)
 		end
-		if async_tx and type(async_tx.send) == "function" then
-			pcall(async_tx.send, async_tx, false)
+		local remaining = collect_unfinished(pending)
+		if wait_drain and #remaining > 0 then
+			wait_until_settled(remaining, ASYNC_CANCEL_GRACE_MS, false, false)
+			remaining = collect_unfinished(remaining)
 		end
-		local pending_tasks = {}
-		for task in pairs(async_tasks) do
-			pending_tasks[#pending_tasks + 1] = task
-		end
-		if wait_drain and #pending_tasks > 0 then
-			local function wait_all()
-				for _, task in ipairs(pending_tasks) do
-					if type(task.wait) == "function" then
-						pcall(task.wait, task)
-					end
-				end
-			end
-			if mare.task and type(mare.task.timeout) == "function" then
-				pcall(mare.task.timeout, 3500, wait_all)
-			else
-				wait_all()
+		local aborted = {}
+		for _, item in ipairs(remaining) do
+			if not is_item_done(item) and type(item.task.abort) == "function" then
+				pcall(item.task.abort, item.task)
+				aborted[#aborted + 1] = item
 			end
 		end
-		for _, task in ipairs(pending_tasks) do
-			local is_done = type(task.done) == "function" and select(2, pcall(task.done, task))
-			if not is_done and type(task.abort) == "function" then
-				pcall(task.abort, task)
+		if wait_drain and #aborted > 0 then
+			wait_until_settled(aborted, ASYNC_ABORT_REAP_MS, false, true)
+		end
+		drain_tx, drain_rx = nil, nil
+		for _, item in ipairs(pending) do
+			async_tasks[item.task] = nil
+			local spill_path = item.job and item.job.op and item.job.op.spill_path
+			if spill_path then
+				spill.remove(spill_path)
+				item.job.op.spill_path = nil
 			end
-			async_tasks[task] = nil
 		end
 		if dispatcher_task then
-			if wait_drain and type(dispatcher_task.wait) == "function" then
-				if mare.task and type(mare.task.timeout) == "function" then
-					pcall(mare.task.timeout, 200, dispatcher_task.wait, dispatcher_task)
-				else
-					pcall(dispatcher_task.wait, dispatcher_task)
-				end
+			if wait_drain and not is_handle_done(dispatcher_task) then
+				wait_until_settled({ { task = dispatcher_task } }, ASYNC_DISPATCHER_REAP_MS, true, true)
 			end
-			local is_done = type(dispatcher_task.done) == "function"
-				and select(2, pcall(dispatcher_task.done, dispatcher_task))
-			if not is_done and type(dispatcher_task.abort) == "function" then
+			if not is_handle_done(dispatcher_task) and type(dispatcher_task.abort) == "function" then
 				pcall(dispatcher_task.abort, dispatcher_task)
 			end
 			dispatcher_task = nil
@@ -315,8 +398,8 @@ return function(ctx, commands, turn, state)
 	end
 
 	-- one effect drains the async hooks when the plugin unloads (shutdown or reload): unload runs
-	-- after every app/shutdown listener returned, and the drain is capped (3500 ms in
-	-- cleanup_async_tasks), so background work cannot hold shutdown indefinitely.
+	-- after every app/shutdown listener returned, keeping drain (2700 ms) + cancel grace (500 ms)
+	-- + abort reap (200 ms) + dispatcher reap (100 ms) = 3500 ms within host shutdown_grace_ms (4000 ms).
 	ctx:effect(function()
 		return function()
 			cleanup_async_tasks(true)
@@ -427,7 +510,8 @@ return function(ctx, commands, turn, state)
 			started_at = started_at,
 		}
 		refresh_working()
-		local job_op = job.cancel_token and { cancel = job.cancel_token } or nil
+		local job_op = { cancel = job.cancel_token }
+		job.op = job_op
 		local ok, outcome = pcall(function()
 			if state then
 				local trusted, trust_err, cur_hash = state.is_trusted(job.command)
@@ -526,14 +610,17 @@ return function(ctx, commands, turn, state)
 			if task_ref then
 				async_tasks[task_ref] = nil
 			end
+			job.worker_done = true
+			if drain_tx and type(drain_tx.send) == "function" then
+				pcall(drain_tx.send, drain_tx, true)
+			end
 			pump_async()
 		end
 		local ok_spawn, spawned = pcall(mare.task.spawn, worker)
 		if ok_spawn and spawned then
 			task_ref = spawned
-			local is_done = type(spawned.done) == "function" and select(2, pcall(spawned.done, spawned))
-			if not is_done then
-				async_tasks[spawned] = true
+			if not is_handle_done(spawned) then
+				async_tasks[spawned] = job
 			end
 		else
 			async_running = math.max(0, async_running - 1)

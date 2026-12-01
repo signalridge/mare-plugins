@@ -986,4 +986,412 @@ describe("hooks async", function()
 			release_one(1, json_ok({}))
 		end
 	end)
+
+	it("gives in-flight async hooks the shutdown drain window before cancelling", function()
+		local started_tx, started_rx = mare.task.channel()
+		local release_tx, release_rx = mare.task.channel()
+		local drain_entered_tx, drain_entered_rx = mare.task.channel()
+		local cancelled_during_run = {}
+		local observed_tokens = {}
+		local worker_trackers = {}
+		local orig_timeout = mare.task.timeout
+		mare.task.timeout = function(ms, fn, ...)
+			if ms == 2700 then
+				pcall(drain_entered_tx.send, drain_entered_tx, true)
+			end
+			return orig_timeout(ms, fn, ...)
+		end
+		mare.proc.run = function(opts)
+			S.runs = S.runs + 1
+			local cmd = opts and opts.args and opts.args[2] or ""
+			observed_tokens[#observed_tokens + 1] = opts.cancel
+			worker_trackers[#worker_trackers + 1] = tasks_by_co[coroutine.running()]
+			local before_cancel = opts.cancel and opts.cancel:is_cancelled() or false
+			pcall(started_tx.send, started_tx, cmd)
+			release_rx:recv()
+			local after_cancel = opts.cancel and opts.cancel:is_cancelled() or false
+			cancelled_during_run[#cancelled_during_run + 1] = before_cancel or after_cancel
+			return json_ok({})
+		end
+
+		local hooks_list = {}
+		for i = 1, 9 do
+			hooks_list[i] = { command = "drain-" .. i, async = true, timeout = 5 }
+		end
+		S.config = {
+			sources = {
+				{
+					dialect = "claude-code",
+					hooks = {
+						PreToolUse = { { matcher = "probe", hooks = hooks_list } },
+					},
+				},
+			},
+		}
+		plugin.apply(ctx, S.config)
+		emit_all("tool/before", { id = "drain-1", name = "probe", cwd = "/actual", arguments = {} })
+
+		for _ = 1, 8 do
+			started_rx:recv()
+		end
+		expect.eq(S.runs, 8)
+
+		local drain_token_states = {}
+		local releaser = orig_spawn(function()
+			drain_entered_rx:recv()
+			mare.task.yield()
+			for i = 1, 8 do
+				drain_token_states[i] = observed_tokens[i]:is_cancelled()
+			end
+			for _ = 1, 8 do
+				release_tx:send(true)
+			end
+		end)
+
+		unload()
+		releaser:wait()
+
+		expect.eq(S.runs, 8)
+		expect.eq(#drain_token_states, 8)
+		expect.eq(#cancelled_during_run, 8)
+		for i = 1, 8 do
+			expect.falsy(drain_token_states[i])
+			expect.falsy(cancelled_during_run[i])
+			expect.eq(worker_outcome(worker_trackers[i]), "ok")
+			expect.truthy(observed_tokens[i]:is_cancelled())
+		end
+	end)
+
+	it(
+		"gives cancelled async hooks a bounded cooperative exit window, aborts only stragglers, and cleans spill files",
+		function()
+			local started_tx, started_rx = mare.task.channel()
+			local release_straggler_tx, release_straggler_rx = mare.task.channel()
+			local timeout_calls = {}
+			local abort_calls = {}
+			local workers_by_cmd = {}
+			local spill_paths = {}
+			local orig_timeout = mare.task.timeout
+			mare.task.timeout = function(ms, fn, ...)
+				timeout_calls[#timeout_calls + 1] = ms
+				return orig_timeout(math.min(ms, 40), fn, ...)
+			end
+			local orig_spawn_wrapper = mare.task.spawn
+			mare.task.spawn = function(fn, ...)
+				local raw_task = orig_spawn_wrapper(fn, ...)
+				return {
+					wait = function(_)
+						return raw_task:wait()
+					end,
+					done = function(_)
+						return raw_task:done()
+					end,
+					abort = function(_)
+						abort_calls[#abort_calls + 1] = raw_task
+						return raw_task:abort()
+					end,
+				}
+			end
+			mare.proc.run = function(opts)
+				S.runs = S.runs + 1
+				local cmd = opts and opts.args and opts.args[2] or ""
+				workers_by_cmd[cmd] = tasks_by_co[coroutine.running()]
+				if opts.spill then
+					spill_paths[cmd] = opts.spill
+					spilled[opts.spill] = "spill-data-" .. cmd
+				end
+				pcall(started_tx.send, started_tx, cmd)
+				if cmd == "coop-exit" then
+					if opts.cancel and type(opts.cancel.wait) == "function" then
+						opts.cancel:wait()
+					end
+					return { code = nil, stdout = "", stderr = "", dropped = 0, cancelled = true }
+				end
+				release_straggler_rx:recv()
+				return json_ok({})
+			end
+
+			S.config = {
+				sources = {
+					{
+						dialect = "claude-code",
+						hooks = {
+							PreToolUse = {
+								{
+									matcher = "probe",
+									hooks = {
+										{ command = "coop-exit", async = true, timeout = 5 },
+										{ command = "straggler", async = true, timeout = 5 },
+									},
+								},
+							},
+						},
+					},
+				},
+			}
+			plugin.apply(ctx, S.config)
+			emit_all("tool/before", { id = "grace-1", name = "probe", cwd = "/actual", arguments = {} })
+
+			for _ = 1, 2 do
+				started_rx:recv()
+			end
+			expect.truthy(workers_by_cmd["coop-exit"])
+			expect.truthy(workers_by_cmd["straggler"])
+			workers_by_cmd["straggler"].expect_aborted = true
+			expect.truthy(spill_paths["coop-exit"])
+			expect.truthy(spill_paths["straggler"])
+			expect.truthy(spilled[spill_paths["coop-exit"]])
+			expect.truthy(spilled[spill_paths["straggler"]])
+
+			unload()
+
+			expect.eq(worker_outcome(workers_by_cmd["coop-exit"]), "ok")
+			expect.eq(worker_outcome(workers_by_cmd["straggler"]), "aborted")
+			expect.eq(#abort_calls, 1)
+			expect.eq(abort_calls[1], workers_by_cmd["straggler"].task)
+			expect.eq(timeout_calls[1], 2700)
+			expect.eq(timeout_calls[2], 500)
+			expect.eq(timeout_calls[3], 200)
+			expect.eq(spilled[spill_paths["coop-exit"]], nil)
+			expect.eq(spilled[spill_paths["straggler"]], nil)
+			expect.eq(next(spilled), nil)
+			pcall(release_straggler_tx.send, release_straggler_tx, false)
+		end
+	)
+
+	it(
+		"genuinely reaps straggler until task:done() after drain and cancel-grace timeouts and still cleans spill on reap timeout",
+		function()
+			local function run_reap_case(settle_after_abort)
+				H.reset()
+				make_async_env()
+				S.skip_proc_assert = true
+
+				local started_tx, started_rx = mare.task.channel()
+				local release_tx, release_rx = mare.task.channel()
+				local orig_timeout = mare.task.timeout
+				local timeout_calls = {}
+				local reap_timeout_finished
+				mare.task.timeout = function(ms, fn, ...)
+					timeout_calls[#timeout_calls + 1] = ms
+					local finished = orig_timeout(math.min(ms, 40), fn, ...)
+					if ms == 200 then
+						reap_timeout_finished = finished
+					end
+					return finished
+				end
+
+				local straggler_tracker
+				local wait_count = 0
+				local done_checks_after_abort = 0
+				local aborted = false
+				local settled = false
+				local removed_while_settled = nil
+				local orig_spill_remove = mare.proc.spill_remove
+				mare.proc.spill_remove = function(prefix, path)
+					removed_while_settled = settled
+					return orig_spill_remove(prefix, path)
+				end
+
+				local orig_spawn_wrapper = mare.task.spawn
+				mare.task.spawn = function(fn, ...)
+					local raw_task = orig_spawn_wrapper(fn, ...)
+					-- First spawned task is the dispatcher; second is the straggler worker.
+					local my_index = #spawned_tasks
+					if my_index ~= 2 then
+						return raw_task
+					end
+					return {
+						wait = function(_)
+							wait_count = wait_count + 1
+							-- Return early even while done() is still false to prove the reap loop
+							-- polls done() rather than trusting wait() return alone.
+							return nil
+						end,
+						done = function(_)
+							if aborted then
+								done_checks_after_abort = done_checks_after_abort + 1
+								return settled
+							end
+							return raw_task:done()
+						end,
+						abort = function(_)
+							aborted = true
+							if settle_after_abort then
+								orig_spawn(function()
+									mare.task.sleep(15)
+									settled = true
+									raw_task:abort()
+								end)
+							else
+								raw_task:abort()
+							end
+						end,
+					}
+				end
+
+				local spill_path
+				mare.proc.run = function(opts)
+					S.runs = S.runs + 1
+					straggler_tracker = tasks_by_co[coroutine.running()]
+					straggler_tracker.expect_aborted = true
+					spill_path = opts.spill
+					if spill_path then
+						spilled[spill_path] = "straggler-spill"
+					end
+					pcall(started_tx.send, started_tx, true)
+					release_rx:recv()
+					return json_ok({})
+				end
+
+				S.config = {
+					sources = {
+						{
+							dialect = "claude-code",
+							hooks = {
+								PreToolUse = {
+									{
+										matcher = "probe",
+										hooks = { { command = "reap-straggler", async = true, timeout = 5 } },
+									},
+								},
+							},
+						},
+					},
+				}
+				plugin.apply(ctx, S.config)
+				emit_all("tool/before", { id = "reap-1", name = "probe", cwd = "/actual", arguments = {} })
+				started_rx:recv()
+				expect.truthy(spill_path)
+				expect.truthy(spilled[spill_path])
+
+				unload()
+				mare.task.timeout = orig_timeout
+
+				local total_budget = 0
+				for _, ms in ipairs(timeout_calls) do
+					total_budget = total_budget + ms
+				end
+				expect.truthy(total_budget <= 3500)
+				expect.truthy(wait_count <= 1)
+				expect.truthy(aborted)
+				expect.truthy(done_checks_after_abort > 1)
+				if settle_after_abort then
+					expect.eq(reap_timeout_finished, true)
+					expect.truthy(settled)
+					expect.eq(removed_while_settled, true)
+				else
+					expect.eq(reap_timeout_finished, false)
+					expect.falsy(settled)
+					expect.eq(removed_while_settled, false)
+				end
+				expect.eq(spilled[spill_path], nil)
+				expect.eq(next(spilled), nil)
+				settled = true
+				pcall(release_tx.send, release_tx, false)
+			end
+
+			run_reap_case(true)
+			run_reap_case(false)
+		end
+	)
+
+	it(
+		"exercises native mare.task.spawn TaskHandle userdata across registration, drain, and dispatcher cleanup",
+		function()
+			-- Restore raw native mare.task.spawn so both dispatcher_task and workers are real TaskHandle userdata.
+			mare.task.spawn = orig_spawn
+
+			local started_tx, started_rx = mare.task.channel()
+			local release_tx, release_rx = mare.task.channel()
+			local finished_tx, finished_rx = mare.task.channel()
+			mare.proc.run = function(opts)
+				S.runs = S.runs + 1
+				pcall(started_tx.send, started_tx, true)
+				release_rx:recv()
+				pcall(finished_tx.send, finished_tx, true)
+				return json_ok({})
+			end
+
+			S.config = {
+				sources = {
+					{
+						dialect = "claude-code",
+						hooks = {
+							PreToolUse = {
+								{
+									matcher = "probe",
+									hooks = { { command = "native-drain", async = true, timeout = 5 } },
+								},
+							},
+						},
+					},
+				},
+			}
+			plugin.apply(ctx, S.config)
+			emit_all("tool/before", { id = "native-1", name = "probe", cwd = "/actual", arguments = {} })
+			started_rx:recv()
+
+			local releaser = orig_spawn(function()
+				mare.task.sleep(10)
+				release_tx:send(true)
+			end)
+			unload()
+			releaser:wait()
+			finished_rx:recv()
+			expect.eq(S.runs, 1)
+			expect.eq(#S.diagnostics, 0)
+
+			-- Also exercise native TaskHandle userdata through all 3 stages into forced abort + dispatcher cleanup.
+			H.reset()
+			make_async_env()
+			S.skip_proc_assert = true
+			mare.task.spawn = orig_spawn
+			local orig_timeout = mare.task.timeout
+			mare.task.timeout = function(ms, fn, ...)
+				return orig_timeout(math.min(ms, 40), fn, ...)
+			end
+
+			local s2_tx, s2_rx = mare.task.channel()
+			local _, r2_rx = mare.task.channel()
+			local spill_path
+			mare.proc.run = function(opts)
+				S.runs = S.runs + 1
+				spill_path = opts.spill
+				if spill_path then
+					spilled[spill_path] = "native-straggler"
+				end
+				pcall(s2_tx.send, s2_tx, true)
+				r2_rx:recv()
+				return json_ok({})
+			end
+
+			S.config = {
+				sources = {
+					{
+						dialect = "claude-code",
+						hooks = {
+							PreToolUse = {
+								{
+									matcher = "probe",
+									hooks = { { command = "native-straggler", async = true, timeout = 5 } },
+								},
+							},
+						},
+					},
+				},
+			}
+			plugin.apply(ctx, S.config)
+			emit_all("tool/before", { id = "native-2", name = "probe", cwd = "/actual", arguments = {} })
+			s2_rx:recv()
+			expect.truthy(spill_path)
+			expect.truthy(spilled[spill_path])
+
+			unload()
+			mare.task.timeout = orig_timeout
+			expect.eq(spilled[spill_path], nil)
+			expect.eq(next(spilled), nil)
+			expect.eq(#S.diagnostics, 0)
+		end
+	)
 end)

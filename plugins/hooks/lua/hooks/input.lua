@@ -37,12 +37,12 @@ return function(ctx, run, register)
 				text[#text + 1] = block.text
 			end
 		end
-		local vote = run(
-			"UserPromptSubmit",
-			"",
-			{ prompt = table.concat(text, "\n"), turn_id = event.turn_id },
-			{ cancel = event.cancel }
-		)
+		local vote = run("UserPromptSubmit", "", {
+			prompt = table.concat(text, "\n"),
+			turn_id = event.turn_id,
+			source = type(event.source) == "string" and event.source ~= "" and event.source or nil,
+			delivery = type(event.delivery) == "string" and event.delivery ~= "" and event.delivery or nil,
+		}, { cancel = event.cancel })
 		if vote.decision ~= "allow" then
 			return { decision = "deny", reason = vote.reason or "UserPromptSubmit blocked input", abort = vote.abort }
 		end

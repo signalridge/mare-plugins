@@ -1276,4 +1276,91 @@ describe("hooks", function()
 		expect.eq(vote().decision, "allow")
 		expect.eq(S.runs, 1)
 	end)
+
+	it("includes source and delivery provenance in UserPromptSubmit hook payloads", function()
+		for _, dialect in ipairs({ "claude-code", "codex" }) do
+			setup(dialect)
+			S.config.sources[1].hooks = {
+				UserPromptSubmit = { { matcher = "[", hooks = { { command = "check", timeout = 1 } } } },
+			}
+			plugin.apply(ctx, S.config)
+
+			local function submit(opts)
+				return S.events["agent/input-ready"]({
+					input_id = opts.id,
+					attempt_id = opts.id .. "-attempt",
+					revision = 1,
+					turn_id = "turn-prov",
+					source = opts.source,
+					delivery = opts.delivery,
+					content = { { type = "text", text = opts.prompt } },
+					session = { session_id = "session", session_epoch = "epoch-1" },
+					cancel = mare.task.token(),
+				})
+			end
+
+			expect.eq(
+				submit({ id = "in-tui", source = "tui", delivery = "prompt", prompt = "typed prompt" }).decision,
+				"allow"
+			)
+			expect.eq(S.captured.prompt, "typed prompt")
+			expect.eq(S.captured.source, "tui")
+			expect.eq(S.captured.delivery, "prompt")
+			if dialect == "codex" then
+				expect.eq(S.captured.turn_id, "turn-prov")
+			else
+				expect.eq(S.captured.turn_id, nil)
+			end
+
+			expect.eq(
+				submit({ id = "in-peer", source = "peer", delivery = "follow_up", prompt = "peer msg" }).decision,
+				"allow"
+			)
+			expect.eq(S.captured.source, "peer")
+			expect.eq(S.captured.delivery, "follow_up")
+
+			expect.eq(
+				submit({ id = "in-rpc", source = "rpc", delivery = "steer", prompt = "rpc steer" }).decision,
+				"allow"
+			)
+			expect.eq(S.captured.source, "rpc")
+			expect.eq(S.captured.delivery, "steer")
+
+			expect.eq(submit({ id = "in-legacy", prompt = "legacy prompt" }).decision, "allow")
+			expect.eq(S.captured.prompt, "legacy prompt")
+			expect.eq(S.captured.source, nil)
+			expect.eq(S.captured.delivery, nil)
+
+			expect.eq(submit({ id = "in-empty", source = "", delivery = "", prompt = "empty prov" }).decision, "allow")
+			expect.eq(S.captured.prompt, "empty prov")
+			expect.eq(S.captured.source, nil)
+			expect.eq(S.captured.delivery, nil)
+
+			expect.eq(
+				submit({ id = "in-nonstring", source = 123, delivery = { bad = true }, prompt = "nonstring prov" }).decision,
+				"allow"
+			)
+			expect.eq(S.captured.prompt, "nonstring prov")
+			expect.eq(S.captured.source, nil)
+			expect.eq(S.captured.delivery, nil)
+
+			local orig_proc_run = mare.proc.run
+			mare.proc.run = function(opts)
+				local res = orig_proc_run(opts)
+				if S.captured and S.captured.source == "peer" and S.captured.delivery == "follow_up" then
+					return { code = 2, stdout = "", stderr = "peer follow-up filtered", dropped = 0 }
+				end
+				return res
+			end
+			expect.eq(
+				submit({ id = "in-filter-allow", source = "tui", delivery = "prompt", prompt = "typed" }).decision,
+				"allow"
+			)
+			local filtered =
+				submit({ id = "in-filter-deny", source = "peer", delivery = "follow_up", prompt = "automated" })
+			expect.eq(filtered.decision, "deny")
+			expect.truthy(filtered.reason:find("peer follow-up filtered", 1, true))
+			mare.proc.run = orig_proc_run
+		end
+	end)
 end)
