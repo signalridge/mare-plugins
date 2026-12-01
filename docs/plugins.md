@@ -294,7 +294,7 @@ Persistent interactive PTY sessions for REPLs and multi-step prompts. See [plugi
     - `shell_dialect` (`"bash" | "pwsh"`, default `"bash"`): on Windows, `bash` resolves `PATH`, `mare.proc.shell()`, and Git Bash under `ProgramFiles`/`ProgramFiles(x86)`; `pwsh` checks `pwsh`, `pwsh.exe`, `powershell.exe`, and `powershell`.
     - `shell` (`string | nil`, default `nil`): explicit shell executable path or name. Applies only to the configured `shell_dialect`; explicitly selecting the other built-in backend via `terminal_open({ type = ... })` clears both `shell` and `shell_args`.
     - `shell_args` (`string[]`, default `{}`): overrides default flags (`--noprofile --norc -i` for `bash`, `-NoLogo -NoProfile` for `pwsh`) for the configured `shell_dialect`.
-    - `max_sessions` (`integer`, default `4`), `enable_run_in_background` (`boolean`, default `true`).
+    - `max_sessions` (`integer`, default `4`), `enable_run_in_background` (`boolean`, default `true`, `apply = "reload"` — runtime writes, including same-value writes, reload `terminals`, closing open terminals, attempting to stop their processes, and invalidating existing `session_id`s; finish important interactive tasks first and reopen terminals afterwards. Writes commit to configuration immediately, while the new value takes effect on the new instance once reload succeeds; across busy/pre-switch reload failures, the running instance keeps its previously applied snapshot until a retry reload succeeds).
   - Buffer and viewport:
     - `buffer_bytes` (`integer`, default `4194304` bytes), `read_max_bytes` (`integer`, default `262144` bytes; must satisfy `read_max_bytes <= buffer_bytes`).
     - `scrollback_lines` (`integer`, default `10000`).
