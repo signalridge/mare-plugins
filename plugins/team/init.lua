@@ -78,6 +78,32 @@ local LIST_RESULT_SCHEMA = {
 	},
 }
 
+local MEMBER_VIEW_SCHEMA = {
+	type = "object",
+	additionalProperties = false,
+	required = { "owner", "active_count", "stale_count", "completed_count", "task_ids" },
+	properties = {
+		owner = { type = "string" },
+		active_count = { type = "integer" },
+		stale_count = { type = "integer" },
+		completed_count = { type = "integer" },
+		task_ids = { type = "array", items = { type = "string" } },
+		next_lease_expires_at_ms = { type = { "integer", "null" } },
+	},
+}
+
+local SNAPSHOT_RESULT_SCHEMA = {
+	type = "object",
+	additionalProperties = false,
+	required = { "tasks", "counts", "members", "now_ms" },
+	properties = {
+		tasks = { type = "array", items = TASK_VIEW_SCHEMA },
+		counts = COUNTS_SCHEMA,
+		members = { type = "array", items = MEMBER_VIEW_SCHEMA },
+		now_ms = { type = "integer" },
+	},
+}
+
 local COMPLETE_RESULT_SCHEMA = {
 	type = "object",
 	additionalProperties = false,
@@ -286,7 +312,8 @@ return {
 				},
 				list = {
 					doc = "List tasks and summary counts on the shared team board.",
-					expose = "lua",
+					expose = "both",
+					access = "peer",
 					scope = "session",
 					params = {
 						type = "object",
@@ -300,6 +327,38 @@ return {
 					order = { "opts" },
 					result = LIST_RESULT_SCHEMA,
 					errors = {},
+				},
+				snapshot = {
+					doc = "Return a detached read-only snapshot of team tasks, owner leases, and counts.",
+					expose = "both",
+					access = "peer",
+					scope = "session",
+					params = {
+						type = "object",
+						properties = {},
+						additionalProperties = false,
+					},
+					order = {},
+					result = SNAPSHOT_RESULT_SCHEMA,
+					errors = {},
+				},
+				release_lease = {
+					doc = "Release an active or stale task lease back to pending.",
+					expose = "both",
+					access = "primary",
+					scope = "session",
+					params = {
+						type = "object",
+						properties = {
+							id = { type = "string" },
+							expected_revision = { type = { "integer", "null" } },
+						},
+						required = { "id" },
+						additionalProperties = false,
+					},
+					order = { "id", "expected_revision" },
+					result = TASK_VIEW_SCHEMA,
+					errors = { "unknown_task", "invalid_state", "conflict", "invalid_task" },
 				},
 				claim = {
 					doc = "Claim a specific or next ready task with an exclusive lease.",
@@ -447,12 +506,103 @@ return {
 			return res
 		end
 
+		local function normalize_null(v)
+			if mare and mare.json and v == mare.json.null then
+				return nil
+			end
+			return v
+		end
+
 		lib.service(ctx, "team", {
 			create = function(_, _, args, options)
 				return unwrap_or_fail(store.create(args, options and options.cancel))
 			end,
 			list = function(_, _, opts)
-				return store.list(opts)
+				return store.list(normalize_null(opts))
+			end,
+			snapshot = function()
+				local snap = store.list({ include_completed = true })
+				local now_ms = mare and mare.task and mare.task.now and math.floor(mare.task.now()) or 0
+				local by_owner = {}
+				local owner_names = {}
+				for _, t in ipairs(snap.tasks or {}) do
+					if type(t.owner) == "string" and t.owner ~= "" then
+						local m = by_owner[t.owner]
+						if not m then
+							m = {
+								owner = t.owner,
+								active_count = 0,
+								stale_count = 0,
+								completed_count = 0,
+								task_ids = mare.json.array({}),
+								next_lease_expires_at_ms = nil,
+							}
+							by_owner[t.owner] = m
+							owner_names[#owner_names + 1] = t.owner
+						end
+						m.task_ids[#m.task_ids + 1] = t.id
+						if t.status == "in_progress" then
+							if t.lease_stale then
+								m.stale_count = m.stale_count + 1
+							else
+								m.active_count = m.active_count + 1
+							end
+							if
+								type(t.lease_expires_at_ms) == "number"
+								and (
+									m.next_lease_expires_at_ms == nil
+									or t.lease_expires_at_ms < m.next_lease_expires_at_ms
+								)
+							then
+								m.next_lease_expires_at_ms = t.lease_expires_at_ms
+							end
+						elseif t.status == "completed" then
+							m.completed_count = m.completed_count + 1
+						end
+					end
+				end
+				table.sort(owner_names)
+				local members = mare.json.array({})
+				for _, name in ipairs(owner_names) do
+					members[#members + 1] = by_owner[name]
+				end
+				return {
+					tasks = snap.tasks,
+					counts = snap.counts,
+					members = members,
+					now_ms = now_ms,
+				}
+			end,
+			release_lease = function(_, _, id, expected_revision)
+				expected_revision = normalize_null(expected_revision)
+				local snap = store.list({ include_completed = true })
+				---@type table?
+				local found = nil
+				for _, t in ipairs(snap.tasks or {}) do
+					if t.id == id then
+						found = t
+						break
+					end
+				end
+				if not found then
+					return lib.fail("team.unknown_task", "unknown task: " .. tostring(id))
+				end
+				if expected_revision ~= nil and found.revision ~= expected_revision then
+					return lib.fail("team.conflict", "stale revision for " .. tostring(id))
+				end
+				if found.status ~= "in_progress" then
+					return lib.fail("team.invalid_state", "task is not in_progress")
+				end
+				return unwrap_or_fail(store.update({
+					id = id,
+					status = "pending",
+					expected_revision = expected_revision or found.revision,
+					force = true,
+					disallow_reopen = true,
+					require_in_progress = true,
+					note = "lease released from web panel",
+					note_author = "web_panel",
+				}))
 			end,
 			claim = function(_, _, args, options)
 				return unwrap_or_fail(store.claim(args, options and options.cancel))

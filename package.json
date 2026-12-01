@@ -1,0 +1,15 @@
+{
+  "name": "mare-plugins-web-panels",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "dependencies": {
+    "@mare-web/panel-sdk": "workspace:*"
+  },
+  "scripts": {
+    "build:panels": "bun run scripts/build_web_panels.mjs",
+    "verify:panels": "bun run scripts/build_web_panels.mjs --verify"
+  }
+}

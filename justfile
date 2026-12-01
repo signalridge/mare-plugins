@@ -10,6 +10,8 @@ lint:
     python3 scripts/lua_typecheck.py --self-test
     python3 tests/test_lua_typecheck.py
     python3 scripts/lua_typecheck.py
+    bun run verify:panels
+    bun test tests/web_panels.test.ts
 
 typecheck *args:
     python3 scripts/lua_typecheck.py {{args}}
@@ -30,6 +32,8 @@ test:
     python3 scripts/lua_api_rules.py --self-test
     python3 tests/test_lua_api_rules.py
     python3 scripts/lua_api_rules.py
+    bun run verify:panels
+    bun test tests/web_panels.test.ts
     ./tests/run-specs.sh
     ./tests/run-e2e-step.sh ./tests/e2e-todo.sh
     ./tests/run-e2e-step.sh ./tests/e2e-ask-user-question.sh

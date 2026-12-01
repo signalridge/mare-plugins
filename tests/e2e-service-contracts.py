@@ -293,7 +293,7 @@ def main() -> None:
         (probe_dir / "init.lua").write_text(PROBE_PLUGIN_LUA, encoding="utf-8")
 
         subprocess.run(["git", "-C", str(pkg_dir), "init", "-q", "-b", "main"], check=True)
-        subprocess.run(["git", "-C", str(pkg_dir), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(pkg_dir), "add", "-f", "-A"], check=True)
         subprocess.run(
             [
                 "git",

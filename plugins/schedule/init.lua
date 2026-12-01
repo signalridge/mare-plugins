@@ -47,7 +47,8 @@ return {
 				},
 				list = {
 					doc = "List active and paused session loop tasks.",
-					expose = "lua",
+					expose = "both",
+					access = "peer",
 					scope = "session",
 					params = {
 						type = "object",
@@ -59,7 +60,8 @@ return {
 				},
 				control = {
 					doc = "Control a session loop task (pause, resume, stop).",
-					expose = "lua",
+					expose = "both",
+					access = "primary",
 					scope = "session",
 					params = {
 						type = "object",
@@ -117,7 +119,8 @@ return {
 				},
 				list_durable = {
 					doc = "List host-scoped durable scheduled definitions.",
-					expose = "lua",
+					expose = "both",
+					access = "peer",
 					scope = "host",
 					params = {
 						type = "object",
@@ -132,7 +135,8 @@ return {
 				},
 				view = {
 					doc = "Inspect a durable schedule definition and its state.",
-					expose = "lua",
+					expose = "both",
+					access = "peer",
 					scope = "host",
 					params = {
 						type = "object",
@@ -165,7 +169,8 @@ return {
 				},
 				history = {
 					doc = "Query delivery history for durable schedules.",
-					expose = "lua",
+					expose = "both",
+					access = "peer",
 					scope = "host",
 					params = {
 						type = "object",
@@ -219,7 +224,8 @@ return {
 				},
 				delivery_limits = {
 					doc = "Return configured delivery history retention limits.",
-					expose = "lua",
+					expose = "both",
+					access = "peer",
 					scope = "host",
 					params = {
 						type = "object",
@@ -228,6 +234,49 @@ return {
 					},
 					order = {},
 					result = { type = "object" },
+				},
+				snapshot = {
+					doc = "Return a detached read-only snapshot of durable schedules, session loop timers, and delivery limits.",
+					expose = "both",
+					access = "peer",
+					scope = "session",
+					params = {
+						type = "object",
+						properties = {},
+						additionalProperties = false,
+					},
+					order = {},
+					result = {
+						type = "object",
+						additionalProperties = false,
+						required = { "loop_tasks", "durable", "limits", "now_ms" },
+						properties = {
+							loop_tasks = { type = "array", items = { type = "object" } },
+							durable = { type = "object" },
+							limits = { type = "object" },
+							now_ms = { type = "integer" },
+						},
+					},
+					errors = { "schedule_unavailable" },
+				},
+				toggle_durable = {
+					doc = "Pause or resume a durable scheduled definition.",
+					expose = "both",
+					access = "primary",
+					scope = "host",
+					params = {
+						type = "object",
+						properties = {
+							id = { type = "string" },
+							active = { type = "boolean" },
+							expected_updated_at = { type = { "string", "null" } },
+						},
+						required = { "id", "active" },
+						additionalProperties = false,
+					},
+					order = { "id", "active", "expected_updated_at" },
+					result = { type = "object" },
+					errors = { "invalid_schedule", "not_found", "schedule_unavailable" },
 				},
 			},
 		},
@@ -332,19 +381,76 @@ return {
 				return { ok = res == true, note = tostring(note or "") }
 			end
 		end
+		local function normalize_null(v)
+			if mare and mare.json and v == mare.json.null then
+				return nil
+			end
+			return v
+		end
+		local function summarize_durable_items(durable)
+			if type(durable) ~= "table" or type(durable.items) ~= "table" then
+				return durable
+			end
+			local projected = mare and mare.json and mare.json.array and mare.json.array({}) or {}
+			for _, item in ipairs(durable.items) do
+				local summary_item = {}
+				for k, v in pairs(item) do
+					if k ~= "delivery_history" then
+						summary_item[k] = v
+					end
+				end
+				if type(item.delivery_history) == "table" then
+					local records = type(item.delivery_history.records) == "table" and item.delivery_history.records
+						or {}
+					summary_item.delivery_history = {
+						record_count = #records,
+						earlier_records_unavailable = item.delivery_history.earlier_records_unavailable == true,
+						earlier_records_pruned = item.delivery_history.earlier_records_pruned == true,
+						last_delivery = records[#records],
+					}
+				end
+				projected[#projected + 1] = summary_item
+			end
+			durable.items = projected
+			return durable
+		end
+		local edit_durable = wrap_service(domain.edit, "schedule_unavailable")
+		local list_durable_wrapped = wrap_service(domain.list, "schedule_unavailable")
 		local facade = {
 			create = wrap_service(scheduler.create, "invalid_schedule"),
 			list = scheduler.list,
 			control = wrap_control(scheduler.control),
 			submit = wrap_service(scheduler.submit, "invalid_schedule"),
 			create_durable = wrap_service(domain.create, "schedule_unavailable"),
-			list_durable = wrap_service(domain.list, "schedule_unavailable"),
+			list_durable = function(_, _, filter)
+				return list_durable_wrapped(nil, nil, normalize_null(filter))
+			end,
 			view = wrap_service(domain.view, "not_found"),
-			edit = wrap_service(domain.edit, "schedule_unavailable"),
+			edit = edit_durable,
 			history = wrap_service(domain.history, "schedule_unavailable"),
 			delete_inactive = wrap_service(domain.delete_inactive, "schedule_unavailable"),
 			run = wrap_service(domain.run, "schedule_unavailable"),
 			delivery_limits = domain.delivery_limits,
+			snapshot = function()
+				local loop_tasks = scheduler.list()
+				local durable = summarize_durable_items(list_durable_wrapped(nil, nil, { limit = 200, offset = 0 }))
+				local limits = domain.delivery_limits()
+				local now_ms = mare and mare.task and mare.task.now and math.floor(mare.task.now()) or 0
+				return {
+					loop_tasks = loop_tasks,
+					durable = durable,
+					limits = limits,
+					now_ms = now_ms,
+				}
+			end,
+			toggle_durable = function(_, _, id, active, expected_updated_at)
+				return edit_durable(nil, nil, {
+					id = id,
+					action = "update",
+					expected_updated_at = normalize_null(expected_updated_at),
+					patch = { active = active == true },
+				})
+			end,
 		}
 		require("mare_lib").service(ctx, "schedule", facade)
 		local stopped, lifetime = false, mare.task.token()

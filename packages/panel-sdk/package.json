@@ -1,0 +1,10 @@
+{
+  "name": "@mare-web/panel-sdk",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./provenance": "./src/provenance.ts"
+  }
+}

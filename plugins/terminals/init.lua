@@ -7,7 +7,12 @@ return {
 	provide = { "terminals" },
 	contracts = {
 		terminals = {
-			doc = "Interactive PTY terminal backend registry.",
+			doc = "Interactive PTY terminal backend registry and session inspector.",
+			errors = {
+				unknown_terminal = { doc = "no live or unconfirmed terminal exists with the given session_id" },
+				invalid_signal = { doc = "signal is not allowed or cannot target the terminal shell process group" },
+				signal_unsupported = { doc = "foreground process group signalling is unavailable on this platform" },
+			},
 			methods = {
 				register = {
 					doc = "Register a named terminal backend implementation for the caller's lifetime.",
@@ -38,7 +43,8 @@ return {
 				},
 				list = {
 					doc = "List registered terminal backend names.",
-					expose = "lua",
+					expose = "both",
+					access = "peer",
 					scope = "host",
 					params = {
 						type = "object",
@@ -47,6 +53,75 @@ return {
 					},
 					order = {},
 					result = { type = "array", items = { type = "string" } },
+				},
+				snapshot = {
+					doc = "Return a detached read-only snapshot of live and unconfirmed PTY terminal sessions.",
+					expose = "both",
+					access = "peer",
+					scope = "session",
+					params = {
+						type = "object",
+						properties = {},
+						additionalProperties = false,
+					},
+					order = {},
+					result = {
+						type = "object",
+						additionalProperties = false,
+						required = { "sessions", "backends", "max_sessions" },
+						properties = {
+							sessions = { type = "array", items = { type = "object" } },
+							backends = { type = "array", items = { type = "string" } },
+							max_sessions = { type = "integer" },
+						},
+					},
+				},
+				inspect = {
+					doc = "Read a bounded page of retained output and viewport state for an active PTY session.",
+					expose = "both",
+					access = "peer",
+					scope = "session",
+					params = {
+						type = "object",
+						properties = {
+							terminal_id = { type = "string" },
+							offset = { type = { "integer", "null" } },
+							count = { type = { "integer", "null" } },
+						},
+						required = { "terminal_id" },
+						additionalProperties = false,
+					},
+					order = { "terminal_id", "offset", "count" },
+					result = { type = "object" },
+					errors = { "unknown_terminal" },
+				},
+				signal = {
+					doc = "Send an allowed signal to the verified foreground process group of an owned terminal.",
+					expose = "both",
+					access = "primary",
+					scope = "session",
+					params = {
+						type = "object",
+						properties = {
+							terminal_id = { type = "string" },
+							signal = { type = "string", enum = { "SIGINT", "SIGTERM", "SIGKILL", "SIGTSTP", "SIGHUP" } },
+						},
+						required = { "terminal_id", "signal" },
+						additionalProperties = false,
+					},
+					order = { "terminal_id", "signal" },
+					result = {
+						type = "object",
+						additionalProperties = false,
+						required = { "session_id", "signal", "delivered" },
+						properties = {
+							session_id = { type = "string" },
+							signal = { type = "string" },
+							target_pgid = { type = { "integer", "null" } },
+							delivered = { type = "boolean" },
+						},
+					},
+					errors = { "unknown_terminal", "invalid_signal", "signal_unsupported" },
 				},
 			},
 		},
@@ -203,6 +278,79 @@ return {
 		local jobs_of = require("mare_lib").follow(ctx, "jobs")
 		local backends = require("terminal.backends")(ctx, cfg)
 		local registry = require("terminal.registry")(ctx, cfg, backends)
+		local lib = require("mare_lib")
+		backends.bind_session({
+			snapshot = function()
+				return {
+					sessions = registry:list(),
+					backends = backends.names(),
+					max_sessions = cfg.max_sessions,
+				}
+			end,
+			inspect = function(session_id, offset, count)
+				local ok_get, r = pcall(registry.get, registry, session_id)
+				if not ok_get or not r then
+					lib.fail("terminals.unknown_terminal", tostring(r or "Unknown or expired terminal"))
+				end
+				local off = offset == nil and 0
+					or math.max(0, math.min(cfg.scrollback_lines, math.floor(tonumber(offset) or 0)))
+				local cnt = count == nil and 200
+					or math.max(1, math.min(cfg.scrollback_lines, math.floor(tonumber(count) or 200)))
+				local page = r.pty:page({
+					offset = off,
+					count = cnt,
+					max_bytes = cfg.read_max_bytes,
+				})
+				local snap = registry:snapshot(r)
+				page.session_id = r.id
+				page.status = snap.status
+				page.screen = snap.screen
+				page.alternate_screen = snap.alternate_screen
+				page.command_exit_code = snap.command_exit_code
+				page.read_error = r.read_error
+				page.session = snap
+				return page
+			end,
+			signal = function(session_id, sig)
+				local ok_get, r = pcall(registry.get, registry, session_id)
+				if not ok_get or not r then
+					lib.fail("terminals.unknown_terminal", tostring(r or "Unknown or expired terminal"))
+				end
+				if r.closing or r.eof then
+					lib.fail("terminals.invalid_signal", "Terminal closing or exited")
+				end
+				if not caps.foreground_signals then
+					lib.fail(
+						"terminals.signal_unsupported",
+						"PTY_SIGNAL_UNSUPPORTED: foreground signalling unavailable"
+					)
+				end
+				local allowed = {
+					SIGINT = true,
+					SIGTERM = true,
+					SIGKILL = true,
+					SIGTSTP = true,
+					SIGHUP = true,
+				}
+				if not allowed[sig] then
+					lib.fail("terminals.invalid_signal", "Unsupported terminal signal: " .. tostring(sig))
+				end
+				local foreground = r.pty:foreground()
+				if sig == "SIGKILL" and foreground and foreground.pgid == r.shell_pgid then
+					lib.fail("terminals.invalid_signal", "Refusing SIGKILL on terminal shell; use terminal_close")
+				end
+				local ok_sig, pgid_or_err = pcall(r.pty.signal, r.pty, sig, { protected_pgid = r.shell_pgid })
+				if not ok_sig then
+					lib.fail("terminals.invalid_signal", tostring(pgid_or_err))
+				end
+				return {
+					session_id = r.id,
+					signal = sig,
+					target_pgid = pgid_or_err,
+					delivered = true,
+				}
+			end,
+		})
 		local operations = require("terminal.operation")(ctx, cfg, registry, caps)
 		local track = require("terminal.jobs")(ctx, jobs_of)
 		local function has_tool(name)

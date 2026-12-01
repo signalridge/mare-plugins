@@ -7,7 +7,8 @@ This page covers the repository layout, `mare-plugin.toml` manifest rules, servi
 - `mare-plugin.toml`: root repository manifest (`name = "signalridge/mare-plugins"`, `version = "1.0.0"`).
 - `plugins.toml`: catalog migration table (`[renamed]` and `[deprecated]`) consumed by Mare's plugin manager on startup.
 - `NEWS.md`: repository release summary; each plugin also provides `plugins/<name>/NEWS.md` with a matching `## <version>` section surfaced by Mare's `/news` command.
-- `plugins/<name>/`: 20 plugin directories containing `mare-plugin.toml`, `init.lua`, `README.md`, `NEWS.md`, optional `lua/<mod>/...` modules, and optional `types.lua`.
+- `plugins/<name>/`: 20 plugin directories containing `mare-plugin.toml`, `init.lua`, `README.md`, `NEWS.md`, optional `lua/<mod>/...` modules, optional `types.lua`, and optional co-located Web Panel sources/assets (`web/`, `dist/`, `web-build.json`).
+- `packages/panel-sdk/`: lightweight workspace SDK (`@mare-web/panel-sdk`) implementing Mare's `mare.panel/1` iframe bridge, theme tokens, and shared panel UI helpers (`scripts/build_web_panels.mjs` builds and verifies plugin `dist/` bundles and `web-build.json`).
 - `themes/`: 37 Lua flavor files and `themes/syntax/*.tmTheme`.
 - `tests/`: manifest validators, `service-contracts.lua`, `mare.test` unit specs (`tests/specs/`), and Python/Bash E2E scripts.
 
@@ -28,15 +29,17 @@ Every plugin directory under `plugins/` must have a `mare-plugin.toml` file (and
   - `[provides]`: non-empty table whose keys come from `tools`, `commands`, `hooks`, `skills`, `prompts`, `themes`, `services`, `flags`, `mcp`, each mapping to a non-empty list of strings.
   - `[deps]`: optional `required` and `optional` string lists.
   - `[recommended]`: accepts only `root` and `cmd` string lists and rejects unknown fields such as `env` or `lua`.
-  - `[web]`: when present, requires `dir` (pointing to an existing directory inside the plugin) and supports optional `prefix`, `index`, and `fallback`.
+  - `[web]`: when present, requires `dir` (pointing to an existing directory inside the plugin) and supports optional `prefix`, `index`, `fallback`, `build_manifest` (`"web-build.json"` conforming to `mare-dist-v1` `dist_digest` + per-file SHA-256 verification), and `[[web.panels]]` declarative panel specs (`panel_id`, `title`, `icon`, `slot`, `entry`, `scope`, `order`, `requires_services`).
   - `plugins` and `conflicts`: lists of valid plugin names present in the repository.
 - **Rejected legacy fields**: `packages`, `extras`, `extensions`, and `recommended.lua`.
 
-Run the manifest checks with:
+Run the manifest and Web Panel checks with:
 
 ```sh
 python3 tests/manifests.py
 python3 tests/test_manifests.py
+bun run verify:panels
+bun test tests/web_panels.test.ts
 ```
 
 ## Service contracts
@@ -45,7 +48,7 @@ python3 tests/test_manifests.py
 
 For each of those 12 service-providing plugins, `tests/service-contracts.lua` checks:
 
-- Every method defines `doc`, `expose` (`lua` or `both`), and `scope` (`host`, `workspace`, or `session`). All 12 add-on contracts currently use `expose = "lua"`, meaning RPC calls cannot invoke them directly even when `scope = "host"`.
+- Every method defines `doc`, `expose` (`lua` or `both`), and `scope` (`host`, `workspace`, or `session`). Most service methods use `expose = "lua"` (blocking direct RPC invocation even when `scope = "host"`), while official Web Panel read/action methods use `expose = "both"` with explicit `access` (`"peer"` for read-only snapshots/queries, `"primary"` for bounded panel actions).
 - Lua-only methods (`lua`) cannot declare `access`; `both` methods may declare `primary`, `peer`, or `peer_default`.
 - Typed methods declare `params` (`type = "object"`), `order` (matching `params.properties` or lua-only option names, with `additionalProperties = false` unless trailing `"..."` is present), and either `result` or `registration = true`.
 - Doc-only `lua` methods (for non-JSON parameters such as `mare.Token`) omit `params`, `order`, and `result`.

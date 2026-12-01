@@ -11,3 +11,17 @@ tools = ["team_create", "team_list", "team_claim", "team_update", "team_complete
 commands = ["/team"]
 hooks = ["session/changed", "session/loaded", "option/changed", "subagent/completed"]
 services = ["team"]
+
+[web]
+dir = "dist"
+build_manifest = "web-build.json"
+
+[[web.panels]]
+panel_id = "board"
+title = "Team"
+icon = "users"
+slot = "inspector"
+entry = "index.html"
+scope = "session"
+requires_services = [{ service = "team", methods = ["snapshot", "list", "release_lease"] }]
+order = 40

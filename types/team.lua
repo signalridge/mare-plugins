@@ -33,9 +33,21 @@
 ---@field updated_at_ms integer
 ---@field completed_at_ms? integer
 
+---@class mare.TeamMemberSummary
+---@field owner string
+---@field active_count integer
+---@field stale_count integer
+---@field completed_count integer
+---@field task_ids string[]
+---@field next_lease_expires_at_ms? integer
+
 ---@class mare.TeamSnapshot
 ---@field tasks mare.TeamTask[]
 ---@field counts {total: integer, pending: integer, ready: integer, blocked: integer, in_progress: integer, completed: integer, cancelled: integer}
+
+---@class mare.TeamBoardSnapshot: mare.TeamSnapshot
+---@field members mare.TeamMemberSummary[]
+---@field now_ms integer
 
 ---@class mare.TeamService
 local TeamService = {}
@@ -46,6 +58,13 @@ function TeamService:create(args) end
 ---@param opts? {status?: mare.TeamTaskStatus, owner?: string, ready_only?: boolean, include_completed?: boolean}
 ---@return mare.TeamSnapshot
 function TeamService:list(opts) end
+---@return mare.TeamBoardSnapshot
+function TeamService:snapshot() end
+---@async
+---@param id string
+---@param expected_revision? integer
+---@return mare.TeamTask
+function TeamService:release_lease(id, expected_revision) end
 ---@async
 ---@param args? {id?: string, owner?: string, lease_ms?: integer, force?: boolean}
 ---@return mare.TeamTask

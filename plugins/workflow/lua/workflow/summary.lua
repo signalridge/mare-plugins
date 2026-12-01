@@ -129,12 +129,140 @@ function M.create(ctx, svc)
 	local S = {}
 	local history = {}
 	local by_id = {}
+	local alias_by_id = {}
+	local alias_for_raw = {}
 	local ui_ref = nil
 
 	local function invalidate_ui()
 		if ui_ref and type(ui_ref.invalidate) == "function" then
 			pcall(ui_ref.invalidate, ui_ref)
 		end
+	end
+
+	local function sanitize_utf8(s)
+		if type(s) ~= "string" then
+			return s
+		end
+		if utf8 and type(utf8.len) == "function" then
+			if utf8.len(s) ~= nil then
+				return s
+			end
+		end
+		local out = {}
+		local i = 1
+		local len = #s
+		while i <= len do
+			local b1 = string.byte(s, i)
+			local seq_len = 0
+			if b1 < 0x80 then
+				seq_len = 1
+			elseif b1 >= 0xC2 and b1 <= 0xDF and i + 1 <= len then
+				local b2 = string.byte(s, i + 1)
+				if b2 >= 0x80 and b2 <= 0xBF then
+					seq_len = 2
+				end
+			elseif b1 >= 0xE0 and b1 <= 0xEF and i + 2 <= len then
+				local b2, b3 = string.byte(s, i + 1, i + 2)
+				local valid_b2 = (b1 == 0xE0 and b2 >= 0xA0 and b2 <= 0xBF)
+					or (b1 == 0xED and b2 >= 0x80 and b2 <= 0x9F)
+					or (b1 ~= 0xE0 and b1 ~= 0xED and b2 >= 0x80 and b2 <= 0xBF)
+				if valid_b2 and b3 >= 0x80 and b3 <= 0xBF then
+					seq_len = 3
+				end
+			elseif b1 >= 0xF0 and b1 <= 0xF4 and i + 3 <= len then
+				local b2, b3, b4 = string.byte(s, i + 1, i + 3)
+				local valid_b2 = (b1 == 0xF0 and b2 >= 0x90 and b2 <= 0xBF)
+					or (b1 == 0xF4 and b2 >= 0x80 and b2 <= 0x8F)
+					or (b1 >= 0xF1 and b1 <= 0xF3 and b2 >= 0x80 and b2 <= 0xBF)
+				if valid_b2 and b3 >= 0x80 and b3 <= 0xBF and b4 >= 0x80 and b4 <= 0xBF then
+					seq_len = 4
+				end
+			end
+			if seq_len > 0 then
+				out[#out + 1] = s:sub(i, i + seq_len - 1)
+				i = i + seq_len
+			else
+				out[#out + 1] = "?"
+				i = i + 1
+			end
+		end
+		return table.concat(out)
+	end
+
+	local function clip_utf8_bytes(s, max_bytes)
+		if type(s) ~= "string" then
+			return s, false
+		end
+		s = sanitize_utf8(s)
+		if #s <= max_bytes then
+			return s, false
+		end
+		local limit = math.max(0, max_bytes - 3)
+		while limit > 0 do
+			local b = string.byte(s, limit + 1)
+			if b and b >= 0x80 and b < 0xC0 then
+				limit = limit - 1
+			else
+				break
+			end
+		end
+		return s:sub(1, limit) .. "...", true
+	end
+
+	local function finite_num(v)
+		local n = type(v) == "number" and v or tonumber(v)
+		if n and n == n and n ~= math.huge and n ~= -math.huge then
+			return math.floor(n)
+		end
+		return nil
+	end
+
+	local function optional_string(v)
+		if type(v) == "string" then
+			return sanitize_utf8(v)
+		end
+		return nil
+	end
+
+	local function bounded_run_id_base(raw_id)
+		local hash16 = nil
+		if mare and mare.crypto and type(mare.crypto.sha256) == "function" then
+			local ok, digest = pcall(mare.crypto.sha256, raw_id)
+			if ok and type(digest) == "string" and #digest >= 16 then
+				hash16 = digest:sub(1, 16)
+			end
+		end
+		if not hash16 then
+			local h1, h2 = 2166136261, 0x9e3779b9
+			for i = 1, #raw_id do
+				local b = string.byte(raw_id, i)
+				h1 = ((h1 ~ b) * 16777619) & 0xffffffff
+				h2 = ((h2 * 131) + b + i) & 0xffffffff
+			end
+			hash16 = string.format("%08x%08x", h1, h2)
+		end
+		return clip_utf8_bytes(raw_id, 56) .. "#" .. hash16
+	end
+
+	local function unique_bounded_run_id(raw_id)
+		if type(raw_id) ~= "string" or #raw_id <= 128 then
+			return raw_id
+		end
+		local existing = alias_for_raw[raw_id]
+		if existing and not (by_id[existing] and by_id[existing].run_id ~= raw_id) then
+			alias_by_id[existing] = raw_id
+			return existing
+		end
+		local base = bounded_run_id_base(raw_id)
+		local cand = base
+		local n = 0
+		while (by_id[cand] and by_id[cand].run_id ~= raw_id) or (alias_by_id[cand] and alias_by_id[cand] ~= raw_id) do
+			n = n + 1
+			cand = base .. ":" .. tostring(n)
+		end
+		alias_by_id[cand] = raw_id
+		alias_for_raw[raw_id] = cand
+		return cand
 	end
 
 	local function index_run(run)
@@ -152,6 +280,15 @@ function M.create(ctx, svc)
 			end
 		end
 		by_id[run.run_id] = run
+		local displaced_raw = alias_by_id[run.run_id]
+		if displaced_raw and displaced_raw ~= run.run_id then
+			alias_by_id[run.run_id] = nil
+			alias_for_raw[displaced_raw] = nil
+			unique_bounded_run_id(displaced_raw)
+		end
+		if #run.run_id > 128 then
+			unique_bounded_run_id(run.run_id)
+		end
 	end
 
 	function S.track_run(run)
@@ -167,6 +304,8 @@ function M.create(ctx, svc)
 	function S.rebuild()
 		history = {}
 		by_id = {}
+		alias_by_id = {}
+		alias_for_raw = {}
 		if svc.session then
 			for _, run in ipairs(records.reconstruct(svc.session)) do
 				index_run(run)
@@ -177,6 +316,477 @@ function M.create(ctx, svc)
 
 	function S.list()
 		return history
+	end
+
+	local function json_array(t)
+		if mare and mare.json and type(mare.json.array) == "function" then
+			return mare.json.array(t or {})
+		end
+		return t or {}
+	end
+
+	local MAX_SNAPSHOT_RUNS = 20
+	local MAX_PAYLOAD_BYTES = 512 * 1024
+	local MAX_SNAPSHOT_LOG_BYTES = 64 * 1024
+	local MAX_INSPECT_LOG_BYTES = 256 * 1024
+	local MAX_LOG_ENTRY_BYTES = 4096
+	local MAX_SNAPSHOT_AGENTS_PER_RUN = 100
+	local MAX_INSPECT_AGENTS_PER_RUN = 500
+	local MAX_AGENT_TEXT_BYTES = 2048
+
+	local function estimate_size(val, seen)
+		local t = type(val)
+		if t == "string" then
+			return #val + 2
+		elseif t == "number" or t == "boolean" then
+			return 8
+		elseif t ~= "table" then
+			return 4
+		end
+		seen = seen or {}
+		if seen[val] then
+			return 4
+		end
+		seen[val] = true
+		local total = 2
+		for k, v in pairs(val) do
+			total = total + #tostring(k) + 4 + estimate_size(v, seen)
+		end
+		return total
+	end
+
+	local function encoded_size(val)
+		if mare and mare.json and type(mare.json.encode_strict) == "function" then
+			local ok, encoded = pcall(mare.json.encode_strict, val)
+			if ok and type(encoded) == "string" then
+				return #encoded
+			end
+			return MAX_PAYLOAD_BYTES + 1
+		end
+		return estimate_size(val)
+	end
+
+	local function copy_usage(u)
+		if type(u) ~= "table" then
+			return nil
+		end
+		return {
+			input = finite_num(u.input) or 0,
+			output = finite_num(u.output) or 0,
+			reasoning = finite_num(u.reasoning) or 0,
+			cache_read = finite_num(u.cache_read) or 0,
+			cache_write = finite_num(u.cache_write) or 0,
+		}
+	end
+
+	local function project_run(run, max_logs, max_log_bytes, max_agents, max_agent_text_bytes)
+		local agents_out = json_array({})
+		local run_truncated = false
+		local running_count, queued_count, completed_count, failed_count, cancelled_count, interrupted_count =
+			0, 0, 0, 0, 0, 0
+		local phase_order = {}
+		local phase_map = {}
+		local function ensure_phase(title, meta_phase)
+			local key = (type(title) == "string" and title ~= "") and sanitize_utf8(title) or "(default)"
+			local entry = phase_map[key]
+			if not entry then
+				entry = {
+					title = key,
+					detail = optional_string(meta_phase and meta_phase.detail),
+					provider = optional_string(meta_phase and meta_phase.provider),
+					model = optional_string(meta_phase and meta_phase.model),
+					total = 0,
+					running = 0,
+					queued = 0,
+					completed = 0,
+					failed = 0,
+					cancelled = 0,
+					interrupted = 0,
+					status = "pending",
+				}
+				phase_map[key] = entry
+				phase_order[#phase_order + 1] = entry
+			elseif meta_phase then
+				entry.detail = entry.detail or optional_string(meta_phase.detail)
+				entry.provider = entry.provider or optional_string(meta_phase.provider)
+				entry.model = entry.model or optional_string(meta_phase.model)
+			end
+			return entry
+		end
+		if type(run.meta) == "table" and type(run.meta.phases) == "table" then
+			for _, mp in ipairs(run.meta.phases) do
+				if type(mp) == "table" and type(mp.title) == "string" and mp.title ~= "" then
+					ensure_phase(mp.title, mp)
+				end
+			end
+		end
+		if type(run.phase_order) == "table" then
+			for _, title in ipairs(run.phase_order) do
+				if type(title) == "string" and title ~= "" then
+					ensure_phase(title)
+				end
+			end
+		end
+		local agents_list = type(run.agents) == "table" and run.agents or {}
+		local total_agents = #agents_list
+		local agent_start = (max_agents and total_agents > max_agents) and (total_agents - max_agents + 1) or 1
+		if agent_start > 1 then
+			run_truncated = true
+		end
+		for idx, a in ipairs(agents_list) do
+			local st = sanitize_utf8(tostring(a.status or "queued"))
+			if st == "running" then
+				running_count = running_count + 1
+			elseif st == "queued" then
+				queued_count = queued_count + 1
+			elseif st == "completed" then
+				completed_count = completed_count + 1
+			elseif st == "cancelled" then
+				cancelled_count = cancelled_count + 1
+			elseif st == "interrupted" or st == "stop_unconfirmed" then
+				interrupted_count = interrupted_count + 1
+			else
+				failed_count = failed_count + 1
+			end
+			local p_entry = ensure_phase(a.phase)
+			p_entry.total = p_entry.total + 1
+			if st == "running" then
+				p_entry.running = p_entry.running + 1
+			elseif st == "queued" then
+				p_entry.queued = p_entry.queued + 1
+			elseif st == "completed" then
+				p_entry.completed = p_entry.completed + 1
+			elseif st == "cancelled" then
+				p_entry.cancelled = p_entry.cancelled + 1
+			elseif st == "interrupted" or st == "stop_unconfirmed" then
+				p_entry.interrupted = p_entry.interrupted + 1
+			else
+				p_entry.failed = p_entry.failed + 1
+			end
+			if idx >= agent_start then
+				local sum_text, sum_clipped =
+					clip_utf8_bytes(optional_string(a.summary), max_agent_text_bytes or MAX_AGENT_TEXT_BYTES)
+				local err_text, err_clipped =
+					clip_utf8_bytes(optional_string(a.error), max_agent_text_bytes or MAX_AGENT_TEXT_BYTES)
+				if sum_clipped or err_clipped then
+					run_truncated = true
+				end
+				agents_out[#agents_out + 1] = {
+					seq = finite_num(a.seq) or #agents_out + 1,
+					label = sanitize_utf8(tostring(a.label or ("agent-" .. tostring(a.seq or (#agents_out + 1))))),
+					phase = optional_string(a.phase),
+					status = st,
+					provider = optional_string(a.provider),
+					model = optional_string(a.model),
+					duration_ms = finite_num(a.duration_ms),
+					started_at_ms = finite_num(a.started_at_ms),
+					ended_at_ms = finite_num(a.ended_at_ms),
+					tool_calls = finite_num(a.tool_calls) or 0,
+					summary = sum_text,
+					error = err_text,
+					usage = copy_usage(a.usage),
+				}
+			end
+		end
+		local clean_current_phase = optional_string(run.current_phase)
+		local phases_out = json_array({})
+		for _, p in ipairs(phase_order) do
+			if p.running > 0 then
+				p.status = "running"
+			elseif p.failed > 0 then
+				p.status = "failed"
+			elseif p.interrupted > 0 then
+				p.status = "interrupted"
+			elseif p.cancelled > 0 and p.completed == 0 then
+				p.status = "cancelled"
+			elseif p.total > 0 and p.completed + p.cancelled == p.total then
+				p.status = "completed"
+			elseif clean_current_phase == p.title and run.status == "running" then
+				p.status = "running"
+			elseif p.queued > 0 then
+				p.status = "queued"
+			else
+				p.status = "pending"
+			end
+			phases_out[#phases_out + 1] = p
+		end
+		local logs_out = json_array({})
+		if type(run.logs) == "table" and max_logs > 0 then
+			local min_idx = math.max(1, #run.logs - max_logs + 1)
+			if min_idx > 1 then
+				run_truncated = true
+			end
+			local reversed = {}
+			local used_bytes = 0
+			local log_budget = max_log_bytes or MAX_SNAPSHOT_LOG_BYTES
+			for i = #run.logs, min_idx, -1 do
+				local item = run.logs[i]
+				local entry = nil
+				local entry_bytes = 0
+				if type(item) == "table" then
+					local msg, msg_clipped = clip_utf8_bytes(tostring(item.message or ""), MAX_LOG_ENTRY_BYTES)
+					if msg_clipped then
+						run_truncated = true
+					end
+					entry = {
+						ts_ms = finite_num(item.ts_ms or item.timestamp),
+						phase = optional_string(item.phase),
+						message = msg,
+					}
+					entry_bytes = #msg + #(tostring(item.phase or "")) + 48
+				elseif type(item) == "string" then
+					local msg, msg_clipped = clip_utf8_bytes(item, MAX_LOG_ENTRY_BYTES)
+					if msg_clipped then
+						run_truncated = true
+					end
+					entry = { message = msg }
+					entry_bytes = #msg + 24
+				end
+				if entry then
+					if #reversed > 0 and used_bytes + entry_bytes > log_budget then
+						run_truncated = true
+						break
+					end
+					used_bytes = used_bytes + entry_bytes
+					reversed[#reversed + 1] = entry
+				end
+			end
+			for i = #reversed, 1, -1 do
+				logs_out[#logs_out + 1] = reversed[i]
+			end
+		end
+		local started_at_ms = finite_num(run.started_at_ms)
+		local ended_at_ms = finite_num(run.ended_at_ms)
+		local duration_ms = finite_num(run.duration_ms)
+		if duration_ms == nil then
+			if ended_at_ms and started_at_ms then
+				local diff = finite_num(ended_at_ms - started_at_ms)
+				if diff then
+					duration_ms = math.max(0, diff)
+				end
+			else
+				local sc = tonumber(run.started_clock)
+				if sc and sc == sc and sc ~= math.huge and sc ~= -math.huge then
+					if mare and mare.task and type(mare.task.clock) == "function" then
+						local now_c = tonumber(mare.task.clock())
+						if now_c and now_c == now_c and now_c ~= math.huge and now_c ~= -math.huge then
+							duration_ms = finite_num(math.max(0, math.floor(now_c - sc)))
+						end
+					end
+				end
+			end
+		end
+		local run_err, err_clipped = clip_utf8_bytes(optional_string(run.error), MAX_AGENT_TEXT_BYTES)
+		if err_clipped then
+			run_truncated = true
+		end
+		local raw_id = tostring(run.run_id)
+		local out_id = raw_id
+		if #raw_id > 128 then
+			out_id = unique_bounded_run_id(raw_id)
+			run_truncated = true
+		else
+			local clean_id = sanitize_utf8(raw_id)
+			if clean_id ~= raw_id then
+				out_id = clean_id
+				if not by_id[clean_id] and not alias_by_id[clean_id] then
+					alias_by_id[clean_id] = raw_id
+				end
+			end
+		end
+		local out_status, status_clipped = clip_utf8_bytes(tostring(run.status or "completed"), 64)
+		if status_clipped then
+			run_truncated = true
+		end
+		local out = {
+			run_id = out_id,
+			name = sanitize_utf8(tostring(run.name or out_id)),
+			description = sanitize_utf8(tostring(run.description or "")),
+			status = out_status,
+			background = run.background == true,
+			current_phase = clean_current_phase,
+			started_at_ms = started_at_ms,
+			ended_at_ms = ended_at_ms,
+			duration_ms = duration_ms,
+			error = run_err,
+			stop_unconfirmed = run.stop_unconfirmed == true,
+			counts = {
+				total = total_agents,
+				running = running_count,
+				queued = queued_count,
+				completed = completed_count,
+				failed = failed_count,
+				cancelled = cancelled_count,
+				interrupted = interrupted_count,
+			},
+			phases = phases_out,
+			agents = agents_out,
+			logs = logs_out,
+		}
+		if run_truncated then
+			out.truncated = true
+		end
+		return out
+	end
+
+	local function shrink_run_to_fit(run_out, max_bytes, container)
+		local target = container or run_out
+		local clipped_phase_meta = false
+		while encoded_size(target) > max_bytes do
+			if #run_out.logs > 0 then
+				table.remove(run_out.logs, 1)
+				run_out.truncated = true
+			elseif #run_out.agents > 0 then
+				table.remove(run_out.agents, 1)
+				run_out.truncated = true
+			elseif not clipped_phase_meta and #run_out.phases > 0 then
+				clipped_phase_meta = true
+				for _, p in ipairs(run_out.phases) do
+					if type(p.detail) == "string" and #p.detail > 128 then
+						p.detail = clip_utf8_bytes(p.detail, 128)
+					end
+					if type(p.title) == "string" and #p.title > 128 then
+						p.title = clip_utf8_bytes(p.title, 128)
+					end
+					if type(p.provider) == "string" and #p.provider > 64 then
+						p.provider = clip_utf8_bytes(p.provider, 64)
+					end
+					if type(p.model) == "string" and #p.model > 64 then
+						p.model = clip_utf8_bytes(p.model, 64)
+					end
+				end
+				run_out.truncated = true
+			elseif #run_out.phases > 0 then
+				table.remove(run_out.phases, 1)
+				run_out.truncated = true
+			elseif type(run_out.description) == "string" and #run_out.description > 128 then
+				run_out.description = clip_utf8_bytes(run_out.description, 128)
+				run_out.truncated = true
+			elseif type(run_out.error) == "string" and #run_out.error > 128 then
+				run_out.error = clip_utf8_bytes(run_out.error, 128)
+				run_out.truncated = true
+			elseif type(run_out.name) == "string" and #run_out.name > 128 then
+				run_out.name = clip_utf8_bytes(run_out.name, 128)
+				run_out.truncated = true
+			elseif type(run_out.current_phase) == "string" and #run_out.current_phase > 128 then
+				run_out.current_phase = clip_utf8_bytes(run_out.current_phase, 128)
+				run_out.truncated = true
+			elseif type(run_out.run_id) == "string" and #run_out.run_id > 128 then
+				local orig_id = run_out.run_id
+				local short_id = unique_bounded_run_id(orig_id)
+				run_out.run_id = short_id
+				run_out.truncated = true
+			elseif type(run_out.status) == "string" and #run_out.status > 64 then
+				run_out.status = clip_utf8_bytes(run_out.status, 64)
+				run_out.truncated = true
+			else
+				break
+			end
+		end
+		if encoded_size(target) > max_bytes then
+			local safe_id = sanitize_utf8(unique_bounded_run_id(tostring(run_out.run_id or "run")))
+			if #safe_id > 128 then
+				safe_id = clip_utf8_bytes(safe_id, 128)
+			end
+			local safe_name = clip_utf8_bytes(tostring(run_out.name or "workflow"), 64)
+			local safe_status = clip_utf8_bytes(tostring(run_out.status or "completed"), 64)
+			local safe_counts = type(run_out.counts) == "table" and run_out.counts
+				or {
+					total = 0,
+					running = 0,
+					queued = 0,
+					completed = 0,
+					failed = 0,
+					cancelled = 0,
+					interrupted = 0,
+				}
+			for k in pairs(run_out) do
+				run_out[k] = nil
+			end
+			run_out.run_id = safe_id
+			run_out.name = safe_name
+			run_out.description = ""
+			run_out.status = safe_status
+			run_out.background = false
+			run_out.stop_unconfirmed = false
+			run_out.counts = safe_counts
+			run_out.phases = json_array({})
+			run_out.agents = json_array({})
+			run_out.logs = json_array({})
+			run_out.truncated = true
+		end
+	end
+
+	function S.snapshot(enabled, tool_name)
+		local runs_out = json_array({})
+		local counts = {
+			total = 0,
+			running = 0,
+			completed = 0,
+			failed = 0,
+			cancelled = 0,
+			interrupted = 0,
+		}
+		local start_idx = math.max(1, #history - MAX_SNAPSHOT_RUNS + 1)
+		local snapshot_truncated = start_idx > 1
+		for i, run in ipairs(history) do
+			counts.total = counts.total + 1
+			local st = tostring(run.status or "completed")
+			if st ~= "total" and counts[st] ~= nil then
+				counts[st] = counts[st] + 1
+			elseif st == "stop_unconfirmed" then
+				counts.interrupted = counts.interrupted + 1
+			else
+				counts.failed = counts.failed + 1
+			end
+			if i >= start_idx then
+				local projected = project_run(run, 50, MAX_SNAPSHOT_LOG_BYTES, MAX_SNAPSHOT_AGENTS_PER_RUN, 512)
+				if projected.truncated then
+					snapshot_truncated = true
+				end
+				runs_out[#runs_out + 1] = projected
+			end
+		end
+		local payload = {
+			enabled = enabled == true,
+			tool_name = sanitize_utf8(tostring(tool_name or "workflow")),
+			counts = counts,
+			runs = runs_out,
+		}
+		if snapshot_truncated then
+			payload.truncated = true
+		end
+		if
+			encoded_size(payload) > MAX_PAYLOAD_BYTES
+			and type(payload.tool_name) == "string"
+			and #payload.tool_name > 128
+		then
+			payload.tool_name = clip_utf8_bytes(payload.tool_name, 128)
+			payload.truncated = true
+		end
+		while #runs_out > 1 and encoded_size(payload) > MAX_PAYLOAD_BYTES do
+			table.remove(runs_out, 1)
+			payload.truncated = true
+		end
+		if #runs_out == 1 and encoded_size(payload) > MAX_PAYLOAD_BYTES then
+			payload.truncated = true
+			shrink_run_to_fit(runs_out[1], MAX_PAYLOAD_BYTES, payload)
+			if encoded_size(payload) > MAX_PAYLOAD_BYTES then
+				table.remove(runs_out, 1)
+			end
+		end
+		return payload
+	end
+
+	function S.inspect(run_id)
+		local resolved_id = by_id[run_id] and run_id or alias_by_id[run_id]
+		local run = resolved_id and by_id[resolved_id] or nil
+		if not run then
+			return nil
+		end
+		local out = project_run(run, 200, MAX_INSPECT_LOG_BYTES, MAX_INSPECT_AGENTS_PER_RUN, MAX_AGENT_TEXT_BYTES)
+		shrink_run_to_fit(out, MAX_PAYLOAD_BYTES, out)
+		return out
 	end
 
 	function S.render_tool(args, result, expanded)

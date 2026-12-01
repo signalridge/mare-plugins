@@ -11,6 +11,78 @@ local Workflow = {}
 ---@return string
 function Workflow:tool_name() end
 
+---@class mare.WorkflowRunCounts
+---@field total integer
+---@field running integer
+---@field queued integer
+---@field completed integer
+---@field failed integer
+---@field cancelled integer
+---@field interrupted integer
+
+---@class mare.WorkflowPhaseSnapshot
+---@field title string
+---@field detail? string
+---@field provider? string
+---@field model? string
+---@field total integer
+---@field running integer
+---@field queued integer
+---@field completed integer
+---@field failed integer
+---@field cancelled integer
+---@field interrupted integer
+---@field status string
+
+---@class mare.WorkflowAgentSnapshot
+---@field seq integer
+---@field label string
+---@field phase? string
+---@field status string
+---@field provider? string
+---@field model? string
+---@field duration_ms? integer
+---@field started_at_ms? integer
+---@field ended_at_ms? integer
+---@field tool_calls integer
+---@field summary? string
+---@field error? string
+---@field usage? table
+
+---@class mare.WorkflowRunSnapshot
+---@field run_id string
+---@field name string
+---@field description string
+---@field status string
+---@field background boolean
+---@field current_phase? string
+---@field started_at_ms? integer
+---@field ended_at_ms? integer
+---@field duration_ms? integer
+---@field error? string
+---@field stop_unconfirmed boolean
+---@field counts mare.WorkflowRunCounts
+---@field phases mare.WorkflowPhaseSnapshot[]
+---@field agents mare.WorkflowAgentSnapshot[]
+---@field logs table[]
+---@field truncated? boolean
+
+---@class mare.WorkflowSnapshot
+---@field enabled boolean
+---@field tool_name string
+---@field counts {total: integer, running: integer, completed: integer, failed: integer, cancelled: integer, interrupted: integer}
+---@field runs mare.WorkflowRunSnapshot[]
+---@field truncated? boolean
+
+--- Return a detached read-only snapshot of workflow runs in the current session.
+---@return mare.WorkflowSnapshot
+function Workflow:snapshot() end
+
+--- Return a detached read-only inspection view for a single workflow run.
+---@param run_id string
+---@return mare.WorkflowRunSnapshot Raises structured error (`workflows.unknown_run`).
+function Workflow:inspect(run_id) end
+
 ---@class mare.WorkflowPanelConfig
 ---@field layout? "grid"|"list"
 ---@field max_height? number Fraction of terminal height (default 0.33)

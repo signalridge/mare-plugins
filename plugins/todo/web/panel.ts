@@ -1,0 +1,178 @@
+import {
+  callPanelMethod,
+  clear,
+  el,
+  formatError,
+  mountPanel,
+  renderStandaloneFallback,
+  setupPanelLifecycle,
+  type MarePanelContext,
+} from "@mare-web/panel-sdk";
+
+interface TodoItem {
+  content: string;
+  status: "pending" | "in_progress" | "completed";
+}
+
+interface TodoSnapshot {
+  todos: TodoItem[] | null;
+  explanation?: string | null;
+}
+
+function statusBadge(status: TodoItem["status"]): { text: string; cls: string; mark: string } {
+  switch (status) {
+    case "completed":
+      return { text: "done", cls: "badge-success", mark: "✓" };
+    case "in_progress":
+      return { text: "active", cls: "badge-accent", mark: "◐" };
+    default:
+      return { text: "pending", cls: "", mark: "○" };
+  }
+}
+
+export async function mountTodoPanel(ctx: MarePanelContext) {
+  const root = document.getElementById("app") ?? document.body;
+  let snapshot: TodoSnapshot = { todos: null, explanation: null };
+  let errorMsg: string | null = null;
+  let loading = false;
+
+  const render = (): void => {
+    clear(root);
+    const items = snapshot.todos ?? [];
+    const total = items.length;
+    const completed = items.filter((t) => t.status === "completed").length;
+    const inProgress = items.filter((t) => t.status === "in_progress").length;
+    const pending = total - completed - inProgress;
+    const pct = total > 0 ? Math.round((completed / total) * 100) : 0;
+
+    const subtitle =
+      snapshot.todos === null
+        ? "No active checklist"
+        : `${completed}/${total} completed (${pct}%)`;
+
+    const bodyChildren: Array<Node | null> = [];
+    if (errorMsg) {
+      bodyChildren.push(el("div", { className: "error-banner", text: errorMsg }));
+    }
+
+    if (snapshot.todos === null) {
+      bodyChildren.push(
+        el("div", {
+          className: "empty-state",
+          text: "No active checklist in this session.",
+        }),
+      );
+    } else {
+      bodyChildren.push(
+        el("div", { className: "card" }, [
+          el("div", { className: "row" }, [
+            el("span", { className: "section-label", text: "Progress" }),
+            el("span", { className: "mono tabular", text: `${pct}%` }),
+          ]),
+          el("div", { className: "progress-track" }, [
+            (() => {
+              const fill = el("div", {
+                className: `progress-fill${pct === 100 && total > 0 ? " is-done" : ""}`,
+              });
+              fill.style.width = `${pct}%`;
+              return fill;
+            })(),
+          ]),
+          el("div", { className: "row-wrap" }, [
+            el("span", { className: "badge badge-accent tabular", text: `${inProgress} active` }),
+            el("span", { className: "badge tabular", text: `${pending} pending` }),
+            el("span", { className: "badge badge-success tabular", text: `${completed} done` }),
+          ]),
+        ]),
+      );
+
+      if (snapshot.explanation) {
+        bodyChildren.push(
+          el("div", { className: "card" }, [
+            el("span", { className: "section-label", text: "Plan Note" }),
+            el("div", { className: "muted", text: snapshot.explanation }),
+          ]),
+        );
+      }
+
+      if (total === 0) {
+        bodyChildren.push(
+          el("div", { className: "empty-state", text: "Checklist cleared (0 items)." }),
+        );
+      } else {
+        for (let i = 0; i < items.length; i += 1) {
+          const item = items[i]!;
+          const badge = statusBadge(item.status);
+          bodyChildren.push(
+            el("div", { className: `card${item.status === "in_progress" ? " is-selected" : ""}` }, [
+              el("div", { className: "row" }, [
+                el("div", { className: "row-wrap" }, [
+                  el("span", { className: "mono dim", text: `${i + 1}.` }),
+                  el("span", { className: "mono", text: badge.mark }),
+                  el("span", { text: item.content }),
+                ]),
+                el("span", { className: `badge ${badge.cls}`, text: badge.text }),
+              ]),
+            ]),
+          );
+        }
+      }
+    }
+
+    root.appendChild(
+      el("div", { className: "panel-shell" }, [
+        el("div", { className: "panel-header" }, [
+          el("div", { className: "panel-title-wrap" }, [
+            el("div", { className: "panel-title", text: "Todos" }),
+            el("div", { className: "panel-subtitle tabular", text: subtitle }),
+          ]),
+          el("div", { className: "panel-actions" }, [
+            el("button", {
+              className: "btn",
+              type: "button",
+              disabled: loading,
+              text: loading ? "Refreshing…" : "Refresh",
+              onClick: () => void refresh(),
+            }),
+          ]),
+        ]),
+        el("div", { className: "panel-body" }, bodyChildren),
+      ]),
+    );
+  };
+
+  const refresh = async (): Promise<void> => {
+    if (ctx.signal.aborted || loading) return;
+    loading = true;
+    render();
+    try {
+      const next = await callPanelMethod<TodoSnapshot>(ctx, "todo.snapshot", {});
+      if (ctx.signal.aborted) return;
+      snapshot = {
+        todos: Array.isArray(next?.todos) ? next.todos : null,
+        explanation: typeof next?.explanation === "string" ? next.explanation : null,
+      };
+      errorMsg = null;
+    } catch (err) {
+      if (ctx.signal.aborted) return;
+      errorMsg = formatError(err);
+    } finally {
+      loading = false;
+      if (!ctx.signal.aborted) render();
+    }
+  };
+
+  const disposeLifecycle = setupPanelLifecycle(ctx, refresh, 2500);
+  render();
+
+  return () => {
+    disposeLifecycle();
+    clear(root);
+  };
+}
+
+if (typeof document !== "undefined" && typeof window !== "undefined") {
+  void mountPanel(mountTodoPanel).catch((err) => {
+    renderStandaloneFallback("Todos", err);
+  });
+}

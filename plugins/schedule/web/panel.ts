@@ -1,0 +1,414 @@
+import {
+  callPanelMethod,
+  clear,
+  el,
+  formatDurationMs,
+  formatError,
+  formatRelativeTimeMs,
+  hasPanelMethod,
+  mountPanel,
+  renderStandaloneFallback,
+  setupPanelLifecycle,
+  type MarePanelContext,
+} from "@mare-web/panel-sdk";
+
+interface LoopTask {
+  id: string;
+  revision: number;
+  mode: "fixed" | "adaptive";
+  prompt: string;
+  status: "active" | "paused" | "expired";
+  next_due?: number | null;
+  effective_delay: number;
+  delay_reason: string;
+  pending: boolean;
+  owned_turn_id?: string | null;
+  error?: string | null;
+}
+
+interface DurableSchedule {
+  revision: number;
+  record: {
+    id: string;
+    title: string;
+    prompt: string;
+    kind: string;
+    scheduled_at: string;
+  };
+  timing?: {
+    kind: string;
+    cron?: string;
+    rrule?: string;
+    every_seconds?: number;
+    after_seconds?: number;
+  };
+  target?: {
+    kind: string;
+    session_id?: string;
+  };
+  status: "active" | "paused" | "ended";
+  updated_at: string;
+}
+
+interface DeliveryHistoryRecord {
+  message_id?: string;
+  input_id?: string;
+  target_session_id?: string;
+  scheduled_at?: string;
+  delivered_at?: string;
+  prompt?: string;
+}
+
+interface ScheduleSnapshot {
+  loop_tasks: LoopTask[];
+  durable: {
+    items: DurableSchedule[];
+    total: number;
+  };
+  limits: {
+    minimum_seconds?: number;
+    retention_days?: number;
+    retention_records?: number;
+  };
+  now_ms: number;
+}
+
+type ScheduleTab = "all" | "durable" | "loops";
+
+function scheduleBadge(status: string): string {
+  switch (status) {
+    case "active":
+      return "badge-accent";
+    case "paused":
+      return "badge-warning";
+    case "ended":
+    case "expired":
+      return "";
+    default:
+      return "badge-info";
+  }
+}
+
+export async function mountSchedulePanel(ctx: MarePanelContext) {
+  const root = document.getElementById("app") ?? document.body;
+  let snapshot: ScheduleSnapshot = {
+    loop_tasks: [],
+    durable: { items: [], total: 0 },
+    limits: {},
+    now_ms: Date.now(),
+  };
+  let activeTab: ScheduleTab = "all";
+  let expandedId: string | null = null;
+  let expandedHistory: DeliveryHistoryRecord[] = [];
+  let historySeq = 0;
+  let refreshError: string | null = null;
+  let actionError: string | null = null;
+  let loading = false;
+  let mutating = false;
+
+  const canControlLoop = hasPanelMethod(ctx, "schedule.control");
+  const canToggleDurable = hasPanelMethod(ctx, "schedule.toggle_durable");
+  const canHistory = hasPanelMethod(ctx, "schedule.history");
+
+  const controlLoop = async (
+    action: "pause" | "resume" | "stop",
+    target: string,
+  ): Promise<void> => {
+    if (!canControlLoop || mutating) return;
+    mutating = true;
+    actionError = null;
+    render();
+    try {
+      await callPanelMethod(ctx, "schedule.control", { action, target });
+    } catch (err) {
+      if (!ctx.signal.aborted) actionError = formatError(err);
+    } finally {
+      mutating = false;
+      if (!ctx.signal.aborted) await refresh();
+    }
+  };
+
+  const toggleDurable = async (item: DurableSchedule): Promise<void> => {
+    if (!canToggleDurable || mutating) return;
+    mutating = true;
+    actionError = null;
+    render();
+    try {
+      await callPanelMethod(ctx, "schedule.toggle_durable", {
+        id: item.record.id,
+        active: item.status !== "active",
+        expected_updated_at: item.updated_at,
+      });
+    } catch (err) {
+      if (!ctx.signal.aborted) actionError = formatError(err);
+    } finally {
+      mutating = false;
+      if (!ctx.signal.aborted) await refresh();
+    }
+  };
+
+  const inspectDurable = async (id: string): Promise<void> => {
+    if (expandedId === id) {
+      historySeq += 1;
+      expandedId = null;
+      expandedHistory = [];
+      render();
+      return;
+    }
+    const reqSeq = ++historySeq;
+    expandedId = id;
+    expandedHistory = [];
+    actionError = null;
+    render();
+    if (canHistory) {
+      try {
+        const res = await callPanelMethod<{ records?: DeliveryHistoryRecord[] }>(
+          ctx,
+          "schedule.history",
+          { request: { id, limit: 15 } },
+        );
+        if (ctx.signal.aborted || expandedId !== id || reqSeq !== historySeq) {
+          return;
+        }
+        expandedHistory = Array.isArray(res?.records) ? res.records : [];
+      } catch (err) {
+        if (!ctx.signal.aborted && expandedId === id && reqSeq === historySeq) {
+          actionError = formatError(err);
+        }
+      }
+    }
+    if (!ctx.signal.aborted && expandedId === id && reqSeq === historySeq) {
+      render();
+    }
+  };
+
+  const render = (): void => {
+    clear(root);
+    const durableItems = snapshot.durable?.items ?? [];
+    const loopItems = snapshot.loop_tasks ?? [];
+    const subtitle = `${durableItems.length} durable · ${loopItems.length} session loop${
+      loopItems.length === 1 ? "" : "s"
+    }`;
+
+    const tabs = el("div", { className: "tabs" }, [
+      ...(
+        [
+          ["all", `All (${durableItems.length + loopItems.length})`],
+          ["durable", `Durable (${durableItems.length})`],
+          ["loops", `Loops (${loopItems.length})`],
+        ] as Array<[ScheduleTab, string]>
+      ).map(([key, label]) =>
+        el("button", {
+          className: `tab${activeTab === key ? " is-active" : ""}`,
+          type: "button",
+          text: label,
+          onClick: () => {
+            activeTab = key;
+            render();
+          },
+        }),
+      ),
+    ]);
+
+    const bodyChildren: Array<Node | null> = [tabs];
+    if (actionError) {
+      bodyChildren.push(
+        el("div", { className: "error-banner row" }, [
+          el("span", { text: actionError }),
+          el("button", {
+            className: "btn btn-sm",
+            type: "button",
+            text: "Dismiss",
+            onClick: () => {
+              actionError = null;
+              render();
+            },
+          }),
+        ]),
+      );
+    }
+    if (refreshError) {
+      bodyChildren.push(el("div", { className: "error-banner", text: refreshError }));
+    }
+
+    const showDurable = activeTab === "all" || activeTab === "durable";
+    const showLoops = activeTab === "all" || activeTab === "loops";
+
+    if (showDurable) {
+      bodyChildren.push(el("div", { className: "section-label", text: "Durable Schedules" }));
+      if (durableItems.length === 0) {
+        bodyChildren.push(
+          el("div", { className: "empty-state", text: "No durable schedules configured." }),
+        );
+      } else {
+        for (const item of durableItems) {
+          const isExpanded = expandedId === item.record.id;
+          bodyChildren.push(
+            el("div", { className: `card${isExpanded ? " is-selected" : ""}` }, [
+              el("div", { className: "row" }, [
+                el("div", { className: "row-wrap" }, [
+                  el("strong", { text: item.record.title }),
+                  el("span", { className: "badge mono", text: item.record.kind }),
+                ]),
+                el("span", {
+                  className: `badge ${scheduleBadge(item.status)}`,
+                  text: item.status,
+                }),
+              ]),
+              el("div", { className: "muted", text: item.record.prompt }),
+              el("div", { className: "row" }, [
+                el("div", { className: "row-wrap muted mono" }, [
+                  el("span", { text: `next: ${item.record.scheduled_at}` }),
+                  item.target?.kind && el("span", { text: `target: ${item.target.kind}` }),
+                ]),
+                el("div", { className: "row-wrap" }, [
+                  canHistory &&
+                    el("button", {
+                      className: "btn btn-sm",
+                      type: "button",
+                      text: isExpanded ? "Hide History" : "History",
+                      onClick: () => void inspectDurable(item.record.id),
+                    }),
+                  canToggleDurable &&
+                    item.status !== "ended" &&
+                    el("button", {
+                      className: "btn btn-sm btn-accent",
+                      type: "button",
+                      disabled: mutating,
+                      text: item.status === "active" ? "Pause" : "Resume",
+                      onClick: () => void toggleDurable(item),
+                    }),
+                ]),
+              ]),
+              isExpanded &&
+                el("div", { className: "code-box" }, [
+                  expandedHistory.length === 0
+                    ? "No delivery records yet."
+                    : expandedHistory
+                        .map((h) => {
+                          const ref = h.input_id ?? h.message_id ?? "enqueued";
+                          const target = h.target_session_id ? ` → ${h.target_session_id}` : "";
+                          return `${h.delivered_at ?? "?"} · ${ref}${target}`;
+                        })
+                        .join("\n"),
+                ]),
+            ]),
+          );
+        }
+      }
+    }
+
+    if (showLoops) {
+      bodyChildren.push(el("div", { className: "section-label", text: "Session Loop Timers" }));
+      if (loopItems.length === 0) {
+        bodyChildren.push(
+          el("div", { className: "empty-state", text: "No active /loop timers in this session." }),
+        );
+      } else {
+        for (const t of loopItems) {
+          bodyChildren.push(
+            el("div", { className: "card" }, [
+              el("div", { className: "row" }, [
+                el("div", { className: "row-wrap" }, [
+                  el("span", { className: "mono dim", text: `#${t.id}` }),
+                  el("span", { className: "badge mono", text: t.mode }),
+                  el("span", {
+                    className: "badge mono tabular",
+                    text: formatDurationMs(t.effective_delay),
+                  }),
+                ]),
+                el("span", {
+                  className: `badge ${scheduleBadge(t.status)}`,
+                  text: t.status,
+                }),
+              ]),
+              el("div", { text: t.prompt }),
+              el("div", { className: "row" }, [
+                el("div", { className: "row-wrap muted mono" }, [
+                  t.next_due != null &&
+                    el("span", {
+                      text: `due ${formatRelativeTimeMs(t.next_due, snapshot.now_ms)}`,
+                    }),
+                  el("span", { text: t.delay_reason }),
+                ]),
+                canControlLoop &&
+                  t.status !== "expired" &&
+                  el("div", { className: "row-wrap" }, [
+                    el("button", {
+                      className: "btn btn-sm",
+                      type: "button",
+                      disabled: mutating,
+                      text: t.status === "active" ? "Pause" : "Resume",
+                      onClick: () =>
+                        void controlLoop(t.status === "active" ? "pause" : "resume", t.id),
+                    }),
+                    el("button", {
+                      className: "btn btn-sm btn-danger",
+                      type: "button",
+                      disabled: mutating,
+                      text: "Stop",
+                      onClick: () => void controlLoop("stop", t.id),
+                    }),
+                  ]),
+              ]),
+              t.error ? el("div", { className: "error-banner", text: t.error }) : null,
+            ]),
+          );
+        }
+      }
+    }
+
+    root.appendChild(
+      el("div", { className: "panel-shell" }, [
+        el("div", { className: "panel-header" }, [
+          el("div", { className: "panel-title-wrap" }, [
+            el("div", { className: "panel-title", text: "Schedule" }),
+            el("div", { className: "panel-subtitle tabular", text: subtitle }),
+          ]),
+          el("div", { className: "panel-actions" }, [
+            el("button", {
+              className: "btn",
+              type: "button",
+              disabled: loading,
+              text: loading ? "Refreshing…" : "Refresh",
+              onClick: () => void refresh(),
+            }),
+          ]),
+        ]),
+        el("div", { className: "panel-body" }, bodyChildren),
+      ]),
+    );
+  };
+
+  const refresh = async (): Promise<void> => {
+    if (ctx.signal.aborted || loading) return;
+    loading = true;
+    render();
+    try {
+      const next = await callPanelMethod<ScheduleSnapshot>(ctx, "schedule.snapshot", {});
+      if (ctx.signal.aborted) return;
+      snapshot = next;
+      refreshError = null;
+    } catch (err) {
+      if (ctx.signal.aborted) return;
+      refreshError = formatError(err);
+    } finally {
+      loading = false;
+      if (!ctx.signal.aborted) render();
+    }
+  };
+
+  const disposeLifecycle = setupPanelLifecycle(ctx, refresh, 2500);
+  render();
+
+  return () => {
+    disposeLifecycle();
+    clear(root);
+  };
+}
+
+if (typeof document !== "undefined" && typeof window !== "undefined") {
+  void mountPanel(mountSchedulePanel).catch((err) => {
+    renderStandaloneFallback("Schedule", err);
+  });
+}

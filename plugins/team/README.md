@@ -25,9 +25,12 @@ Active and pending tasks are also injected into model context via the `team:boar
 - **Automatic subagent lease release**: when `release_on_agent_end = true` (default), `team` listens to `subagent/completed` and releases active leases held by the finished subagent (scoped to matching parent session and generation).
 - **Cross-VM coordination**: writes are serialized with an in-VM FIFO queue and `mare.lock.file` (`5000` ms timeout) over `<state>/team/<session_id>.json` (mode `0600` on Unix) via a private host-context worker when `shared_file = true`, so mutating tools work under default `auto` (`workspace-write`) sandboxes as well as `full-access`. Parent sessions record mutations as durable `team/task` session records and flush child-originated disk mutations back into the session journal so `/resume` restores the complete board. Read-only sessions reject mutations.
 
-## Lua service (`team`) and events
+## Service (`team`), Web Panel, and events
 
-`team` publishes a session-scoped Lua contract (`expose = "lua"`): `create(args)`, `list(opts?)`, `claim(args?)`, `update(args)`, `complete(args)`, and `clear()`.
+`team` publishes a session-scoped contract:
+
+- **`expose = "lua"`**: `create(args)`, `claim(args?)`, `update(args)`, `complete(args)`, and `clear()`.
+- **`expose = "both"`**: `list(opts?)` and `snapshot()` (`access = "peer"`), plus `release_lease(id, expected_revision?)` (`access = "primary"`) for the co-located Web Panel (`panel_id = "board"`, `slot = "inspector"`, `scope = "session"`).
 
 Bus events (`expose = "lua"`): `team/task-created`, `team/task-claimed`, `team/task-updated`, `team/task-completed`, and `team/board-cleared`.
 

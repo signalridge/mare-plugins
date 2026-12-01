@@ -84,10 +84,12 @@ jobs:
                       flags["specs"] = True
                       matched = True
                   if (
-                      path.startswith(("scripts/", ".github/"))
+                      path.startswith(("scripts/", ".github/", "packages/"))
                       or path in (
                           "plugins.toml",
                           "mare-plugin.toml",
+                          "package.json",
+                          "tsconfig.json",
                           "justfile",
                           ".release-please-manifest.json",
                           "release-please-config.json",
@@ -161,12 +163,14 @@ jobs:
         run: |
           set -euo pipefail
           stylua_ver="$(jq -er '.stylua | strings' .github/ci-tools.json)"
+          bun_ver="$(jq -er '.bun | strings' .github/ci-tools.json)"
           ast_grep_ver="$(jq -er '.ast_grep.version | strings' .github/ci-tools.json)"
           ast_grep_sha="$(jq -er '.ast_grep.sha256 | strings' .github/ci-tools.json)"
           luals_ver="$(jq -er '.lua_language_server.version | strings' .github/ci-tools.json)"
           luals_sha="$(jq -er '.lua_language_server.sha256 | strings' .github/ci-tools.json)"
           {
             echo "stylua=${stylua_ver}"
+            echo "bun=${bun_ver}"
             echo "ast_grep_version=${ast_grep_ver}"
             echo "ast_grep_sha256=${ast_grep_sha}"
             echo "luals_version=${luals_ver}"
@@ -228,6 +232,19 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           version: ${{ steps.tools.outputs.stylua }}
           args: --check plugins types tests
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: needs.changes.outputs.code == 'true'
+        with:
+          bun-version: ${{ steps.tools.outputs.bun }}
+
+      - name: Verify and test plugin web panels
+        if: needs.changes.outputs.code == 'true'
+        run: |
+          bun run verify:panels
+          bun test tests/web_panels.test.ts
+          bun run build:panels
+          git diff --exit-code -- plugins/*/dist plugins/*/web-build.json
 
       - name: Validate manifests, contracts, CI policy, and Lua public API
         if: needs.changes.outputs.code == 'true'

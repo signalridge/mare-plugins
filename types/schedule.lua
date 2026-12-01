@@ -61,3 +61,13 @@ function Schedule:run(request, options) end
 
 ---@return table
 function Schedule:delivery_limits() end
+
+---@return { loop_tasks: table[], durable: table, limits: table, now_ms: integer } Raises structured error (`schedule.schedule_unavailable`).
+function Schedule:snapshot() end
+
+---@async
+---@param id string
+---@param active boolean
+---@param expected_updated_at? string
+---@return table Raises structured error (`schedule.invalid_schedule`, `schedule.not_found`, `schedule.schedule_unavailable`).
+function Schedule:toggle_durable(id, active, expected_updated_at) end

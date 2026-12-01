@@ -11,3 +11,17 @@ tools = ["workflow"]
 commands = ["/workflow"]
 hooks = ["session/loaded", "session/changed", "option/changed"]
 services = ["workflows"]
+
+[web]
+dir = "dist"
+build_manifest = "web-build.json"
+
+[[web.panels]]
+panel_id = "runs"
+title = "Workflows"
+icon = "workflow"
+slot = "inspector"
+entry = "index.html"
+scope = "session"
+requires_services = [{ service = "workflows", methods = ["snapshot", "inspect"] }]
+order = 20

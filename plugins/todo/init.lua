@@ -8,7 +8,8 @@ return {
 			methods = {
 				snapshot = {
 					doc = "Return a detached read-only snapshot of the current session's checklist.",
-					expose = "lua",
+					expose = "both",
+					access = "peer",
 					scope = "session",
 					params = {
 						type = "object",

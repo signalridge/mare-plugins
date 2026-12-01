@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Mare Panel — Team Board</title>
+</head>
+<body>
+<div id="app"></div>
+<script>(()=>{var{defineProperty:U,getOwnPropertyNames:xe,getOwnPropertyDescriptor:ye}=Object,ve=Object.prototype.hasOwnProperty;function ke(e){return this[e]}var _e=(e)=>{var n=(ee??=new WeakMap).get(e),t;if(n)return n;if(n=U({},"__esModule",{value:!0}),e&&typeof e==="object"||typeof e==="function"){for(var o of xe(e))if(!ve.call(n,o))U(n,o,{get:ke.bind(e,o),enumerable:!(t=ye(e,o))||t.enumerable})}return ee.set(e,n),n},ee;var Pe=(e)=>e;function Ee(e,n){this[e]=Pe.bind(null,n)}var we=(e,n)=>{for(var t in n)U(e,t,{get:n[t],enumerable:!0,configurable:!0,set:Ee.bind(n,t)})};var He={};we(He,{mountTeamPanel:()=>me});var N="mare.panel/1",S=1,ne=1e4;var te=1048576;class u extends Error{code;data;name="PanelSdkError";constructor(e,n,t){super(n);this.code=e;this.data=t}}function V(e){return typeof e==="object"&&e!==null&&!Array.isArray(e)}function oe(e){return V(e)&&e.protocol==="mare.panel/1"&&e.v===1&&typeof e.type==="string"}function K(e){if(typeof e!=="string"||e.length===0||e==="*"||e==="null")throw new u("invalid_origin","Parent origin must be a concrete http(s) origin");let n;try{n=new URL(e)}catch{throw new u("invalid_origin","Parent origin is not a valid URL")}if(n.protocol!=="http:"&&n.protocol!=="https:"||n.origin!==e||n.origin==="null")throw new u("invalid_origin","Parent origin must be an exact scheme://host[:port] origin");return n.origin}function re(e){if(!e||typeof e!=="object")throw new u("invalid_binding","Panel binding is required");let n={plugin:String(e.plugin??""),panel_id:String(e.panel_id??""),instance_id:String(e.instance_id??""),mount_generation:String(e.mount_generation??"")};if(!n.plugin||!n.panel_id||!n.instance_id||!n.mount_generation)throw new u("invalid_binding","Panel binding is missing required identity fields");if(e.scope==="host")return Object.freeze({scope:"host",...n});if(e.scope==="session"){if(!e.session_id||!e.session_epoch)throw new u("invalid_binding","Session panel binding requires session_id and session_epoch");return Object.freeze({scope:"session",...n,session_id:String(e.session_id),session_epoch:String(e.session_epoch)})}throw new u("invalid_binding","Panel binding scope must be 'session' or 'host'")}var Me="mare_nonce",Te="mare_origin",Ne=/^[A-Za-z0-9_-]{32,}$/;function Se(e){return typeof e==="string"&&Ne.test(e)}function ae(e){let n=e??(typeof window<"u"?window:void 0);if(!n?.location)throw new u("missing_location","Window location is unavailable");let t=n.location.hash||"";try{n.history?.replaceState(null,"",`${n.location.pathname}${n.location.search}`)}catch{}if(n.location.hash)try{n.location.hash=""}catch{}let o=t.startsWith("#")?t.slice(1):t,r="",s=null;if(o.includes("=")){let l=new URLSearchParams(o);r=l.get(Me)??"",s=l.get(Te)}else r=o;if(!Se(r))throw new u("missing_nonce","Missing or invalid handshake nonce in URL fragment");let c;if(s!==null&&s.length>0)c=K(s);return{nonce:r,...c?{parentOrigin:c}:{}}}var Re=new TextEncoder;function Y(e){let n=JSON.stringify(e);if(n===void 0)return 4;return Re.encode(n).byteLength}var Ae=/^#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/,Oe=/^[a-zA-Z0-9_-]{1,128}$/,Ce=new Set(["__proto__","constructor","prototype"]);function G(e){return Oe.test(e)&&!Ce.has(e)}function se(e,n,t){Object.defineProperty(e,n,{value:t,enumerable:!0,configurable:!0,writable:!0})}function O(e){if(typeof e!=="string")return;let n=e.trim();return Ae.test(n)?n:void 0}function q(e){if(!e||typeof e!=="object")return null;if(typeof e.revision!=="number"||!Number.isFinite(e.revision))return null;let n={};if(e.styles&&typeof e.styles==="object")for(let[o,r]of Object.entries(e.styles)){if(!G(o)||!r||typeof r!=="object")continue;let s={},c=O(r.fg),l=O(r.bg);if(c)s.fg=c;if(l)s.bg=l;if(r.bold===!0)s.bold=!0;if(r.dim===!0)s.dim=!0;if(r.italic===!0)s.italic=!0;if(r.underline===!0)s.underline=!0;if(r.strike===!0)s.strike=!0;if(r.reverse===!0)s.reverse=!0;if(Object.keys(s).length>0)se(n,o,Object.freeze(s))}let t={};if(e.icons&&typeof e.icons==="object"){for(let[o,r]of Object.entries(e.icons))if(G(o)&&typeof r==="string")se(t,o,r)}return Object.freeze({...typeof e.active==="string"?{active:e.active}:{},appearance:e.appearance==="light"?"light":"dark",...typeof e.dark==="string"?{dark:e.dark}:{},...typeof e.light==="string"?{light:e.light}:{},...typeof e.preference==="string"?{preference:e.preference}:{},revision:e.revision,styles:Object.freeze(n),...typeof e.syntax==="string"?{syntax:e.syntax}:{},icons:Object.freeze(t)})}function ie(e){let n=e.trim().replace(/^#/,"");if(n.length===3||n.length===4){let t=parseInt(n[0]+n[0],16),o=parseInt(n[1]+n[1],16),r=parseInt(n[2]+n[2],16);return Number.isNaN(t+o+r)?null:{r:t,g:o,b:r}}if(n.length===6||n.length===8){let t=parseInt(n.slice(0,2),16),o=parseInt(n.slice(2,4),16),r=parseInt(n.slice(4,6),16);return Number.isNaN(t+o+r)?null:{r:t,g:o,b:r}}return null}function I(e){let n=e/255;return n<=0.04045?n/12.92:Math.pow((n+0.055)/1.055,2.4)}function W(e){if(!e)return null;let n=ie(e);if(!n)return null;return 0.2126*I(n.r)+0.7152*I(n.g)+0.0722*I(n.b)}function Le(e){let n=ie(e);if(!n)return;let t=I(n.r),o=I(n.g),r=I(n.b),s=Math.cbrt(0.4122214708*t+0.5363325363*o+0.0514459929*r),c=Math.cbrt(0.2119034982*t+0.6806995451*o+0.1073969566*r),l=Math.cbrt(0.0883024619*t+0.2817188376*o+0.6299787005*r),f=0.2104542553*s+0.793617785*c-0.0040720468*l,_=1.9779984951*s-2.428592205*c+0.4505937099*l,h=0.0259040371*s+0.7827717662*c-0.808675766*l,y=Math.hypot(_,h),k=Math.atan2(h,_)*180/Math.PI;if(k<0)k+=360;return`oklch(${Math.max(0,Math.min(1,f)).toFixed(4)} ${y.toFixed(4)} ${y<0.0005?"0":k.toFixed(2)})`}function le(e){if(!e)return"dark";if(e.appearance==="light")return"light";let n=W(O(e.styles?.MareCodeBlock?.bg));if(n!==null){if(n>0.45)return"light";if(n<0.25)return"dark"}let t=W(O(e.styles?.MareUserMessage?.bg??e.styles?.MareSelection?.bg));if(t!==null&&t>0.45)return"light";let o=W(O(e.styles?.MareMuted?.fg??e.styles?.MareText?.fg));if(o!==null&&o<0.25)return"light";return e.appearance==="light"?"light":"dark"}function $e(e){let n=le(e),t=n==="light",o=[];for(let[C,P]of Object.entries(e.styles)){if(!G(C))continue;let M=O(P.fg),A=O(P.bg);if(M)o.push(`  --mare-${C}-fg: ${M};`);if(A)o.push(`  --mare-${C}-bg: ${A};`)}let r=(C,P)=>{let M=O(e.styles?.[C]?.[P]);return M?Le(M):void 0},s=r("MareAccent","fg")??r("MareTitle","fg")??(t?"oklch(0.49 0.16 212)":"oklch(0.74 0.145 205)"),c=r("MareCodeBlock","bg")??(t?"oklch(0.958 0.006 250)":"oklch(0.145 0.014 252)"),l=r("MareText","fg")??(t?"oklch(0.21 0.018 252)":"oklch(0.92 0.012 248)"),f=t?`color-mix(in oklch, ${c} 28%, oklch(0.985 0.003 250))`:`color-mix(in oklch, ${c} 82%, oklch(0.16 0.014 252))`,_=t?"oklch(0.998 0.002 250)":`color-mix(in oklch, ${f} 92%, white)`,h=t?`color-mix(in oklch, ${c} 54%, white)`:`color-mix(in oklch, ${f} 84%, white)`,y=t?`color-mix(in oklch, ${c} 76%, white)`:`color-mix(in oklch, ${f} 76%, white)`,k=r("MareMuted","fg")??`color-mix(in oklch, ${l} 76%, ${f})`,p=r("MareDim","fg")??`color-mix(in oklch, ${l} 62%, ${f})`,E=r("MareBorder","fg")??`color-mix(in oklch, ${l} 26%, ${f})`,L=r("MareModeReadOnly","fg")??(t?"oklch(0.99 0.002 250)":"oklch(0.15 0.02 220)"),v=r("MareSuccess","fg")??(t?"oklch(0.47 0.14 156)":"oklch(0.78 0.135 156)"),g=r("MareWarning","fg")??(t?"oklch(0.56 0.15 72)":"oklch(0.83 0.13 78)"),i=r("MareError","fg")??(t?"oklch(0.52 0.19 18)":"oklch(0.71 0.175 18)"),R=r("MareInfo","fg")??r("MareLink","fg")??(t?"oklch(0.50 0.14 232)":"oklch(0.76 0.115 225)"),w=[`  --bg-app: ${f};`,`  --bg-surface: ${_};`,`  --bg-elevated: ${h};`,`  --bg-hover: ${y};`,`  --bg-code: ${c};`,`  --border: color-mix(in oklch, ${E} ${t?"26%":"30%"}, ${f});`,`  --border-strong: color-mix(in oklch, ${E} ${t?"46%":"52%"}, ${f});`,`  --text: ${l};`,`  --text-muted: ${k};`,`  --text-dim: ${p};`,`  --accent: ${s};`,`  --accent-fg: ${L};`,`  --accent-bg: color-mix(in oklch, ${s} 15%, transparent);`,`  --info: ${R};`,`  --success: ${v};`,`  --success-bg: color-mix(in oklch, ${v} 14%, transparent);`,`  --warning: ${g};`,`  --warning-bg: color-mix(in oklch, ${g} 14%, transparent);`,`  --danger: ${i};`,`  --danger-bg: color-mix(in oklch, ${i} 14%, transparent);`];return`:where(:root[data-mare-appearance="${n}"]) {
+${o.join(`
+`)}
+${w.join(`
+`)}
+}
+`}function X(e,n=typeof document<"u"?document:void 0){if(!n||!e)return;let t=le(e);n.documentElement.dataset.mareAppearance=t,n.documentElement.style.colorScheme=t;let o=n.getElementById("mare-panel-theme-styles");if(!o)o=n.createElement("style"),o.id="mare-panel-theme-styles",n.head?.appendChild(o);let r=`${e.revision}:${t}:${e.active??""}`;if(o.dataset.themeKey===r&&o.textContent)return;o.dataset.themeKey=r,o.textContent=$e(e)}async function Ie(e,n){let t=e?.windowObj??window,o=e?.parentWindow??t.parent;if(!o||typeof o.postMessage!=="function")throw new u("missing_parent","Parent window is unavailable for panel handshake");let r=ae(t),s=K(e?.parentOrigin??r.parentOrigin??""),c=Math.max(1,e?.handshakeTimeoutMs??ne),l=Math.max(256,e?.maxMessageBytes??te),_=new(t.MessageChannel??MessageChannel),h=_.port1,y=new AbortController,k=new Set;if(e?.onThemeChange)k.add(e.onThemeChange);let p=!1,E=0,L=null,v=-1/0,g=new Map,i,R,w=!1,C=new Promise((b,d)=>{i=b,R=d}),P=(b,d)=>{if(p)return;p=!0,y.abort();for(let[m,x]of g)x.cleanupAbort?.(),x.reject(new u("disposed",`Panel disposed while call '${m}' was pending`));if(g.clear(),k.clear(),!w)R(new u("disposed","Panel disposed before INIT completed"));if(d)try{d()}catch{}if(b)try{h.postMessage({protocol:N,v:S,type:"DISPOSED"})}catch{}h.onmessage=null;try{h.close()}catch{}};if(h.onmessage=(b)=>{let d=b.data;if(!oe(d))return;if(d.type==="DISPOSE"){P(!0,n?.onHostDispose);return}if(p)return;try{if(Y(d)>l)return}catch{return}if(d.type==="INIT"&&!w){try{let m=re(d.binding),x=Array.isArray(d.methods)?d.methods.filter((D)=>typeof D==="string"):[],T=q(d.theme);w=!0,L=T,v=T?T.revision:-1/0,i({protocol:N,v:S,type:"INIT",binding:m,methods:x,theme:T})}catch(m){R(m instanceof Error?m:new u("invalid_init","Invalid INIT payload")),P(!1)}return}if(!w)return;if(d.type==="THEME"){let m=q(d.theme);if(!m||m.revision<=v)return;v=m.revision,L=m;for(let x of[...k]){if(p)break;try{x(m)}catch{}}return}if(d.type==="RESULT"&&typeof d.id==="string"){let m=g.get(d.id);if(!m)return;g.delete(d.id),m.cleanupAbort?.(),m.resolve(d.result);return}if(d.type==="ERROR"&&typeof d.id==="string"){let m=g.get(d.id);if(!m)return;g.delete(d.id),m.cleanupAbort?.();let x=V(d.error)?d.error:{},T=typeof x.code==="string"?x.code:"call_failed",D=typeof x.message==="string"?x.message:"Panel call failed";m.reject(new u(T,D,x.data))}},typeof h.start==="function")h.start();try{o.postMessage({protocol:N,v:S,type:"HELLO",nonce:r.nonce},s,[_.port2])}catch(b){throw P(!1),b}let M,A;try{A=await Promise.race([C,new Promise((b,d)=>{M=setTimeout(()=>{d(new u("handshake_timeout","Timed out waiting for host INIT"))},c)})])}catch(b){throw P(!1),b}finally{if(M!==void 0)clearTimeout(M)}let he=new Set(A.methods),be=Object.freeze([...A.methods]),Q=Object.freeze({binding:A.binding,methods:be,get theme(){return L},signal:y.signal,call(b,d,m){if(p||y.signal.aborted)return Promise.reject(new u("disposed","Panel context has been disposed"));if(typeof b!=="string"||!he.has(b))return Promise.reject(new u("method_not_allowed",`Method '${String(b)}' is not available in this panel`));if(m?.signal?.aborted)return Promise.reject(new u("aborted","Call was aborted before dispatch"));E+=1;let x=`${A.binding.instance_id}:${E}`,T={protocol:N,v:S,type:"CALL",id:x,method:b,...d!==void 0?{params:d}:{}};if(Y(T)>l)return Promise.reject(new u("request_too_large","Panel call payload exceeds message size limit"));return new Promise((D,H)=>{let B;if(m?.signal){let z=()=>{if(!g.has(x))return;g.delete(x),B?.();try{h.postMessage({protocol:N,v:S,type:"CANCEL",id:x})}catch{}H(new u("aborted","Panel call was cancelled"))};m.signal.addEventListener("abort",z,{once:!0}),B=()=>m.signal?.removeEventListener("abort",z)}g.set(x,{resolve:D,reject:H,cleanupAbort:B});try{h.postMessage(T)}catch(z){g.delete(x),B?.(),H(z instanceof Error?z:new u("post_failed","Failed to post CALL"))}})},onThemeChange(b){if(p||y.signal.aborted)return()=>{};return k.add(b),()=>{k.delete(b)}},releaseFocus(b){if(p||y.signal.aborted)return;try{h.postMessage({protocol:N,v:S,type:"FOCUS_RELEASE",...b?{direction:b}:{}})}catch{}}});return ce.set(Q,{port:h,finalizeDispose:P,isDisposed:()=>p}),{context:Q,dispose:()=>P(!0,n?.onHostDispose)}}var ce=new WeakMap;async function De(e,n){let t,o=!1,r,s=()=>{if(o||typeof t!=="function")return;o=!0;let f=t;t=void 0;try{f()}catch{}},c=()=>{r?.finalizeDispose(!0,s)},l=await Ie(n,{onHostDispose:s});if(r=ce.get(l.context),!r)throw new u("internal_error","Panel client handle missing");try{let f=await e(l.context);if(typeof f==="function")t=f;if(r.isDisposed()||l.context.signal.aborted)return s(),{context:l.context,dispose:c};r.port.postMessage({protocol:N,v:S,type:"READY"})}catch(f){if(s(),!r.isDisposed()){let _=f instanceof u?f.code:"mount_failed",h=f instanceof Error?f.message:"Panel mount failed";try{r.port.postMessage({protocol:N,v:S,type:"ERROR",code:_,message:h})}catch{}r.finalizeDispose(!1)}throw f}return{context:l.context,dispose:c}}var de=De;var ze=`
+:where(:root) {
+  color-scheme: dark;
+  --bg-app: oklch(0.16 0.014 252);
+  --bg-surface: oklch(0.195 0.015 252);
+  --bg-elevated: oklch(0.23 0.017 252);
+  --bg-hover: oklch(0.265 0.019 252);
+  --bg-code: oklch(0.145 0.014 252);
+  --border: oklch(0.295 0.018 252);
+  --border-strong: oklch(0.385 0.022 252);
+  --text: oklch(0.92 0.012 248);
+  --text-muted: oklch(0.75 0.018 248);
+  --text-dim: oklch(0.64 0.018 248);
+  --accent: oklch(0.74 0.145 205);
+  --accent-fg: oklch(0.15 0.02 220);
+  --accent-bg: color-mix(in oklch, var(--accent) 14%, transparent);
+  --info: oklch(0.76 0.115 225);
+  --success: oklch(0.78 0.135 156);
+  --success-bg: color-mix(in oklch, var(--success) 13%, transparent);
+  --warning: oklch(0.83 0.13 78);
+  --warning-bg: color-mix(in oklch, var(--warning) 13%, transparent);
+  --danger: oklch(0.71 0.175 18);
+  --danger-bg: color-mix(in oklch, var(--danger) 13%, transparent);
+}
+:where(:root[data-mare-appearance="light"]) {
+  color-scheme: light;
+  --bg-app: oklch(0.98 0.004 250);
+  --bg-surface: oklch(0.998 0.002 250);
+  --bg-elevated: oklch(0.952 0.006 250);
+  --bg-hover: oklch(0.925 0.008 250);
+  --bg-code: oklch(0.958 0.006 250);
+  --border: oklch(0.875 0.008 250);
+  --border-strong: oklch(0.76 0.012 250);
+  --text: oklch(0.21 0.018 252);
+  --text-muted: oklch(0.42 0.018 252);
+  --text-dim: oklch(0.51 0.016 252);
+  --accent: oklch(0.49 0.16 212);
+  --accent-fg: oklch(0.99 0.002 250);
+  --accent-bg: color-mix(in oklch, var(--accent) 11%, transparent);
+  --info: oklch(0.50 0.14 232);
+  --success: oklch(0.47 0.14 156);
+  --success-bg: color-mix(in oklch, var(--success) 11%, transparent);
+  --warning: oklch(0.56 0.15 72);
+  --warning-bg: color-mix(in oklch, var(--warning) 12%, transparent);
+  --danger: oklch(0.52 0.19 18);
+  --danger-bg: color-mix(in oklch, var(--danger) 11%, transparent);
+}
+* { box-sizing: border-box; }
+html, body, #app {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  width: 100%;
+  background: var(--bg-app);
+  color: var(--text);
+  font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 13px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+button, input, select { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mono {
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.tabular { font-variant-numeric: tabular-nums; }
+.panel-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--bg-app);
+  color: var(--text);
+}
+.panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-surface);
+  flex-shrink: 0;
+}
+.panel-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.panel-title {
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+.panel-subtitle {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.panel-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 10px 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+.btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+.btn:disabled { opacity: 0.48; cursor: not-allowed; }
+.btn-accent {
+  background: var(--accent-bg);
+  border-color: color-mix(in oklch, var(--accent) 45%, transparent);
+  color: var(--accent);
+}
+.btn-danger {
+  background: var(--danger-bg);
+  border-color: color-mix(in oklch, var(--danger) 45%, transparent);
+  color: var(--danger);
+}
+.btn-sm { padding: 2px 7px; font-size: 11px; }
+.card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.card.is-selected {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--accent) 30%, transparent);
+}
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.row-wrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 550;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+}
+.badge-accent { background: var(--accent-bg); color: var(--accent); border-color: color-mix(in oklch, var(--accent) 36%, transparent); }
+.badge-success { background: var(--success-bg); color: var(--success); border-color: color-mix(in oklch, var(--success) 36%, transparent); }
+.badge-warning { background: var(--warning-bg); color: var(--warning); border-color: color-mix(in oklch, var(--warning) 36%, transparent); }
+.badge-danger { background: var(--danger-bg); color: var(--danger); border-color: color-mix(in oklch, var(--danger) 36%, transparent); }
+.badge-info { background: color-mix(in oklch, var(--info) 14%, transparent); color: var(--info); border-color: color-mix(in oklch, var(--info) 36%, transparent); }
+.progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+.progress-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 180ms ease;
+}
+.progress-fill.is-done { background: var(--success); }
+.progress-fill.is-danger { background: var(--danger); }
+.tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.tab {
+  padding: 3px 9px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.tab:hover { background: var(--bg-elevated); color: var(--text); }
+.tab.is-active {
+  background: var(--accent-bg);
+  color: var(--accent);
+  border-color: color-mix(in oklch, var(--accent) 35%, transparent);
+}
+.empty-state {
+  padding: 20px 14px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  text-align: center;
+  color: var(--text-muted);
+  background: var(--bg-surface);
+  font-size: 12px;
+}
+.error-banner {
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in oklch, var(--danger) 42%, transparent);
+  background: var(--danger-bg);
+  color: var(--danger);
+  font-size: 12px;
+}
+.code-box {
+  background: var(--bg-code);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-x: auto;
+  max-height: 260px;
+  overflow-y: auto;
+  color: var(--text);
+}
+.muted { color: var(--text-muted); }
+.dim { color: var(--text-dim); }
+.section-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-dim);
+}
+`;function a(e,n,t){let o=document.createElement(e);if(n){if(n.className)o.className=n.className;if(n.text!==void 0)o.textContent=n.text;if(n.title)o.title=n.title;if(n.type&&"type"in o)o.type=n.type;if(n.disabled!==void 0&&"disabled"in o)o.disabled=n.disabled;if(n.role)o.setAttribute("role",n.role);if(n.ariaLabel)o.setAttribute("aria-label",n.ariaLabel);if(n.onClick)o.addEventListener("click",n.onClick)}if(t)for(let r of t){if(r===null||r===void 0||r===!1)continue;o.appendChild(typeof r==="string"?document.createTextNode(r):r)}return o}function F(e){while(e.firstChild)e.removeChild(e.firstChild)}function pe(e=document){if(e.getElementById("mare-panel-base-styles"))return;let n=e.createElement("style");n.id="mare-panel-base-styles",n.textContent=ze,e.head?.appendChild(n)}function Be(e,n){if(e.methods.includes(n))return n;let t=n.indexOf(".");if(t>=0){let o=n.slice(t+1);if(e.methods.includes(o))return o}return n}function ge(e,n){let t=n.indexOf("."),o=t>=0?n.slice(t+1):n;return e.methods.includes(n)||e.methods.includes(o)}async function J(e,n,t){let o=Be(e,n);return e.call(o,t,{signal:e.signal})}function Fe(e){if(typeof e!=="number"||!Number.isFinite(e)||e<0)return"—";let n=Math.floor(e/1000);if(n<60)return`${n}s`;let t=Math.floor(n/60);if(t<60)return`${t}m ${n%60}s`;return`${Math.floor(t/60)}h ${t%60}m`}function Z(e,n){if(typeof e!=="number"||!Number.isFinite(e))return"—";let t=e-n,o=Math.abs(t),r=Fe(o);if(t<0)return`${r} ago`;return`in ${r}`}function j(e){if(e instanceof u)return`${e.code}: ${e.message}`;if(e instanceof Error)return e.message;return String(e)}function ue(e,n,t=2500){pe(),X(e.theme);let o=e.onThemeChange((l)=>{X(l)}),r=(l)=>{if(l.key==="Escape")l.preventDefault(),e.releaseFocus("escape")};document.addEventListener("keydown",r);let s=setTimeout(()=>{if(e.signal.aborted)return;n()},0),c;if(t>0)c=setInterval(()=>{if(e.signal.aborted)return;n()},t);return()=>{if(clearTimeout(s),c!==void 0)clearInterval(c),c=void 0;document.removeEventListener("keydown",r),o()}}function fe(e,n){pe();let t=document.getElementById("app")??document.body;F(t),t.appendChild(a("div",{className:"panel-shell"},[a("div",{className:"panel-header"},[a("div",{className:"panel-title-wrap"},[a("div",{className:"panel-title",text:e}),a("div",{className:"panel-subtitle",text:"Standalone preview mode"})])]),a("div",{className:"panel-body"},[a("div",{className:"empty-state",text:`Awaiting Mare PanelHost handshake (${j(n)}).`})])]))}function je(e){if(e.status==="completed")return{text:"completed",cls:"badge-success"};if(e.status==="cancelled")return{text:"cancelled",cls:""};if(e.status==="in_progress")return e.lease_stale?{text:"stale lease",cls:"badge-warning"}:{text:"in_progress",cls:"badge-accent"};if(e.blocked)return{text:"blocked",cls:"badge-warning"};return{text:"ready",cls:"badge-info"}}async function me(e){let n=document.getElementById("app")??document.body,t={tasks:[],counts:{total:0,pending:0,ready:0,blocked:0,in_progress:0,completed:0,cancelled:0},members:[],now_ms:Date.now()},o="all",r=null,s=null,c=!1,l=!1,f=ge(e,"team.release_lease"),_=async(p)=>{if(!f||l)return;l=!0,s=null,h();try{await J(e,"team.release_lease",{id:p.id,expected_revision:p.revision})}catch(E){if(!e.signal.aborted)s=j(E)}finally{if(l=!1,!e.signal.aborted)await y()}},h=()=>{F(n);let p=t.counts,E=`${p.total} tasks · ${p.in_progress} active · ${p.ready} ready · ${p.blocked} blocked · ${p.completed} done`,v=[a("div",{className:"tabs"},[...[["all",`All (${p.total})`],["members",`Members (${t.members.length})`],["active",`Active (${p.in_progress})`],["ready",`Ready (${p.ready})`],["blocked",`Blocked (${p.blocked})`],["done",`Done (${p.completed+p.cancelled})`]].map(([g,i])=>a("button",{className:`tab${o===g?" is-active":""}`,type:"button",text:i,onClick:()=>{o=g,h()}}))])];if(s)v.push(a("div",{className:"error-banner row"},[a("span",{text:s}),a("button",{className:"btn btn-sm",type:"button",text:"Dismiss",onClick:()=>{s=null,h()}})]));if(r)v.push(a("div",{className:"error-banner",text:r}));if(o==="members")if(t.members.length===0)v.push(a("div",{className:"empty-state",text:"No claimed or assigned team members yet."}));else for(let g of t.members)v.push(a("div",{className:"card"},[a("div",{className:"row"},[a("strong",{className:"mono",text:`@${g.owner}`}),a("div",{className:"row-wrap"},[a("span",{className:"badge badge-accent tabular",text:`${g.active_count} active`}),g.stale_count>0&&a("span",{className:"badge badge-warning tabular",text:`${g.stale_count} stale`}),a("span",{className:"badge badge-success tabular",text:`${g.completed_count} done`})])]),a("div",{className:"row-wrap muted mono"},[a("span",{text:`tasks: ${g.task_ids.join(", ")}`}),g.next_lease_expires_at_ms!=null&&a("span",{text:`next lease: ${Z(g.next_lease_expires_at_ms,t.now_ms)}`})])]));else{let g=t.tasks.filter((i)=>{if(o==="active")return i.status==="in_progress";if(o==="ready")return i.ready;if(o==="blocked")return i.blocked;if(o==="done")return i.status==="completed"||i.status==="cancelled";return!0});if(g.length===0)v.push(a("div",{className:"empty-state",text:t.tasks.length===0?"Team task board is empty.":"No tasks in this filter."}));else for(let i of g){let R=je(i);v.push(a("div",{className:`card${i.status==="in_progress"?" is-selected":""}`},[a("div",{className:"row"},[a("div",{className:"row-wrap"},[a("span",{className:"mono dim",text:i.id}),a("strong",{text:i.title})]),a("div",{className:"row-wrap"},[a("span",{className:"badge",text:i.priority}),a("span",{className:`badge ${R.cls}`,text:R.text})])]),i.description?a("div",{className:"muted",text:i.description}):null,a("div",{className:"row"},[a("div",{className:"row-wrap muted mono"},[i.owner&&a("span",{text:`@${i.owner}`}),i.lease_expires_at_ms!=null&&i.status==="in_progress"&&a("span",{text:`lease ${Z(i.lease_expires_at_ms,t.now_ms)}`}),i.unresolved_blockers.length>0&&a("span",{text:`waiting: ${i.unresolved_blockers.join(", ")}`}),i.blocks.length>0&&a("span",{text:`unblocks: ${i.blocks.join(", ")}`})]),f&&i.status==="in_progress"&&a("button",{className:"btn btn-sm",type:"button",disabled:l,text:"Release lease",onClick:()=>void _(i)})]),i.result&&a("div",{className:"code-box",text:`Result: ${i.result}`}),i.notes.length>0&&a("div",{className:"muted"},i.notes.slice(-3).map((w)=>a("div",{className:"mono",text:`[${w.author}] ${w.text}`})))]))}}n.appendChild(a("div",{className:"panel-shell"},[a("div",{className:"panel-header"},[a("div",{className:"panel-title-wrap"},[a("div",{className:"panel-title",text:"Team Board"}),a("div",{className:"panel-subtitle tabular",text:E})]),a("div",{className:"panel-actions"},[a("button",{className:"btn",type:"button",disabled:c,text:c?"Refreshing…":"Refresh",onClick:()=>void y()})])]),a("div",{className:"panel-body"},v)]))},y=async()=>{if(e.signal.aborted||c)return;c=!0,h();try{let p=await J(e,"team.snapshot",{});if(e.signal.aborted)return;t=p,r=null}catch(p){if(e.signal.aborted)return;r=j(p)}finally{if(c=!1,!e.signal.aborted)h()}},k=ue(e,y,2500);return h(),()=>{k(),F(n)}}if(typeof document<"u"&&typeof window<"u")de(me).catch((e)=>{fe("Team Board",e)});})();
+</script>
+</body>
+</html>
