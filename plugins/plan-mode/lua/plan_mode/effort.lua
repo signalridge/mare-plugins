@@ -192,7 +192,9 @@ return function(ctx, cfg, is_active, current_view)
 			else
 				clear_active_plan_scope(llm)
 			end
-			if attempted_plan_effort ~= cfg.plan_effort or attempted_scope_cfg ~= cfg.effort_scope then
+			local plan_cfg_changed = from_config and attempted_plan_effort ~= cfg.plan_effort
+			local scope_cfg_changed = scope_override == nil and attempted_scope_cfg ~= cfg.effort_scope
+			if plan_cfg_changed or scope_cfg_changed then
 				config_generation = config_generation + 1
 				return true
 			end
@@ -224,12 +226,10 @@ return function(ctx, cfg, is_active, current_view)
 				internal_plan_write = internal_plan_write + 1
 				local ok = pcall(llm.set_effort, llm, clamped, opts)
 				internal_plan_write = internal_plan_write - 1
+				local plan_cfg_changed = from_config and attempted_plan_effort ~= cfg.plan_effort
+				local scope_cfg_changed = scope_override == nil and attempted_scope_cfg ~= cfg.effort_scope
 				if ok then
-					if
-						config_generation == gen
-						and attempted_plan_effort == cfg.plan_effort
-						and attempted_scope_cfg == cfg.effort_scope
-					then
+					if config_generation == gen and not plan_cfg_changed and not scope_cfg_changed then
 						global_applied_generation = gen
 					end
 				elseif owns_plan_scope and ref ~= nil then
@@ -237,7 +237,10 @@ return function(ctx, cfg, is_active, current_view)
 				end
 			end
 		end
-		if attempted_plan_effort ~= cfg.plan_effort or attempted_scope_cfg ~= cfg.effort_scope then
+		if
+			(from_config and attempted_plan_effort ~= cfg.plan_effort)
+			or (scope_override == nil and attempted_scope_cfg ~= cfg.effort_scope)
+		then
 			config_generation = config_generation + 1
 			return true
 		end
@@ -479,8 +482,8 @@ return function(ctx, cfg, is_active, current_view)
 			local model = llm and require("mare_lib").callable(llm.current) and llm:current() or nil
 			local ref = model and model.ref or nil
 			local has_override = ref ~= nil and override_efforts[ref] ~= nil
-			config_generation = config_generation + 1
 			if not has_override then
+				config_generation = config_generation + 1
 				global_applied_generation = 0
 			end
 			pending_config_clear = true

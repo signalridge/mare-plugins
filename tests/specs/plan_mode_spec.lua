@@ -1876,7 +1876,6 @@ describe("plan-mode", function()
 			end,
 		}
 		local records = {}
-		local active_events = nil
 		local function mount_instance(cfg_overrides)
 			local events, disposes = {}, {}
 			active_events = events
@@ -2381,6 +2380,42 @@ describe("plan-mode", function()
 		expect.eq(mock_llm:global_effort(), "medium")
 		expect.eq(mock_llm:scoped_effort("plan", model), "medium")
 		expect.eq(mock_llm:effort(), "medium")
+		dispose_current()
+
+		-- 4. Shadowed plan_effort config update while an explicit /plan effort override is active in global scope
+		--    must NOT invalidate global_applied_generation or overwrite external global effort.
+		events, disposes = {}, {}
+		scoped_efforts, scoped_cleared, persisted_scoped, global_efforts, active_scope = {}, {}, {}, {}, nil
+		records = {}
+		local set_effort_calls = 0
+		on_set_effort_hook = function()
+			set_effort_calls = set_effort_calls + 1
+		end
+		cfg = support.default_config(plugin)
+		cfg.plan_effort = "high"
+		cfg.effort_scope = "global"
+		plugin.apply(l_ctx, cfg)
+		command.run("on")
+		expect.eq(mock_llm:global_effort(), "high")
+
+		expect.eq(command.run("effort low global"), nil)
+		expect.eq(mock_llm:global_effort(), "low")
+		expect.eq(mock_llm:scoped_effort("plan", model), "low")
+
+		-- External user update to global effort while plan-mode stays active with explicit override:
+		mock_llm:set_effort("high", { save = true })
+		expect.eq(mock_llm:global_effort(), "high")
+		expect.eq(mock_llm:scoped_effort("plan", model), "low")
+
+		local calls_before = set_effort_calls
+		cfg.plan_effort = "medium"
+		for _, fn in ipairs(events["option/changed"] or {}) do
+			fn({ name = "plugins.plan-mode.plan_effort", value = "medium" })
+		end
+		expect.eq(set_effort_calls, calls_before)
+		expect.eq(mock_llm:global_effort(), "high")
+		expect.eq(mock_llm:effort(), "high")
+		expect.eq(mock_llm:scoped_effort("plan", model), "low")
 		dispose_current()
 	end)
 end)
