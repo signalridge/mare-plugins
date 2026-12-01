@@ -174,10 +174,10 @@ return function(ctx, cfg)
 		end
 		local raw_ok, raw = pcall(mare.crypto.base64_decode, decoded.png)
 		local valid, width, height = false, "invalid base64", nil
-		if raw_ok then
+		if raw_ok and type(raw) == "string" then
 			valid, width, height = pcall(Png.validate, raw)
 		end
-		if not valid then
+		if not valid or type(raw) ~= "string" then
 			return source_text(args.source, "Mermaid render returned invalid PNG: " .. tostring(width), true)
 		end
 		if not writable(owner, tool.cancel) then
@@ -202,7 +202,7 @@ return function(ctx, cfg)
 			sha256 = sha256,
 			media_type = "image/png",
 			bytes = artifact.size or #raw,
-			backend = artifact.backend,
+			backend = (artifact --[[@as { backend?: string }]]).backend,
 			session_id = owner.session_id,
 			renderer = tostring(decoded.version or "unknown"),
 			width = width,
@@ -409,6 +409,7 @@ return function(ctx, cfg)
 		})
 		local key = Profile.key(cfg, request.source, profile)
 		local priority = request.phase == "open" and 3 or (request.replay and 2 or 1)
+		---@type table?
 		local artifact = find(key, owner, request.cancel)
 		if not artifact then
 			if not writable(owner, request.cancel) then

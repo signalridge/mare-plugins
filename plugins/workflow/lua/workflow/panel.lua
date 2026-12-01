@@ -201,7 +201,7 @@ function M.render_run(run, width, max_height, cfg, opts)
 	local frac_cap = math.max(3, math.floor(term_h * ((cfg.panel and cfg.panel.max_height) or 0.33)))
 	local cap = math.min(math.max(1, tonumber(max_height) or frac_cap), frac_cap)
 
-	local custom = get_panel_renderer()
+	local custom = get_panel_renderer() --[[@as function|{ render?: function, compact?: function }|nil]]
 	if custom then
 		local fn = type(custom) == "function" and custom
 			or (type(custom) == "table" and (custom.render or custom.compact))

@@ -162,7 +162,12 @@ return {
 				diff.baseline = state.todos == nil and "initial" or "previous"
 				local ok, err, cancelled, error_code = write(value, args.explanation, tctx and tctx.cancel)
 				if not ok then
-					return { content = err, is_error = true, cancelled = cancelled, error_code = error_code }
+					return {
+						content = err or "todo update failed",
+						is_error = true,
+						cancelled = cancelled,
+						error_code = error_code,
+					}
 				end
 				local details =
 					{ todos = value, counts = model.counts(value), explanation = args.explanation, diff = diff }
@@ -215,11 +220,12 @@ return {
 			restore()
 		end)
 		ctx:on("turn/started", function(ev)
+			local ev_compat = ev --[[@as { continue?: boolean, notification?: boolean }]]
 			if
 				ev.trigger == "continue"
 				or ev.trigger == "notification"
-				or ev.continue
-				or ev.notification
+				or ev_compat.continue
+				or ev_compat.notification
 				or state.todos == nil
 			then
 				return

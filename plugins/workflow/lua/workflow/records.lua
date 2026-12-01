@@ -132,7 +132,7 @@ function M.new_writer(get_session, owner)
 		end
 		local session = get_session()
 		local ok_now, cur = session_writable(session)
-		if not ok_now then
+		if not ok_now or type(cur) ~= "table" then
 			state.failed = true
 			return false
 		end

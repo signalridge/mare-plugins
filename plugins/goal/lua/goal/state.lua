@@ -1,7 +1,13 @@
 -- Durable snapshots, exact refs, revisioned tombstones, and strict replay.
 return function(ctx)
 	local journal = require("goal.journal")
+	---@class goal.StateStore
+	---@field revision integer
+	---@field value mare.GoalSnapshot?
+	---@field fault string?
+	---@field [any] any
 	local M = { revision = 0, value = nil, fault = nil }
+	---@type { revision: integer, value: mare.GoalSnapshot?, seen: table, rounds: table }
 	local folded = { revision = 0, value = nil, seen = {}, rounds = {} }
 	local function copy(v)
 		return v and mare.json.decode(mare.json.encode(v)) or nil

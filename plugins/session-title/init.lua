@@ -1,4 +1,28 @@
 -- Independent implementation of log-backed session title state and provider registration.
+-- Event contract table (Mare v1.0.0 PluginDef.contracts types only ServiceContract).
+---@type any
+local session_title_events_contract = {
+	owner = "session-title",
+	doc = "Session title state change events.",
+	events = {
+		changed = {
+			doc = "Session title state changed.",
+			mode = "emit",
+			expose = "lua",
+			retain = "last",
+			data = {
+				type = "object",
+				properties = {
+					state = { type = "object" },
+					reason = { type = "string" },
+				},
+				required = { "state", "reason" },
+				additionalProperties = true,
+			},
+		},
+	},
+}
+
 return {
 	name = "session-title",
 	tags = {},
@@ -92,27 +116,7 @@ return {
 				},
 			},
 		},
-		["session-title"] = {
-			owner = "session-title",
-			doc = "Session title state change events.",
-			events = {
-				changed = {
-					doc = "Session title state changed.",
-					mode = "emit",
-					expose = "lua",
-					retain = "last",
-					data = {
-						type = "object",
-						properties = {
-							state = { type = "object" },
-							reason = { type = "string" },
-						},
-						required = { "state", "reason" },
-						additionalProperties = true,
-					},
-				},
-			},
-		},
+		["session-title"] = session_title_events_contract,
 	},
 	config_schema = {
 		automatic = {

@@ -229,7 +229,7 @@ return {
 				seq = seq,
 				spilled = true,
 				handle = ref.spill_id,
-				backend = ref.backend or "local",
+				backend = (ref --[[@as { backend?: string }]]).backend or "local",
 				path = ref.path,
 				retrieval_hint = ref.retrieval_hint,
 				source = ref.source,

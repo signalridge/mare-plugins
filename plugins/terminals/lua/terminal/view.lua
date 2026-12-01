@@ -2,6 +2,12 @@
 local COMPACT_PREVIEW_LINES = 8
 local COMPACT_ERROR_LINES = 4
 
+local function muted_paragraph(text)
+	local line = mare.ui.Line({ text })
+	line:hl("muted")
+	return mare.ui.Paragraph(line)
+end
+
 local function trim_trailing_newlines(text)
 	return (text:gsub("[\r\n]+$", ""))
 end
@@ -55,7 +61,7 @@ return function(name, args, result, expanded)
 	if expanded and d.alternate_screen and type(d.screen) == "string" then
 		local screen = trim_trailing_newlines(d.screen)
 		if screen ~= "" and screen ~= text then
-			nodes[#nodes + 1] = mare.ui.Paragraph(mare.ui.Span("Alternate screen viewport", "muted"))
+			nodes[#nodes + 1] = muted_paragraph("Alternate screen viewport")
 			nodes[#nodes + 1] = mare.ui.Code(screen, "text")
 		end
 	end
@@ -64,11 +70,11 @@ return function(name, args, result, expanded)
 				and d.dropped_lines > 0
 				and ("Older output was truncated (" .. tostring(d.dropped_lines) .. " lines dropped)")
 			or "Older output was truncated"
-		nodes[#nodes + 1] = mare.ui.Paragraph(mare.ui.Span(notice, "muted"))
+		nodes[#nodes + 1] = muted_paragraph(notice)
 	end
 	if d.sessions then
 		if #d.sessions == 0 then
-			nodes[#nodes + 1] = mare.ui.Paragraph(mare.ui.Span("No active terminal sessions", "muted"))
+			nodes[#nodes + 1] = muted_paragraph("No active terminal sessions")
 		else
 			local session_nodes = {}
 			for _, session in ipairs(d.sessions) do

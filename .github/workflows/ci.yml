@@ -71,14 +71,14 @@ jobs:
               flags = {k: False for k in GROUPS}
               for path in files:
                   matched = False
-                  if path in (".github/workflows/ci.yml", ".mare-version", ".github/ci-tools.json"):
+                  if path in (".github/workflows/ci.yml", ".mare-version", ".github/ci-tools.json", ".luarc.json"):
                       return {k: True for k in GROUPS}
                   is_plugin_readme = fnmatch.fnmatch(path, "plugins/*/README*.md")
                   is_image = path.lower().endswith(IMAGE_EXTS)
                   if (
                       (path.startswith("plugins/") and not is_plugin_readme and not is_image)
                       or path.startswith(("types/", "tests/", "themes/"))
-                      or path == "scripts/lua_api_rules.py"
+                      or path in ("scripts/lua_api_rules.py", "scripts/lua_typecheck.py")
                   ):
                       flags["code"] = True
                       flags["specs"] = True
@@ -163,18 +163,25 @@ jobs:
           stylua_ver="$(jq -er '.stylua | strings' .github/ci-tools.json)"
           ast_grep_ver="$(jq -er '.ast_grep.version | strings' .github/ci-tools.json)"
           ast_grep_sha="$(jq -er '.ast_grep.sha256 | strings' .github/ci-tools.json)"
+          luals_ver="$(jq -er '.lua_language_server.version | strings' .github/ci-tools.json)"
+          luals_sha="$(jq -er '.lua_language_server.sha256 | strings' .github/ci-tools.json)"
           {
             echo "stylua=${stylua_ver}"
             echo "ast_grep_version=${ast_grep_ver}"
             echo "ast_grep_sha256=${ast_grep_sha}"
+            echo "luals_version=${luals_ver}"
+            echo "luals_sha256=${luals_sha}"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Install Lua and ast-grep
+      - name: Install Lua, ast-grep, and lua-language-server
         if: needs.changes.outputs.code == 'true'
         shell: bash
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           AST_GREP_VER: ${{ steps.tools.outputs.ast_grep_version }}
           AST_GREP_SHA: ${{ steps.tools.outputs.ast_grep_sha256 }}
+          LUALS_VER: ${{ steps.tools.outputs.luals_version }}
+          LUALS_SHA: ${{ steps.tools.outputs.luals_sha256 }}
         run: |
           set -euo pipefail
           sudo apt-get update
@@ -184,13 +191,36 @@ jobs:
           fi
           lua -v
           tools_dir="${RUNNER_TEMP}/lua-lint-tools"
-          mkdir -p "${tools_dir}/bin"
-          curl -fsSL -o "${tools_dir}/ast-grep.zip" \
-            "https://github.com/ast-grep/ast-grep/releases/download/${AST_GREP_VER}/app-x86_64-unknown-linux-gnu.zip"
-          printf '%s  %s\n' "${AST_GREP_SHA}" "${tools_dir}/ast-grep.zip" | sha256sum -c -
+          mkdir -p "${tools_dir}/bin" "${tools_dir}/luals"
+
+          download_verified() {
+            local repo="$1" tag="$2" asset="$3" sha="$4" out="$5"
+            local url="https://github.com/${repo}/releases/download/${tag}/${asset}"
+            if curl --retry 3 --retry-delay 2 --retry-all-errors -fsSL -o "${out}" "${url}" \
+              && printf '%s  %s\n' "${sha}" "${out}" | sha256sum -c -; then
+              return 0
+            fi
+            printf '::warning::Direct release download failed checksum or transfer for %s (%s); retrying via gh release download\n' \
+              "${asset}" "${repo}@${tag}" >&2
+            if [[ -f "${out}" ]]; then
+              ls -la "${out}" >&2 || true
+              sha256sum "${out}" >&2 || true
+            fi
+            gh release download "${tag}" --repo "${repo}" --pattern "${asset}" --output "${out}" --clobber
+            printf '%s  %s\n' "${sha}" "${out}" | sha256sum -c -
+          }
+
+          download_verified "ast-grep/ast-grep" "${AST_GREP_VER}" \
+            "app-x86_64-unknown-linux-gnu.zip" "${AST_GREP_SHA}" "${tools_dir}/ast-grep.zip"
           unzip -q "${tools_dir}/ast-grep.zip" -d "${tools_dir}/bin"
           rm -f "${tools_dir}/ast-grep.zip"
+
+          download_verified "LuaLS/lua-language-server" "${LUALS_VER}" \
+            "lua-language-server-${LUALS_VER}-linux-x64.tar.gz" "${LUALS_SHA}" "${tools_dir}/luals.tar.gz"
+          tar -xzf "${tools_dir}/luals.tar.gz" -C "${tools_dir}/luals"
+          rm -f "${tools_dir}/luals.tar.gz"
           echo "${tools_dir}/bin" >> "$GITHUB_PATH"
+          echo "${tools_dir}/luals/bin" >> "$GITHUB_PATH"
 
       - uses: JohnnyMorganz/stylua-action@76fd70c03e6340ceaf673366712db9b20560b402 # v5
         if: needs.changes.outputs.code == 'true'
@@ -209,6 +239,8 @@ jobs:
           python3 scripts/lua_api_rules.py --self-test
           python3 tests/test_lua_api_rules.py
           python3 scripts/lua_api_rules.py
+          python3 scripts/lua_typecheck.py --self-test
+          python3 tests/test_lua_typecheck.py
 
       - name: Check relative Markdown links
         run: |
@@ -262,6 +294,8 @@ jobs:
       mare_version: ${{ steps.mare_release.outputs.mare_version }}
       ast_grep_version: ${{ steps.mare_release.outputs.ast_grep_version }}
       ast_grep_sha256: ${{ steps.mare_release.outputs.ast_grep_sha256 }}
+      luals_version: ${{ steps.mare_release.outputs.luals_version }}
+      luals_sha256: ${{ steps.mare_release.outputs.luals_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -279,10 +313,14 @@ jobs:
           fi
           ast_grep_ver="$(jq -er '.ast_grep.version | strings' .github/ci-tools.json)"
           ast_grep_sha="$(jq -er '.ast_grep.sha256 | strings' .github/ci-tools.json)"
+          luals_ver="$(jq -er '.lua_language_server.version | strings' .github/ci-tools.json)"
+          luals_sha="$(jq -er '.lua_language_server.sha256 | strings' .github/ci-tools.json)"
           {
             echo "mare_version=${mare_ver}"
             echo "ast_grep_version=${ast_grep_ver}"
             echo "ast_grep_sha256=${ast_grep_sha}"
+            echo "luals_version=${luals_ver}"
+            echo "luals_sha256=${luals_sha}"
           } >> "$GITHUB_OUTPUT"
 
           http_code="$(curl -sS -o /dev/null -w '%{http_code}' \
@@ -333,22 +371,48 @@ jobs:
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
-      - name: Install ast-grep and verified Mare release
+      - name: Install ast-grep, lua-language-server, and verified Mare release
         shell: bash
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MARE_VER: ${{ needs.check-mare-release.outputs.mare_version }}
           AST_GREP_VER: ${{ needs.check-mare-release.outputs.ast_grep_version }}
           AST_GREP_SHA: ${{ needs.check-mare-release.outputs.ast_grep_sha256 }}
+          LUALS_VER: ${{ needs.check-mare-release.outputs.luals_version }}
+          LUALS_SHA: ${{ needs.check-mare-release.outputs.luals_sha256 }}
         run: |
           set -euo pipefail
           tools_dir="${RUNNER_TEMP}/mare-ci-tools"
-          mkdir -p "${tools_dir}/bin" "${tools_dir}/mare"
-          curl -fsSL -o "${tools_dir}/ast-grep.zip" \
-            "https://github.com/ast-grep/ast-grep/releases/download/${AST_GREP_VER}/app-x86_64-unknown-linux-gnu.zip"
-          printf '%s  %s\n' "${AST_GREP_SHA}" "${tools_dir}/ast-grep.zip" | sha256sum -c -
+          mkdir -p "${tools_dir}/bin" "${tools_dir}/luals" "${tools_dir}/mare"
+
+          download_verified() {
+            local repo="$1" tag="$2" asset="$3" sha="$4" out="$5"
+            local url="https://github.com/${repo}/releases/download/${tag}/${asset}"
+            if curl --retry 3 --retry-delay 2 --retry-all-errors -fsSL -o "${out}" "${url}" \
+              && printf '%s  %s\n' "${sha}" "${out}" | sha256sum -c -; then
+              return 0
+            fi
+            printf '::warning::Direct release download failed checksum or transfer for %s (%s); retrying via gh release download\n' \
+              "${asset}" "${repo}@${tag}" >&2
+            if [[ -f "${out}" ]]; then
+              ls -la "${out}" >&2 || true
+              sha256sum "${out}" >&2 || true
+            fi
+            gh release download "${tag}" --repo "${repo}" --pattern "${asset}" --output "${out}" --clobber
+            printf '%s  %s\n' "${sha}" "${out}" | sha256sum -c -
+          }
+
+          download_verified "ast-grep/ast-grep" "${AST_GREP_VER}" \
+            "app-x86_64-unknown-linux-gnu.zip" "${AST_GREP_SHA}" "${tools_dir}/ast-grep.zip"
           unzip -q "${tools_dir}/ast-grep.zip" -d "${tools_dir}/bin"
           rm -f "${tools_dir}/ast-grep.zip"
+
+          download_verified "LuaLS/lua-language-server" "${LUALS_VER}" \
+            "lua-language-server-${LUALS_VER}-linux-x64.tar.gz" "${LUALS_SHA}" "${tools_dir}/luals.tar.gz"
+          tar -xzf "${tools_dir}/luals.tar.gz" -C "${tools_dir}/luals"
+          rm -f "${tools_dir}/luals.tar.gz"
           echo "${tools_dir}/bin" >> "$GITHUB_PATH"
+          echo "${tools_dir}/luals/bin" >> "$GITHUB_PATH"
 
           base_url="https://github.com/signalridge/mare/releases/download/${MARE_VER}"
           archive="mare-${MARE_VER}-x86_64-unknown-linux-gnu.tar.gz"
@@ -378,10 +442,11 @@ jobs:
           echo "MARE_DIR=${mare_dir}" >> "$GITHUB_ENV"
           echo "MARE_BIN=${mare_dir}/mare" >> "$GITHUB_ENV"
 
-      - name: Run Lua unit specs and types-backed API rules
+      - name: Run Lua unit specs, types-backed API rules, and strict LuaLS contract checks
         shell: bash
         run: |
           set -euo pipefail
           "${MARE_BIN}" --version
           ./tests/run-specs.sh
           python3 scripts/lua_api_rules.py --types-dir "${MARE_DIR}/types"
+          python3 scripts/lua_typecheck.py --types-dir "${MARE_DIR}/types" --require-types

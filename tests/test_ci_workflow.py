@@ -65,6 +65,18 @@ class CiPolicyTests(unittest.TestCase):
             SHA256_RE,
             "ci-tools.json ast_grep.sha256 must be 64-char hex",
         )
+        luals = tools.get("lua_language_server")
+        self.assertIsInstance(luals, dict, "ci-tools.json must define lua_language_server")
+        self.assertRegex(
+            str(luals.get("version", "")),
+            SEMVER_RE,
+            "ci-tools.json lua_language_server.version must be semver",
+        )
+        self.assertRegex(
+            str(luals.get("sha256", "")),
+            SHA256_RE,
+            "ci-tools.json lua_language_server.sha256 must be 64-char hex",
+        )
 
     def test_ci_workflow_reads_version_files_and_verifies_mare_via_cosign(self) -> None:
         ci = (WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8")
@@ -92,6 +104,11 @@ class CiPolicyTests(unittest.TestCase):
         self.assertIn(".github/ci-tools.json", ci)
         self.assertRegex(ci, r"(?m)^\s*python3 scripts/lua_api_rules\.py --self-test\s*$")
         self.assertRegex(ci, r"(?m)^\s*python3 scripts/lua_api_rules\.py\s*$")
+        self.assertRegex(ci, r"(?m)^\s*python3 scripts/lua_typecheck\.py --self-test\s*$")
+        self.assertRegex(
+            ci,
+            r'(?m)^\s*python3 scripts/lua_typecheck\.py --types-dir "\$\{MARE_DIR\}/types" --require-types\s*$',
+        )
         self.assertIn("./tests/run-specs.sh", ci)
 
         # Mare release integrity is verified via cosign bundle + checksums.txt.
@@ -195,7 +212,11 @@ class CiPolicyTests(unittest.TestCase):
                 (d / ".mare-version").write_text(f"{mare_ver}\n", encoding="utf-8")
                 (d / ".github").mkdir()
                 (d / ".github" / "ci-tools.json").write_text(
-                    '{"stylua":"2.6.0","ast_grep":{"version":"0.51.2","sha256":"' + "a" * 64 + '"}}\n',
+                    '{"stylua":"2.6.0","ast_grep":{"version":"0.51.2","sha256":"'
+                    + "a" * 64
+                    + '"},"lua_language_server":{"version":"3.19.2","sha256":"'
+                    + "b" * 64
+                    + '"}}\n',
                     encoding="utf-8",
                 )
                 bindir = d / "bin"

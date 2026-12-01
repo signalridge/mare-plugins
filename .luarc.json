@@ -1,0 +1,22 @@
+{
+  "$schema": "https://raw.githubusercontent.com/LuaLS/vscode-lua/master/setting/schema.json",
+  "runtime.version": "Lua 5.5",
+  "runtime.path": [
+    "lua/?.lua",
+    "lua/?/init.lua"
+  ],
+  "workspace.library": [
+    "types"
+  ],
+  "workspace.checkThirdParty": false,
+  "diagnostics.globals": [
+    "mare",
+    "ui"
+  ],
+  "type.checkTableShape": true,
+  "diagnostics.severity": {
+    "inject-field": "Warning",
+    "missing-fields": "Warning",
+    "await-in-sync": "Warning"
+  }
+}

@@ -2,7 +2,9 @@
 local Config = require("terminal.config")
 
 return function(ctx, cfg)
-	local entries, cleanup, disposing = {}, function() end, false
+	---@type fun(entry: table)
+	local cleanup = function(_entry) end
+	local entries, disposing = {}, false
 	local service = {}
 	local function normalize_shell(shell)
 		if shell == nil then

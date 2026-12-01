@@ -56,8 +56,11 @@ function M.edit(q, draft, position, total, cancel, changed)
 			end
 			return reason or (mare.ui.can_respond() and "dismissed" or "disconnected")
 		end
-		local action = actions[index]
 		-- a disabled row (Done with nothing chosen) is not a valid answer from any UI
+		if type(index) ~= "number" then
+			return "invalid_ui_answer"
+		end
+		local action = actions[index]
 		if not action or rows[index].disabled then
 			return "invalid_ui_answer"
 		end

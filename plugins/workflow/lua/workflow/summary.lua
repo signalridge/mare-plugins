@@ -182,7 +182,7 @@ function M.create(ctx, svc)
 	function S.render_tool(args, result, expanded)
 		if not result then
 			local name = type(args) == "table" and type(args.meta) == "table" and args.meta.name or "workflow"
-			return mare.ui.Spinner("workflow " .. tostring(name) .. " · running")
+			return mare.ui.Spinner({ "workflow " .. tostring(name) .. " · running" })
 		end
 		local details = type(result.details) == "table" and result.details or nil
 		local run = details and details.run

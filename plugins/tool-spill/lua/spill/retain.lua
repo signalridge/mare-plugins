@@ -288,7 +288,7 @@ return function(result, budget, cfg, storage, llm, call)
 			return value, warn
 		end
 
-		local raw_text = table.concat(text_parts)
+		local raw_text = table.concat(text_parts or {})
 		local ok_body, body =
 			pcall(budget_mod.trim_text_body, raw_text, err_notice, max_tokens, bytes, lines, measure_fn)
 		if ok_body then
@@ -301,16 +301,20 @@ return function(result, budget, cfg, storage, llm, call)
 
 	local save_opts, suggested_base = build_save_opts(result, budget, call)
 	local full_text
+	---@type table
 	local image_refs = {}
 	if not has_image then
-		full_text = table.concat(text_parts)
+		full_text = table.concat(text_parts or {})
 	else
 		local built, refs_or_err =
 			media.build_transcript(content, budget.session_id, storage, save_opts, suggested_base, saved_handles)
 		if not built then
 			return in_memory_fallback(refs_or_err)
 		end
-		full_text, image_refs = built, refs_or_err
+		full_text = built
+		if type(refs_or_err) == "table" then
+			image_refs = refs_or_err
+		end
 	end
 
 	local ok_save, saved = pcall(storage.save, budget.session_id, full_text, save_opts)

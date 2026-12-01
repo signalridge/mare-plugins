@@ -54,7 +54,8 @@ function M.plugin_content_hash(root)
 	if normalized == "" then
 		normalized = "/"
 	end
-	local stat_fn = type(mare.fs.lstat) == "function" and mare.fs.lstat or mare.fs.stat
+	local fs_api = mare.fs --[[@as { lstat?: fun(p: string, opts?: table): (table|nil, string|nil), stat: fun(p: string, opts?: table): (table|nil, string|nil) }]]
+	local stat_fn = type(fs_api.lstat) == "function" and fs_api.lstat or mare.fs.stat
 	local ok_root, root_st = pcall(stat_fn, normalized)
 	if not ok_root or type(root_st) ~= "table" or root_st.kind ~= "dir" then
 		return nil, "plugin root is not a directory: " .. root
@@ -78,10 +79,11 @@ function M.plugin_content_hash(root)
 					.. item.full
 					.. (detail ~= nil and (" (" .. tostring(detail) .. ")") or "")
 		end
-		if entries.error ~= nil or entries.ok == false then
+		local entry_tbl = entries --[[@as { error?: any, ok?: boolean }]]
+		if entry_tbl.error ~= nil or entry_tbl.ok == false then
 			return nil,
-				"failed to list plugin directory: " .. item.full .. (entries.error ~= nil and (" (" .. tostring(
-					entries.error
+				"failed to list plugin directory: " .. item.full .. (entry_tbl.error ~= nil and (" (" .. tostring(
+					entry_tbl.error
 				) .. ")") or "")
 		end
 		local sorted = {}

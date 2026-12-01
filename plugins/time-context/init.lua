@@ -169,9 +169,10 @@ return {
 				local boundary = policy.trailing_user_boundary(step.messages, step.turn_id)
 				for index = #step.messages, 1, -1 do
 					local msg = step.messages[index]
-					local is_new_turn_user = index > boundary and msg.role == "user" and not msg.notification
+					local extra = msg --[[@as { notification?: boolean, timestamp?: number }]]
+					local is_new_turn_user = index > boundary and msg.role == "user" and not extra.notification
 					if not is_new_turn_user then
-						local timestamp = msg.timestamp
+						local timestamp = extra.timestamp
 						if
 							type(timestamp) == "number"
 							and timestamp == timestamp

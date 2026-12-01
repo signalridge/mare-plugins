@@ -230,11 +230,11 @@ return {
 		-- returning true stops further handlers.
 		ctx.ui:handler("submit", "btw", { order = 10 }, function(ev)
 			if type(ev) ~= "table" or type(ev.text) ~= "string" then
-				return
+				return false
 			end
 			local trimmed = ev.text:match("^%s*(.-)%s*$")
 			if trimmed == "" then
-				return
+				return false
 			end
 			local info = ctx.conversations:info()
 			local cmd, rest = trimmed:match("^/([%w%-_:]+)%s*(.*)$")
@@ -273,18 +273,21 @@ return {
 			if not ok then
 				mare.ui.notify(err or "No side conversation is open", "info")
 			end
+			return true
 		end, { desc = "Toggle between main and side conversation" })
 
 		ctx.ui:action("btw.view", function()
 			render.view()
+			return true
 		end, { desc = "View side conversation transcript" })
 
 		ctx.ui:action("btw.close", function()
 			if not ctx.conversations:info() then
 				mare.ui.notify("No side conversation is open", "info")
-				return
+				return true
 			end
 			ctx.conversations:close()
+			return true
 		end, { desc = "Close and discard side conversation" })
 	end,
 }

@@ -4,8 +4,9 @@
 return function(ctx, store, runtime)
 	local M = {}
 	local function normalize_content(content)
-		if mare.input and require("mare_lib").callable(mare.input.content) then
-			return mare.input.content(content or mare.json.array({}))
+		local input_ns = (mare --[[@as { input?: { content?: fun(content: any): any[] } }]]).input
+		if input_ns and require("mare_lib").callable(input_ns.content) then
+			return input_ns.content(content or mare.json.array({}))
 		end
 		local out = mare.json.array({})
 		for _, block in ipairs(content or {}) do

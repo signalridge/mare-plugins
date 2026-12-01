@@ -127,8 +127,9 @@ return function(ctx, store, runtime, policy, cfg)
 		run = function(args, input)
 			local prepared, error = references.prepare(args, input)
 			if not prepared then
-				mare.ui.notify(error, "error")
-				return { status = "rejected", reason = error }
+				local msg = error or "invalid goal command"
+				mare.ui.notify(msg, "error")
+				return { status = "rejected", reason = msg }
 			end
 			local has_references = #prepared.content > 0
 			local function deliver(value)

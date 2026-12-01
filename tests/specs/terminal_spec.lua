@@ -233,6 +233,7 @@ describe("terminal", function()
 		expect.falsy(compact.items[2].child.code:find("\n$"))
 		expect.eq(compact.items[3].type, "paragraph")
 		expect.eq(compact.items[3].style, "muted")
+		expect.match(mare.json.encode(compact.items[3].spans), "Older output was truncated")
 
 		local expanded = ui_json(View("terminal_send", {}, send_res, true))
 		expect.eq(expanded.items[2].type, "code")
@@ -251,12 +252,14 @@ describe("terminal", function()
 		expect.match(mare.json.encode(alt_view.items[1]), "alt%-screen")
 		expect.eq(alt_view.items[3].type, "paragraph")
 		expect.eq(alt_view.items[3].style, "muted")
+		expect.match(mare.json.encode(alt_view.items[3].spans), "Alternate screen viewport")
 		expect.eq(alt_view.items[4].code, "alt screen content")
 
 		-- Sessions list folding & empty state
 		local empty_list = ui_json(View("terminal_list", {}, { details = { sessions = {} } }, false))
 		expect.eq(empty_list.items[2].type, "paragraph")
 		expect.eq(empty_list.items[2].style, "muted")
+		expect.match(mare.json.encode(empty_list.items[2].spans), "No active terminal sessions")
 
 		local sessions = {}
 		for i = 1, 12 do
@@ -373,7 +376,6 @@ describe("terminal", function()
 			on = function(_, ev, fn)
 				listeners[ev] = fn
 			end,
-			on = function() end,
 			effect = function(_, setup)
 				setup()
 			end,
@@ -480,7 +482,6 @@ describe("terminal", function()
 				end,
 			},
 			context = { section = function() end },
-			on = function() end,
 			on = function() end,
 			effect = function(_, setup)
 				setup()

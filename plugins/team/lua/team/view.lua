@@ -39,6 +39,7 @@ function M.preview_node(task, now)
 			mare.ui.Span(tostring(v)),
 		})
 	end
+	---@type mare.Node[]
 	local out = {
 		mare.ui.Line({
 			mare.ui.Span(sym .. " " .. task.id .. " · " .. task.title):hl("MareTitle"),

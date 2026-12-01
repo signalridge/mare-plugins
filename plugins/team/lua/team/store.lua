@@ -144,8 +144,8 @@ function M.create(ctx, cfg, svc, on_change)
 		if ok_eff and type(eff_fn) == "function" then
 			eff_fn(ctx, function()
 				return function()
-					if host_tx then
-						pcall(host_tx.close, host_tx)
+					if host_rx then
+						pcall(host_rx.close, host_rx)
 					end
 				end
 			end)
@@ -350,7 +350,7 @@ function M.create(ctx, cfg, svc, on_change)
 
 	local function append_session_record(info, rec)
 		local ok_can, sess = can_record_session(info)
-		if not ok_can then
+		if not ok_can or not sess then
 			return true
 		end
 		local ok, saved, err = pcall(sess.add_record, sess, "team/task", rec, {
@@ -466,7 +466,9 @@ function M.create(ctx, cfg, svc, on_change)
 			end
 
 			local function run_locked(mirror_path, mirror_sid)
-				local existing_ops, ok_rec, r_err, r_code, had_doc = {}, true, nil, nil, false
+				---@type table?
+				local existing_ops = {}
+				local ok_rec, r_err, r_code, had_doc = true, nil, nil, false
 				if mirror_path then
 					existing_ops, ok_rec, r_err, r_code, had_doc = reconcile_locked(mirror_path, mirror_sid, info)
 					if not ok_rec then
@@ -670,7 +672,7 @@ function M.create(ctx, cfg, svc, on_change)
 		local rec, task, code = mutate(cancel, function(b, now)
 			return board_mod.create(b, args, now, cfg)
 		end)
-		if not rec then
+		if not rec or not task then
 			return nil, task, code
 		end
 		emit_event(ctx, "team/task-created", { task_id = task.id, title = task.title, status = task.status })
@@ -681,7 +683,7 @@ function M.create(ctx, cfg, svc, on_change)
 		local rec, task, code = mutate(cancel, function(b, now)
 			return board_mod.claim(b, args, now, cfg)
 		end)
-		if not rec then
+		if not rec or not task then
 			return nil, task, code
 		end
 		emit_event(ctx, "team/task-claimed", { task_id = task.id, owner = task.owner, revision = task.revision })
@@ -698,7 +700,7 @@ function M.create(ctx, cfg, svc, on_change)
 			end
 			return nil, u, e
 		end)
-		if not rec then
+		if not rec or not task then
 			return nil, task, code
 		end
 		emit_event(ctx, "team/task-updated", { task_id = task.id, status = task.status, revision = task.revision })
@@ -722,7 +724,7 @@ function M.create(ctx, cfg, svc, on_change)
 			end
 			return nil, u, e
 		end)
-		if not rec then
+		if not rec or not task then
 			return nil, task, code
 		end
 		emit_event(ctx, "team/task-completed", {

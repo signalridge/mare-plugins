@@ -1,5 +1,8 @@
 -- Generic fenced-code presentations and actual guarded renderer execution stay separate.
 -- Independent implementation; installed mmdc is an external MIT-licensed dependency.
+---@type any
+local scale_choices = { 1, 2 }
+
 return {
 	name = "mermaid",
 	tags = {},
@@ -87,7 +90,7 @@ return {
 		},
 		scale = {
 			type = "enum",
-			choices = { 1, 2 },
+			choices = scale_choices,
 			default = 1,
 			desc = "Render scale factor (1 or 2).",
 			apply = "next_op",

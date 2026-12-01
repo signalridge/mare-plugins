@@ -159,7 +159,9 @@ return function(ctx, cfg, is_active, current_view)
 						internal_plan_write = internal_plan_write + 1
 						pcall(llm.clear_scope, llm, "plan", model, { save = false })
 						internal_plan_write = internal_plan_write - 1
-						applied_config_effort[ref] = nil
+						if ref ~= nil then
+							applied_config_effort[ref] = nil
+						end
 						scoped = nil
 					else
 						scoped = nil
@@ -218,7 +220,7 @@ return function(ctx, cfg, is_active, current_view)
 					and ref ~= nil
 					and (pre_scoped == nil or (applied_cfg ~= nil and pre_scoped == applied_cfg))
 				local prev_entry = ref ~= nil and applied_config_effort[ref] or nil
-				if owns_plan_scope then
+				if owns_plan_scope and ref ~= nil then
 					applied_config_effort[ref] = { value = clamped, model = model }
 				end
 				local opts = owns_plan_scope and { scope_name = "plan", also_global = true, save = false }

@@ -41,6 +41,8 @@
 ---@class mare.Ctx
 ---@field presets? PresetsService
 
+--- Selection state for types registered with ctx.subagent. Type registration and listing live
+--- only on ctx.subagent; withdrawing a type makes it unavailable for new selections.
 ---@class PresetsService
 local PresetsService = {}
 ---@return { id?: string, definition?: NormalizedPresetDefinition }
