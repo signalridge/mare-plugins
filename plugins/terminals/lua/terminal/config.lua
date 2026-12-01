@@ -109,6 +109,18 @@ local function resolve_shell_path(cfg)
 	return mare.proc.which("bash")
 end
 
+function M.same_argv(a, b)
+	if type(a) ~= "table" or type(b) ~= "table" or #a ~= #b then
+		return false
+	end
+	for i = 1, #a do
+		if a[i] ~= b[i] then
+			return false
+		end
+	end
+	return true
+end
+
 function M.shell(cfg)
 	local path = resolve_shell_path(cfg)
 	assert(path, "Terminal shell executable unavailable")

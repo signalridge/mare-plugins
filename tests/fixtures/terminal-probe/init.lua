@@ -1,9 +1,68 @@
 return {
 	name = "terminal-probe",
-	inject = { "tools", "context", "kernel", "task" }, -- session is optional: read with ctx:get("session")
+	inject = { "tools", "context", "kernel", "task", "policy" }, -- session is optional: read with ctx:get("session")
 	apply = function(ctx)
 		local reload_with_retry = require("terminal_probe.reload")
 		local gate_tx, gate_rx = mare.task.channel()
+		local function execute_probe(id, name, args, on_state, approve)
+			return ctx.tools:execute({ id = id, name = name, arguments = args }, {
+				on_state = on_state,
+				approve = approve,
+			})
+		end
+		local function assert_stale_terminal_send(next_id, session_id, on_state)
+			-- 1. Without approval, non-analyzable stale session_id yields `decision == "ask"` (`command == nil`) and permission refusal.
+			local call_id = next_id()
+			local stale_verdict = nil
+			local off_verdict = ctx.policy:voter("permission/verdict", function(ev)
+				if ev and ev.call and ev.call.id == call_id then
+					stale_verdict = {
+						tool = ev.call.name,
+						decision = ev.verdict and ev.verdict.decision or nil,
+						command = ev.info and ev.info.command or nil,
+					}
+				end
+				return nil
+			end)
+			local ok_call, unapproved = pcall(execute_probe, call_id, "terminal_send", {
+				session_id = session_id,
+				text = "echo stale",
+			}, on_state)
+			off_verdict()
+			assert(ok_call, tostring(unapproved))
+			assert(unapproved.is_error == true and unapproved.refused == true, mare.json.encode(unapproved))
+			assert(
+				stale_verdict
+					and stale_verdict.tool == "terminal_send"
+					and stale_verdict.decision == "ask"
+					and stale_verdict.command == nil,
+				mare.json.encode(stale_verdict)
+			)
+
+			-- 2. With explicit approval, execution runs and rejects specifically at terminals expiry lookup.
+			local asked = 0
+			local rejected = execute_probe(
+				next_id(),
+				"terminal_send",
+				{
+					session_id = session_id,
+					text = "echo stale",
+				},
+				on_state,
+				function()
+					asked = asked + 1
+					return { decision = "allow" }
+				end
+			)
+			assert(
+				asked == 1,
+				("expected 1 approval for stale terminal_send, got %d: %s"):format(asked, mare.json.encode(rejected))
+			)
+			assert(rejected.is_error == true and not rejected.refused, mare.json.encode(rejected))
+			assert(tostring(rejected.content):find("Unknown or expired terminal", 1, true), mare.json.encode(rejected))
+		end
+		local shell_policy_mode = mare.env("TERMINAL_PROBE_SHELL_POLICY")
+		local is_shell_policy = shell_policy_mode == "allow" or shell_policy_mode == "deny"
 		-- terminals is not a dependency of this fiber: the self-test below reloads "terminals",
 		-- which restarts the provider's dependents. Only this
 		-- follower depends on it, so the reload re-registers the backends and the test keeps running.
@@ -18,6 +77,7 @@ return {
 				end,
 			})
 			sub.terminals:register("test-backend", {
+				shell = "bash",
 				open = function(opts)
 					opts.cmd = assert(mare.proc.which("bash"))
 					opts.args = { "--noprofile", "--norc", "-i" }
@@ -39,6 +99,20 @@ return {
 					return mare.pty.spawn(opts)
 				end,
 			})
+			if is_shell_policy then
+				local function register_bash_sim(name, shell)
+					sub.terminals:register(name, {
+						shell = shell,
+						open = function(opts)
+							opts.cmd = assert(mare.proc.which("bash"))
+							opts.args = { "--noprofile", "--norc", "-i" }
+							return mare.pty.spawn(opts)
+						end,
+					})
+				end
+				register_bash_sim("pwsh-sim", "pwsh")
+				register_bash_sim("undeclared-sim", nil)
+			end
 		end)
 		ctx:on("app/ready", function()
 			local report = mare.env("TERMINAL_PROBE_REPORT")
@@ -103,17 +177,214 @@ return {
 					assert(not r.is_error, name .. "#" .. seq .. ": " .. mare.json.encode(r))
 					return r.details
 				end
+				local function call_approved(name, args, expected_asks)
+					seq = seq + 1
+					local asked = 0
+					local r = ctx.tools:execute({ id = "terminal-probe-" .. seq, name = name, arguments = args }, {
+						on_state = function()
+							return true
+						end,
+						approve = function()
+							asked = asked + 1
+							return { decision = "allow" }
+						end,
+					})
+					if expected_asks ~= nil then
+						assert(
+							asked == expected_asks,
+							("%s#%d expected %d approval(s), got %d: %s"):format(
+								name,
+								seq,
+								expected_asks,
+								asked,
+								mare.json.encode(r)
+							)
+						)
+					end
+					return r, asked
+				end
+				local function good_approved(name, args, expected_asks)
+					local r = call_approved(name, args, expected_asks)
+					assert(not r.is_error, name .. "#" .. seq .. ": " .. mare.json.encode(r))
+					return r.details
+				end
 				assert(ctx.tools:get("terminal_signal"))
 				local cached_list, cached_register = terms.list, terms.register
+				local expected_backends = is_shell_policy and 9 or 7
 				mare.exec.run(
 					{ tool = "inspect", lifetime = "ephemeral-read-only", sandbox = { level = "read-only" } },
 					function()
-						assert(#cached_list(terms) == 7)
+						assert(#cached_list(terms) == expected_backends)
 						assert(not pcall(cached_register, terms, "forbidden", {}))
 					end
 				)
 				local prompt = ctx.context:system_prompt()
 				assert(prompt:find("A wait timeout returns control", 1, true), prompt)
+				if is_shell_policy then
+					local parsed_events, verdict_events = {}, {}
+					local off_parse = ctx:on("permission/parse", function(data, ev)
+						parsed_events[#parsed_events + 1] = { tool = data.tool, shell = data.shell }
+						return ev.next(data)
+					end)
+					local off_verdict = ctx.policy:voter("permission/verdict", function(ev)
+						verdict_events[#verdict_events + 1] = {
+							tool = ev and ev.call and ev.call.name or nil,
+							decision = ev and ev.verdict and ev.verdict.decision or nil,
+							basis = ev and ev.verdict and ev.verdict.basis or nil,
+							command = ev and ev.info and ev.info.command or nil,
+						}
+						return nil
+					end)
+					local function run_with_approve(name, args, decision)
+						seq = seq + 1
+						local asked, verdict_reason = 0, nil
+						local res = ctx.tools:execute(
+							{ id = "terminal-probe-" .. seq, name = name, arguments = args },
+							{
+								on_state = function()
+									return true
+								end,
+								approve = function(_, _, v)
+									asked = asked + 1
+									verdict_reason = v and v.reason or nil
+									return { decision = decision or "allow" }
+								end,
+							}
+						)
+						return res, asked, verdict_reason
+					end
+
+					local expected_bash = mare.env("TERMINAL_PROBE_EXPECTED_SHELL") or assert(mare.proc.which("bash"))
+					if shell_policy_mode == "allow" then
+						-- 1. Opening default bash terminal matches resolved-path allow rule (`basis == "rule"`)
+						-- and passes full launch argv.
+						local b_open = good("terminal_open", { name = "policy-bash" })
+						local v_open = verdict_events[#verdict_events]
+						assert(
+							v_open.tool == "terminal_open"
+								and v_open.decision == "allow"
+								and v_open.basis == "rule"
+								and type(v_open.command) == "table"
+								and type(v_open.command.argv) == "table"
+								and v_open.command.argv[1] == expected_bash
+								and #v_open.command.argv == 4,
+							mare.json.encode(v_open)
+						)
+						assert(
+							parsed_events[#parsed_events].tool == "terminal_open"
+								and parsed_events[#parsed_events].shell == "bash",
+							mare.json.encode(parsed_events)
+						)
+
+						-- 2. `echo hello > /dev/null` on bash matches the `echo` allow rule (`basis == "rule"`).
+						local b_send = good("terminal_send", {
+							session_id = b_open.session_id,
+							text = "echo hello > /dev/null",
+							wait_ms = 200,
+						})
+						local v_bsend = verdict_events[#verdict_events]
+						assert(
+							v_bsend.tool == "terminal_send" and v_bsend.decision == "allow" and v_bsend.basis == "rule",
+							mare.json.encode(v_bsend)
+						)
+						assert(
+							parsed_events[#parsed_events].tool == "terminal_send"
+								and parsed_events[#parsed_events].shell == "bash",
+							mare.json.encode(parsed_events)
+						)
+
+						-- 3. Opening custom pwsh-sim terminal is non-analyzable (`decision == "ask"`), so it asks once.
+						local p_open, p_open_asked =
+							run_with_approve("terminal_open", { name = "policy-pwsh", type = "pwsh-sim" }, "allow")
+						assert(not p_open.is_error and p_open_asked == 1, mare.json.encode(p_open))
+						assert(verdict_events[#verdict_events].decision == "ask", mare.json.encode(verdict_events))
+
+						-- 4. PowerShell dangerous command triggers windows_force_delete (`decision == "ask"`) on pwsh-sim.
+						local p_danger, p_danger_asked, p_danger_reason = run_with_approve("terminal_send", {
+							session_id = p_open.details.session_id,
+							text = "Get-ChildItem | Remove-Item -Force",
+							wait_ms = 200,
+						}, "deny")
+						assert(p_danger.is_error and p_danger_asked == 1, mare.json.encode(p_danger))
+						assert(verdict_events[#verdict_events].decision == "ask", mare.json.encode(verdict_events))
+						assert(
+							type(p_danger_reason) == "string" and p_danger_reason:find("windows_force_delete", 1, true),
+							tostring(p_danger_reason)
+						)
+						assert(
+							parsed_events[#parsed_events].tool == "terminal_send"
+								and parsed_events[#parsed_events].shell == "powershell",
+							mare.json.encode(parsed_events)
+						)
+
+						-- 5. Custom backend without `shell` is non-analyzable (`decision == "ask"`) for both open and send.
+						local u_open, u_open_asked = run_with_approve(
+							"terminal_open",
+							{ name = "policy-undeclared", type = "undeclared-sim" },
+							"allow"
+						)
+						assert(not u_open.is_error and u_open_asked == 1, mare.json.encode(u_open))
+						assert(verdict_events[#verdict_events].decision == "ask", mare.json.encode(verdict_events))
+						local u_send, u_send_asked = run_with_approve("terminal_send", {
+							session_id = u_open.details.session_id,
+							text = "echo ok",
+							wait_ms = 200,
+						}, "deny")
+						assert(u_send.is_error and u_send_asked == 1, mare.json.encode(u_send))
+						assert(verdict_events[#verdict_events].decision == "ask", mare.json.encode(verdict_events))
+
+						good("terminal_close", { session_id = b_open.session_id })
+						good("terminal_close", { session_id = p_open.details.session_id })
+						good("terminal_close", { session_id = u_open.details.session_id })
+					else
+						-- `deny` phase: full resolved bash launch argv matches forbidden rule (`decision == "deny"`),
+						-- while non-default pwsh-sim open is NOT denied by bash rule, and bash-only `echo` allow rule
+						-- does NOT approve `echo hello > /dev/null` on pwsh-sim (`decision == "ask"`, `basis == nil`).
+						local b_denied = call("terminal_open", { name = "policy-bash-denied" })
+						assert(b_denied.is_error and b_denied.refused, mare.json.encode(b_denied))
+						local v_bdenied = verdict_events[#verdict_events]
+						assert(
+							v_bdenied.tool == "terminal_open"
+								and v_bdenied.decision == "deny"
+								and type(v_bdenied.command) == "table"
+								and v_bdenied.command.argv[1] == expected_bash,
+							mare.json.encode(v_bdenied)
+						)
+						assert(
+							parsed_events[#parsed_events].tool == "terminal_open"
+								and parsed_events[#parsed_events].shell == "bash",
+							mare.json.encode(parsed_events)
+						)
+
+						local p_open, p_open_asked =
+							run_with_approve("terminal_open", { name = "policy-pwsh", type = "pwsh-sim" }, "allow")
+						assert(not p_open.is_error and p_open_asked == 1, mare.json.encode(p_open))
+						assert(verdict_events[#verdict_events].decision == "ask", mare.json.encode(verdict_events))
+
+						local p_send, p_send_asked = run_with_approve("terminal_send", {
+							session_id = p_open.details.session_id,
+							text = "echo hello > /dev/null",
+							wait_ms = 200,
+						}, "deny")
+						assert(p_send.is_error and p_send_asked == 1, mare.json.encode(p_send))
+						local v_psend = verdict_events[#verdict_events]
+						assert(
+							v_psend.tool == "terminal_send" and v_psend.decision == "ask" and v_psend.basis == nil,
+							mare.json.encode(v_psend)
+						)
+						assert(
+							parsed_events[#parsed_events].tool == "terminal_send"
+								and parsed_events[#parsed_events].shell == "powershell",
+							mare.json.encode(parsed_events)
+						)
+
+						good("terminal_close", { session_id = p_open.details.session_id })
+					end
+
+					off_verdict()
+					off_parse()
+					return
+				end
 				if mare.env("TERMINAL_PROBE_POLICY") == "read-only" then
 					local opened = call("terminal_open", {})
 					if opened.is_error then
@@ -156,8 +427,12 @@ return {
 					return
 				end
 				assert(#terms:list() == 7)
-				local retiring = good("terminal_open", { name = "backend-owner", type = "reloadable" })
-				good("terminal_send", { session_id = retiring.session_id, text = "sleep 30", run_in_background = true })
+				local retiring = good_approved("terminal_open", { name = "backend-owner", type = "reloadable" }, 1)
+				good_approved(
+					"terminal_send",
+					{ session_id = retiring.session_id, text = "sleep 30", run_in_background = true },
+					1
+				)
 				reload_with_retry(ctx.kernel, "terminal-backend-owner")
 				local cleanup_deadline = mare.task.clock() + 3000
 				while #good("terminal_list", {}).sessions > 0 and mare.task.clock() < cleanup_deadline do
@@ -167,7 +442,16 @@ return {
 					#good("terminal_list", {}).sessions == 0,
 					"backend owner reload failed to stop and remove its terminal"
 				)
-				assert(call("terminal_send", { session_id = retiring.session_id, text = "echo stale" }).is_error)
+				assert_stale_terminal_send(
+					function()
+						seq = seq + 1
+						return "terminal-probe-" .. seq
+					end,
+					retiring.session_id,
+					function()
+						return true
+					end
+				)
 				local pending_result
 				local pending_open = ctx:spawn(function()
 					pending_result = ctx.tools:get("terminal_open").execute(
@@ -183,7 +467,7 @@ return {
 					mare.json.encode(pending_result)
 				)
 				assert(#good("terminal_list", {}).sessions == 0, "removed startup backend published a transport")
-				local replacement = good("terminal_open", { name = "backend-owner", type = "reloadable" })
+				local replacement = good_approved("terminal_open", { name = "backend-owner", type = "reloadable" }, 1)
 				good("terminal_close", { session_id = replacement.session_id })
 				local startup_token, startup_result = mare.task.token(), nil
 				local startup_task = ctx:spawn(function()
@@ -217,12 +501,12 @@ return {
 				opening:wait()
 				assert(not opening_result.is_error, mare.json.encode(opening_result))
 				good("terminal_close", { session_id = opening_result.details.session_id })
-				assert(call("terminal_open", { name = "startup", type = "exits" }).is_error)
+				assert(call_approved("terminal_open", { name = "startup", type = "exits" }, 1).is_error)
 				assert(#good("terminal_list", {}).sessions == 0, "startup failure left a published terminal")
 				local retry = good("terminal_open", { name = "startup" })
 				good("terminal_close", { session_id = retry.session_id })
-				assert(call("terminal_open", { type = "unknown-backend" }).is_error)
-				local opened = good("terminal_open", { name = "interactive", type = "test-backend" })
+				assert(call_approved("terminal_open", { type = "unknown-backend" }, 1).is_error)
+				local opened = good_approved("terminal_open", { name = "interactive", type = "test-backend" }, 1)
 				assert(opened.type == "test-backend")
 				local id = assert(opened.session_id)
 				assert(opened.wait_reason == "prompt" and opened.status == "running")
@@ -418,6 +702,7 @@ return {
 				do
 					local open_tok = mare.task.token()
 					local open_res
+					local pipe_open_asked = 0
 					local open_task = ctx:spawn(function()
 						open_res = ctx.tools:execute({
 							id = "pipe-open-1",
@@ -428,12 +713,28 @@ return {
 							on_state = function()
 								return true
 							end,
+							approve = function()
+								pipe_open_asked = pipe_open_asked + 1
+								return { decision = "allow" }
+							end,
 						})
 					end)
-					assert(gate_rx:recv() == "entered")
+					local wait_idx, wait_val = mare.task.select(function()
+						return gate_rx:recv()
+					end, function()
+						open_task:wait()
+						return "exited"
+					end)
+					assert(
+						wait_idx == 1 and wait_val == "entered",
+						mare.json.encode(open_res or { branch = wait_idx, value = wait_val })
+					)
 					open_tok:cancel()
 					open_task:wait()
-					assert(open_res.is_error and open_res.cancelled, mare.json.encode(open_res))
+					assert(
+						pipe_open_asked == 1 and open_res.is_error and open_res.cancelled,
+						mare.json.encode(open_res)
+					)
 					assert(#good("terminal_list", {}).sessions == 0)
 
 					local pipe_term = good("terminal_open", { name = "pipe-cancel" })
@@ -613,7 +914,16 @@ return {
 					)
 					reload_with_retry(ctx.kernel, "terminals")
 					assert(#good("terminal_list", {}).sessions == 0, "terminal reload left stale sessions")
-					assert(call("terminal_send", { session_id = fence_term.session_id, text = "echo stale" }).is_error)
+					assert_stale_terminal_send(
+						function()
+							seq = seq + 1
+							return "terminal-probe-" .. seq
+						end,
+						fence_term.session_id,
+						function()
+							return true
+						end
+					)
 					local post_reload = good("terminal_open", { name = "post-reload" })
 					local post_send = good(
 						"terminal_send",
@@ -681,18 +991,23 @@ return {
 					)
 					assert(parent_ok.output:find("PARENT-INTACT", 1, true))
 
+					local function next_saved_id()
+						seq = seq + 1
+						return "terminal-saved-" .. seq
+					end
+
 					-- session:fork() triggers session/changed and closes parent_term
 					local sess = ctx:get("session")
 					sess:fork({ session_id = sess:info().session_id })
 					assert(#good("terminal_list", {}).sessions == 0, "session:fork did not clean up terminals")
-					assert(call("terminal_send", { session_id = parent_term.session_id, text = "echo stale" }).is_error)
+					assert_stale_terminal_send(next_saved_id, parent_term.session_id, persist_state)
 
 					-- session:create() triggers session/changed and closes pre_new
 					local pre_new = good("terminal_open", { name = "pre-session-new" })
 					assert(pre_new.pid and pre_new.pid > 0)
 					sess:create({})
 					assert(#good("terminal_list", {}).sessions == 0, "session:new did not clean up terminals")
-					assert(call("terminal_send", { session_id = pre_new.session_id, text = "echo stale" }).is_error)
+					assert_stale_terminal_send(next_saved_id, pre_new.session_id, persist_state)
 
 					-- session:load() to a session with a different sandbox drains open PTYs before
 					-- applying the target session's sandbox policy (no spurious PTY_POLICY_BUSY).
@@ -704,9 +1019,7 @@ return {
 						assert(pre_switch.pid and pre_switch.pid > 0)
 						sess:load({ session_id = ro_id })
 						assert(#good("terminal_list", {}).sessions == 0, "session:load did not drain terminals")
-						assert(
-							call("terminal_send", { session_id = pre_switch.session_id, text = "echo stale" }).is_error
-						)
+						assert_stale_terminal_send(next_saved_id, pre_switch.session_id, persist_state)
 					end
 				end)
 				mare.fs.write(report, mare.json.encode({ ok = ok, error = not ok and tostring(err) or nil }))

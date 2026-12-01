@@ -3,7 +3,7 @@
 return {
 	name = "terminals",
 	tags = {},
-	inject = { "tools", "context", "task" },
+	inject = { "tools", "context", "task", "policy" },
 	provide = { "terminals" },
 	contracts = {
 		terminals = {
@@ -21,6 +21,11 @@ return {
 							bootstrap = {
 								type = "string",
 								description = "Optional shell bootstrap snippet.",
+							},
+							shell = {
+								type = "string",
+								enum = { "bash", "powershell", "pwsh" },
+								description = "Optional shell dialect for permission analysis.",
 							},
 						},
 						required = { "name" },
@@ -189,18 +194,41 @@ return {
 			caps.streaming_text and caps.terminal_view and caps.policy_fence and caps.max_write_bytes >= 16384,
 			"terminal requires safe PTY text and policy fencing"
 		)
-		require("terminal.config").validate(cfg)
+		local Config = require("terminal.config")
+		Config.validate(cfg)
 		local backends = require("terminal.backends")(ctx, cfg)
 		local registry = require("terminal.registry")(ctx, cfg, backends)
 		local operations = require("terminal.operation")(ctx, cfg, registry, caps)
 		-- jobs is optional: follow it while its provider is available.
 		local jobs_of = require("mare_lib").follow(ctx, "jobs")
 		local track = require("terminal.jobs")(ctx, jobs_of)
+		local function has_tool(name)
+			if type(ctx.tools.get) ~= "function" then
+				return false
+			end
+			local ok, def = pcall(ctx.tools.get, ctx.tools, name)
+			return ok and def ~= nil
+		end
+		local function one_shot_guidance()
+			local has_bash, has_pwsh = has_tool("bash"), has_tool("powershell")
+			if cfg.shell_dialect == "pwsh" and has_pwsh then
+				return "Use powershell for one-shot commands."
+			elseif has_bash then
+				return "Use bash for one-shot commands."
+			elseif has_pwsh then
+				return "Use powershell for one-shot commands."
+			end
+			return "Use a one-shot shell tool when available for non-interactive commands."
+		end
 		ctx.context:section({
 			name = "terminal:guidance",
 			order = 850,
 			interpolate = false,
-			text = "Use terminal tools only when state must persist across calls or a program needs interactive input (REPLs, read scripts, question-and-answer CLIs). Use bash for one-shot commands. Keep the terminal session_id and close the terminal when finished. A wait timeout returns control; it does not mean the command ended.",
+			text = function()
+				return "Use terminal tools only when state must persist across calls or a program needs interactive input (REPLs, read scripts, question-and-answer CLIs). "
+					.. one_shot_guidance()
+					.. " Keep the terminal session_id and close the terminal when finished. A wait timeout returns control; it does not mean the command ended."
+			end,
 		})
 		local function result(value)
 			return { content = mare.json.encode(value), details = value, is_error = value.stop_unconfirmed or nil }
@@ -298,12 +326,129 @@ return {
 		local function abort_error(msg)
 			error({ message = msg, cancelled = true }, 0)
 		end
-		local command_shell = cfg.shell_dialect == "pwsh" and "powershell" or "bash"
-		local open_bin = cfg.shell_dialect == "pwsh" and "pwsh" or "bash"
+		local function backend_shell(backend)
+			return backend and backend.shell or nil
+		end
+		local direct_by_args = setmetatable({}, { __mode = "k" })
+		local bound_by_exec, bound_order, policy_bound = {}, {}, false
+		local function clear_bound_exec()
+			bound_by_exec, bound_order = {}, {}
+		end
+		local function bind_exec(exec_id, entry)
+			if bound_by_exec[exec_id] == nil then
+				bound_order[#bound_order + 1] = exec_id
+				if #bound_order > 256 then
+					local oldest = table.remove(bound_order, 1)
+					bound_by_exec[oldest] = nil
+				end
+			end
+			bound_by_exec[exec_id] = entry
+		end
+		local function take_exec_binding(exec_id)
+			local entry = bound_by_exec[exec_id]
+			bound_by_exec[exec_id] = nil
+			if entry ~= nil then
+				for i = #bound_order, 1, -1 do
+					if bound_order[i] == exec_id then
+						table.remove(bound_order, i)
+						break
+					end
+				end
+			end
+			return entry
+		end
+		local function resolve_execution_id(tool)
+			return (type(tool) == "table" and tool.execution_id) or nil
+		end
+		if type(ctx.policy) == "table" and type(ctx.policy.voter) == "function" then
+			policy_bound = true
+			ctx.policy:voter("tool/before", function(call, info)
+				local tool_name = (type(call) == "table" and call.name) or (type(info) == "table" and info.tool) or nil
+				if tool_name ~= "terminal_open" then
+					return
+				end
+				local call_args = type(call) == "table" and call.arguments or nil
+				if type(call_args) == "table" then
+					direct_by_args[call_args] = nil
+				end
+				local exec_id = (type(info) == "table" and info.execution_id)
+					or (type(call) == "table" and call.execution_id)
+					or nil
+				if type(exec_id) ~= "string" or exec_id == "" then
+					return { decision = "deny", reason = "Missing execution_id for terminal_open" }
+				end
+				local backend = backends.find(type(call_args) == "table" and call_args.type or nil)
+				if info and info.command ~= nil then
+					if
+						type(info.command) ~= "table"
+						or type(info.command.argv) ~= "table"
+						or #info.command.argv == 0
+						or not backend
+						or type(backend.launch) ~= "function"
+					then
+						return {
+							decision = "deny",
+							reason = "Terminal launch configuration changed after permission analysis",
+						}
+					end
+					local ok, launch = pcall(backend.launch)
+					if not ok or type(launch) ~= "table" or not Config.same_argv(launch.argv, info.command.argv) then
+						return {
+							decision = "deny",
+							reason = "Terminal launch configuration changed after permission analysis",
+						}
+					end
+					bind_exec(exec_id, {
+						backend = backend,
+						argv = table.copy(info.command.argv),
+					})
+					return
+				end
+				local expect_launch_error = false
+				if backend and type(backend.launch) == "function" then
+					local ok = pcall(backend.launch)
+					if ok then
+						return {
+							decision = "deny",
+							reason = "Terminal launch configuration changed after permission analysis",
+						}
+					end
+					expect_launch_error = true
+				end
+				bind_exec(exec_id, {
+					backend = backend,
+					argv = nil,
+					expect_launch_error = expect_launch_error,
+				})
+			end)
+		end
+		if type(ctx.on) == "function" then
+			ctx:on("session/changed", clear_bound_exec)
+			ctx:on("app/shutdown", clear_bound_exec)
+		end
+		local function verify_launch_snapshot(prior, backend)
+			if type(backend.launch) == "function" then
+				assert(
+					not prior.expect_launch_error and prior.argv and prior.backend == backend,
+					"Terminal launch configuration changed after permission analysis"
+				)
+				local launch = backend.launch()
+				assert(
+					Config.same_argv(launch.argv, prior.argv),
+					"Terminal launch configuration changed after permission analysis"
+				)
+				return { backend = prior.backend, argv = prior.argv }
+			end
+			assert(
+				prior.backend == backend and prior.argv == nil and not prior.expect_launch_error,
+				"Terminal backend changed after permission analysis"
+			)
+			return { backend = prior.backend }
+		end
 		local id = { type = "string", description = "Owned live terminal session_id from terminal_open/list" }
 		register(
 			"terminal_open",
-			"Open a persistent interactive bash PTY for REPLs or multi-step input. Use bash for one-shot commands. Returns an owned session_id; keep it and close when finished. Returns only after the controlled shell prompt is observed; startup failures close the new terminal.",
+			"Open a persistent interactive shell PTY (defaults to the configured shell_dialect; select another registered backend via `type`) for REPLs or multi-step input. Use a one-shot shell tool when available for non-interactive commands. Returns an owned session_id; keep it and close when finished. Returns only after the controlled shell prompt is observed; startup failures close the new terminal.",
 			{
 				name = { type = "string" },
 				cwd = { type = "string" },
@@ -320,7 +465,23 @@ return {
 				local cwd = resolve_open_cwd(args.cwd, tool.cwd or mare.cwd)
 				local st = mare.fs.stat(cwd)
 				assert(st and st.kind == "dir", "Terminal cwd is not an accessible directory")
-				local r = registry:open(name, cwd, tool, args.type)
+				local exec_id = resolve_execution_id(tool)
+				local entry = exec_id ~= nil and take_exec_binding(exec_id) or nil
+				local prior = direct_by_args[args]
+				direct_by_args[args] = nil
+				if exec_id ~= nil then
+					assert(policy_bound and entry ~= nil, "Missing permission launch binding for terminal_open")
+				end
+				local backend = backends.get(args.type)
+				local expected_launch
+				if entry ~= nil then
+					expected_launch = verify_launch_snapshot(entry, backend)
+				elseif prior ~= nil then
+					expected_launch = verify_launch_snapshot(prior, backend)
+				elseif type(backend.launch) == "function" then
+					expected_launch = { backend = backend, argv = backend.launch().argv }
+				end
+				local r = registry:open(name, cwd, tool, args.type, expected_launch)
 				local ok, reason = pcall(ready, r, tool.cancel)
 				if not ok then
 					registry:close(r)
@@ -336,7 +497,27 @@ return {
 			end,
 			{
 				command_tool = true,
-				command = { argv = { open_bin } },
+				command = function(args)
+					local backend = backends.find(type(args) == "table" and args.type or nil)
+					if not backend or type(backend.launch) ~= "function" then
+						if type(args) == "table" then
+							direct_by_args[args] = { backend = backend, argv = nil }
+						end
+						return nil
+					end
+					local ok, launch = pcall(backend.launch)
+					if not ok or type(launch) ~= "table" or type(launch.argv) ~= "table" or #launch.argv == 0 then
+						if type(args) == "table" then
+							direct_by_args[args] = { backend = backend, argv = nil, expect_launch_error = true }
+						end
+						return nil
+					end
+					local argv_copy = table.copy(launch.argv)
+					if type(args) == "table" then
+						direct_by_args[args] = { backend = backend, argv = argv_copy }
+					end
+					return { argv = table.copy(argv_copy) }
+				end,
 			}
 		)
 		register(
@@ -413,7 +594,15 @@ return {
 			end,
 			{
 				command_tool = true,
-				command = { shell = command_shell, arg = "text" },
+				command = function(args)
+					local sid = type(args) == "table" and args.session_id or nil
+					local ok, r = pcall(registry.get, registry, sid)
+					local shell = ok and backend_shell(r and r.backend) or nil
+					if not shell then
+						return nil
+					end
+					return { shell = shell, arg = "text" }
+				end,
 			}
 		)
 		register(
