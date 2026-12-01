@@ -23,7 +23,7 @@ local Registry = require("terminal.registry")
 local Operation = require("terminal.operation")
 
 describe("terminal", function()
-	local orig_os, orig_which, orig_shell, orig_stat, orig_env, orig_agent_id, orig_pty_caps
+	local orig_os, orig_which, orig_shell, orig_stat, orig_env, orig_agent_id, orig_pty_caps, orig_pty_spawn
 
 	local function copy_cfg()
 		local c = support.default_config(plugin)
@@ -35,6 +35,52 @@ describe("terminal", function()
 		return mare.json.decode(mare.json.encode(node))
 	end
 
+	local function capture_pty_spawns()
+		local spawned_opts = {}
+		mare.pty.capabilities = function()
+			return {
+				streaming_text = true,
+				terminal_view = true,
+				policy_fence = true,
+				max_write_bytes = 16384,
+				foreground = false,
+				foreground_signals = false,
+			}
+		end
+		mare.pty.spawn = function(opts)
+			spawned_opts[#spawned_opts + 1] = {
+				cmd = opts and opts.cmd or nil,
+				args = opts and opts.args and support.copy_table(opts.args) or nil,
+			}
+			return {
+				write = function() end,
+				page = function()
+					return { lines = {}, total = 0 }
+				end,
+				view = function()
+					return { prompt_generation = 1, tail = "mare> " }
+				end,
+				foreground = function()
+					return nil
+				end,
+				exit_status = function()
+					return nil
+				end,
+				try_wait = function()
+					return nil
+				end,
+				read_text = function()
+					return nil
+				end,
+				kill = function() end,
+				stop = function()
+					return { stopped = true }
+				end,
+			}
+		end
+		return spawned_opts
+	end
+
 	before_each(function()
 		orig_os = mare.os
 		orig_which = mare.proc.which
@@ -43,6 +89,7 @@ describe("terminal", function()
 		orig_env = mare.env
 		orig_agent_id = mare.agent_id
 		orig_pty_caps = mare.pty and mare.pty.capabilities
+		orig_pty_spawn = mare.pty and mare.pty.spawn
 	end)
 
 	after_each(function()
@@ -54,6 +101,7 @@ describe("terminal", function()
 		mare.agent_id = orig_agent_id
 		if mare.pty then
 			mare.pty.capabilities = orig_pty_caps
+			mare.pty.spawn = orig_pty_spawn
 		end
 	end)
 
@@ -647,9 +695,11 @@ describe("terminal", function()
 			local over_limit_flag = false
 			local cancelled_jobs = {}
 			local tracked_handles = {}
-			local orig_spawn = mare.pty and mare.pty.spawn
-			local orig_which_local = mare.proc.which
-			local orig_stat_local = mare.fs.stat
+			mare.os = "linux"
+			mare.proc.shell = nil
+			mare.env = function()
+				return nil
+			end
 			mare.proc.which = function(n)
 				if n == "bash" then
 					return "/bin/bash"
@@ -729,14 +779,20 @@ describe("terminal", function()
 
 			-- command_tool metadata assertions
 			expect.eq(tools.terminal_open.command_tool, true)
-			expect.eq(tools.terminal_open.command.argv[1], "bash")
+			expect.eq(type(tools.terminal_open.command), "function")
+			expect.eq(
+				tools.terminal_open.command({}, { cwd = "/tmp" }).argv,
+				{ "/bin/bash", "--noprofile", "--norc", "-i" }
+			)
 			expect.eq(tools.terminal_send.command_tool, true)
-			expect.eq(tools.terminal_send.command.shell, "bash")
-			expect.eq(tools.terminal_send.command.arg, "text")
+			expect.eq(type(tools.terminal_send.command), "function")
 
 			local open_res = tools.terminal_open.execute({ name = "bg", cwd = "/tmp" }, { cancel = mare.task.token() })
 			expect.falsy(open_res.is_error, tostring(open_res.content))
 			local sid = open_res.details.session_id
+			local send_cmd = tools.terminal_send.command({ session_id = sid, text = "echo hi" }, { cwd = "/tmp" })
+			expect.eq(send_cmd.shell, "bash")
+			expect.eq(send_cmd.arg, "text")
 
 			-- over_limit rejects BEFORE writing to PTY
 			pty_writes = {}
@@ -764,10 +820,6 @@ describe("terminal", function()
 			call_tok:cancel()
 			expect.falsy(tracked_handles[#tracked_handles].cancelled)
 			expect.eq(tracked_handles[#tracked_handles].op_cancel:is_cancelled(), false)
-
-			mare.pty.spawn = orig_spawn
-			mare.proc.which = orig_which_local
-			mare.fs.stat = orig_stat_local
 		end
 	)
 
@@ -852,5 +904,459 @@ describe("terminal", function()
 		expect.error(function()
 			drain_hooks[1]()
 		end, "Terminal stop unconfirmed")
+	end)
+
+	it(
+		"derives permission command shell and terminal_open declaration from the target backend rather than registration dialect",
+		function()
+			mare.os = "linux"
+			mare.proc.shell = nil
+			mare.env = function()
+				return nil
+			end
+			mare.proc.which = function(n)
+				if n == "bash" then
+					return "/bin/bash"
+				elseif n == "pwsh" then
+					return "/usr/bin/pwsh"
+				end
+				return nil
+			end
+			mare.fs.stat = function()
+				return { kind = "dir" }
+			end
+			local spawned_opts = capture_pty_spawns()
+
+			local tools, provided, sections = {}, {}, {}
+			local available_tools = { bash = true }
+			local svc_ctx = {
+				tools = {
+					register = function(_, name, def)
+						tools[name] = def
+					end,
+					get = function(_, name)
+						return available_tools[name] and { name = name } or nil
+					end,
+				},
+				context = {
+					section = function(_, spec)
+						sections[spec.name] = spec
+					end,
+				},
+				on = function() end,
+				effect = function(_, setup)
+					setup()
+				end,
+				provide = function(_, name, svc)
+					provided[name] = svc
+				end,
+				spawn = function()
+					return { abort = function() end }
+				end,
+			}
+			local pcfg = copy_cfg()
+			pcfg.shell_dialect = "bash"
+			pcfg.poll_interval_ms = 10
+			pcfg.handoff_grace_ms = 10
+			pcfg.prompt_tail_grace_ms = 10
+			plugin.apply(svc_ctx, pcfg)
+
+			local function resolve_cmd(def, args)
+				if type(def.command) == "function" then
+					return def.command(args, { cwd = "/tmp" })
+				end
+				return def.command
+			end
+
+			-- Non-default type = "pwsh" on terminal_open resolves the full launch argv, not bash.
+			local open_pwsh = resolve_cmd(tools.terminal_open, { type = "pwsh" })
+			expect.eq(open_pwsh.argv, { "/usr/bin/pwsh", "-NoLogo", "-NoProfile" })
+
+			-- Explicit cfg.shell and cfg.shell_args are shared with terminal_open's command declaration.
+			pcfg.shell = "/opt/bin/custom-bash"
+			pcfg.shell_args = { "--login", "-i" }
+			expect.eq(resolve_cmd(tools.terminal_open, {}).argv, { "/opt/bin/custom-bash", "--login", "-i" })
+			expect.eq(
+				resolve_cmd(tools.terminal_open, { type = "pwsh" }).argv,
+				{ "/usr/bin/pwsh", "-NoLogo", "-NoProfile" }
+			)
+			-- Capture terminal_open.command BEFORE execute and assert exact agreement with mare.pty.spawn arguments.
+			local custom_args = { name = "custom-args", cwd = "/tmp" }
+			local expected_custom = resolve_cmd(tools.terminal_open, custom_args)
+			local custom_args_open = tools.terminal_open.execute(custom_args, { cancel = mare.task.token() })
+			expect.falsy(custom_args_open.is_error, tostring(custom_args_open.content))
+			local last_spawn = spawned_opts[#spawned_opts]
+			local spawned_argv = { last_spawn.cmd }
+			for _, a in ipairs(last_spawn.args or {}) do
+				spawned_argv[#spawned_argv + 1] = a
+			end
+			expect.eq(spawned_argv, expected_custom.argv)
+			tools.terminal_close.execute(
+				{ session_id = custom_args_open.details.session_id },
+				{ cancel = mare.task.token() }
+			)
+
+			-- If launch config changes between permission analysis (command) and execute, execute rejects without spawning.
+			local drift_args = { name = "drift-check", cwd = "/tmp" }
+			local pre_drift = resolve_cmd(tools.terminal_open, drift_args)
+			expect.eq(pre_drift.argv, { "/opt/bin/custom-bash", "--login", "-i" })
+			pcfg.shell_args = { "--restricted" }
+			local spawn_count_before_drift = #spawned_opts
+			local drift_res = tools.terminal_open.execute(drift_args, { cancel = mare.task.token() })
+			expect.eq(drift_res.is_error, true)
+			expect.truthy(tostring(drift_res.content):find("changed after permission analysis", 1, true))
+			expect.eq(#spawned_opts, spawn_count_before_drift)
+
+			pcfg.shell = nil
+			pcfg.shell_args = {}
+
+			-- Open both a default bash terminal and a non-default pwsh terminal, verifying spawn args match command(...).
+			local bash_args = { name = "b1", cwd = "/tmp" }
+			local bash_cmd = resolve_cmd(tools.terminal_open, bash_args)
+			local bash_open = tools.terminal_open.execute(bash_args, { cancel = mare.task.token() })
+			expect.falsy(bash_open.is_error, tostring(bash_open.content))
+			local bash_spawn = spawned_opts[#spawned_opts]
+			expect.eq(bash_cmd.argv, { bash_spawn.cmd, table.unpack(bash_spawn.args) })
+
+			local pwsh_args = { name = "p1", cwd = "/tmp", type = "pwsh" }
+			local pwsh_cmd = resolve_cmd(tools.terminal_open, pwsh_args)
+			local pwsh_open = tools.terminal_open.execute(pwsh_args, { cancel = mare.task.token() })
+			expect.falsy(pwsh_open.is_error, tostring(pwsh_open.content))
+			local pwsh_spawn = spawned_opts[#spawned_opts]
+			expect.eq(pwsh_cmd.argv, { pwsh_spawn.cmd, table.unpack(pwsh_spawn.args) })
+
+			-- Guidance reflects registered one-shot tools rather than promising an unavailable powershell tool on Unix,
+			-- and terminal_open description does not freeze a dialect or unavailable tool name.
+			pcfg.shell_dialect = "pwsh"
+			local unix_guidance = sections["terminal:guidance"].text()
+			expect.truthy(unix_guidance:find("Use bash for one-shot commands", 1, true))
+			expect.eq(unix_guidance:find("Use powershell", 1, true), nil)
+			available_tools.powershell = true
+			expect.truthy(sections["terminal:guidance"].text():find("Use powershell for one-shot commands", 1, true))
+			available_tools.bash = false
+			available_tools.powershell = false
+			expect.eq(sections["terminal:guidance"].text():find("Use powershell", 1, true), nil)
+			expect.eq(sections["terminal:guidance"].text():find("Use bash", 1, true), nil)
+			pcfg.shell_dialect = "bash"
+
+			local bash_send =
+				resolve_cmd(tools.terminal_send, { session_id = bash_open.details.session_id, text = "echo ok" })
+			expect.eq(bash_send.shell, "bash")
+
+			local ps_cmd = "Get-ChildItem | Remove-Item -Force"
+			local pwsh_send =
+				resolve_cmd(tools.terminal_send, { session_id = pwsh_open.details.session_id, text = ps_cmd })
+			expect.eq(pwsh_send.shell, "powershell")
+			expect.eq(pwsh_send.arg, "text")
+
+			-- PowerShell dangerous-command detection triggers under the resolved backend shell,
+			-- and a bash-only fixed-sink allow pattern (`echo hello > /dev/null`) is NOT analyzable under powershell.
+			local danger = mare.text.dangerous(ps_cmd, { shell = pwsh_send.shell })
+			expect.eq(danger, "windows_force_delete")
+			local bash_parsed = mare.text.shell_parse("echo hello > /dev/null", { shell = bash_send.shell })
+			expect.eq(bash_parsed.analyzable, true)
+			local pwsh_parsed = mare.text.shell_parse("echo hello > /dev/null", { shell = pwsh_send.shell })
+			expect.eq(pwsh_parsed.analyzable, false)
+
+			-- Custom backend with explicit shell = "pwsh": open is non-analyzable (unknown launch command),
+			-- while terminal_send uses the declared shell.
+			local custom_disposes = {}
+			local custom_caller = {
+				effect = function(_, setup)
+					local fn = setup()
+					custom_disposes[#custom_disposes + 1] = fn
+				end,
+			}
+			provided.terminals:register(custom_caller, "custom-ps", {
+				shell = "pwsh",
+				open = function()
+					return mare.pty.spawn({})
+				end,
+			})
+			expect.eq(resolve_cmd(tools.terminal_open, { type = "custom-ps" }), nil)
+			local custom_open = tools.terminal_open.execute(
+				{ name = "cp1", cwd = "/tmp", type = "custom-ps" },
+				{ cancel = mare.task.token() }
+			)
+			expect.falsy(custom_open.is_error, tostring(custom_open.content))
+			expect.eq(
+				resolve_cmd(tools.terminal_send, { session_id = custom_open.details.session_id, text = "Get-Date" }).shell,
+				"powershell"
+			)
+
+			-- Custom backend without shell is non-analyzable for both terminal_open and terminal_send.
+			provided.terminals:register(custom_caller, "custom-opaque", {
+				open = function()
+					return mare.pty.spawn({})
+				end,
+			})
+			expect.eq(resolve_cmd(tools.terminal_open, { type = "custom-opaque" }), nil)
+			local opaque_open = tools.terminal_open.execute(
+				{ name = "co1", cwd = "/tmp", type = "custom-opaque" },
+				{ cancel = mare.task.token() }
+			)
+			expect.falsy(opaque_open.is_error, tostring(opaque_open.content))
+			expect.eq(
+				resolve_cmd(tools.terminal_send, { session_id = opaque_open.details.session_id, text = "echo hi" }),
+				nil
+			)
+
+			expect.error(function()
+				provided.terminals:register(custom_caller, "bad-shell", {
+					shell = "fish",
+					open = function() end,
+				})
+			end, "Terminal backend shell")
+
+			-- Unknown backend type / session_id fail closed (nil -> non-analyzable) in command resolver.
+			expect.eq(resolve_cmd(tools.terminal_open, { type = "missing-backend" }), nil)
+			expect.eq(resolve_cmd(tools.terminal_send, { session_id = "missing-session", text = "echo hi" }), nil)
+
+			-- When shell_dialect = "pwsh", terminal_open description remains dialect-neutral and never claims a bash PTY.
+			local ps_tools = {}
+			local ps_ctx = {
+				tools = {
+					register = function(_, name, def)
+						ps_tools[name] = def
+					end,
+				},
+				context = { section = function() end },
+				on = function() end,
+				effect = function(_, setup)
+					setup()
+				end,
+				provide = function() end,
+				spawn = function()
+					return { abort = function() end }
+				end,
+			}
+			local ps_cfg = copy_cfg()
+			ps_cfg.shell_dialect = "pwsh"
+			plugin.apply(ps_ctx, ps_cfg)
+			expect.eq(ps_tools.terminal_open.description:find("interactive bash PTY", 1, true), nil)
+			expect.eq(ps_tools.terminal_open.description:find("Use bash", 1, true), nil)
+			expect.eq(ps_tools.terminal_open.description:find("Use powershell", 1, true), nil)
+		end
+	)
+
+	it("binds terminal_open launch snapshots per execution_id and deterministically resolves Windows shells", function()
+		mare.os = "linux"
+		mare.proc.shell = nil
+		mare.env = function()
+			return nil
+		end
+		mare.proc.which = function(n)
+			if n == "bash" then
+				return "/bin/bash"
+			elseif n == "pwsh" then
+				return "/usr/bin/pwsh"
+			end
+			return nil
+		end
+		mare.fs.stat = function()
+			return { kind = "dir" }
+		end
+		local spawned_opts = capture_pty_spawns()
+
+		local tools, hooks, voters = {}, {}, {}
+		local ctx = {
+			tools = {
+				register = function(_, name, def)
+					tools[name] = def
+				end,
+				get = function()
+					return nil
+				end,
+			},
+			context = { section = function() end },
+			policy = {
+				voter = function(_, ev, fn)
+					voters[ev] = voters[ev] or {}
+					voters[ev][#voters[ev] + 1] = fn
+				end,
+			},
+			on = function(_, ev, fn)
+				hooks[ev] = hooks[ev] or {}
+				hooks[ev][#hooks[ev] + 1] = fn
+			end,
+			effect = function(_, setup)
+				setup()
+			end,
+			provide = function() end,
+			spawn = function()
+				return { abort = function() end }
+			end,
+		}
+		local cfg = copy_cfg()
+		cfg.shell_dialect = "bash"
+		cfg.poll_interval_ms = 10
+		cfg.handoff_grace_ms = 10
+		cfg.prompt_tail_grace_ms = 10
+		plugin.apply(ctx, cfg)
+		expect.truthy(voters["tool/before"] and #voters["tool/before"] == 1)
+
+		local function run_tool_before(args, exec_id, cmd_eval)
+			local call = {
+				id = "call-" .. exec_id,
+				name = "terminal_open",
+				arguments = args,
+			}
+			local info = {
+				execution_id = exec_id,
+				command = cmd_eval,
+			}
+			for _, fn in ipairs(voters["tool/before"]) do
+				local vote = fn(call, info)
+				if vote ~= nil then
+					return vote
+				end
+			end
+			return nil
+		end
+
+		-- 1. Missing permission binding fails closed without spawning.
+		local spawns_before = #spawned_opts
+		local missing = tools.terminal_open.execute(
+			{ name = "missing-bind", cwd = "/tmp" },
+			{ cancel = mare.task.token(), execution_id = "exec-missing" }
+		)
+		expect.eq(missing.is_error, true)
+		expect.truthy(tostring(missing.content):find("Missing permission launch binding", 1, true))
+		expect.eq(#spawned_opts, spawns_before)
+
+		-- 2. Interleaved concurrent calls with identical args stay bound per execution_id.
+		local shared_args = { name = "same-name", cwd = "/tmp" }
+		local cmd_a = tools.terminal_open.command(support.copy_table(shared_args), { cwd = "/tmp" })
+		expect.eq(run_tool_before(shared_args, "exec-a", cmd_a), nil)
+		cfg.shell = "/opt/bin/alt-bash"
+		local cmd_b = tools.terminal_open.command(support.copy_table(shared_args), { cwd = "/tmp" })
+		expect.eq(cmd_b.argv[1], "/opt/bin/alt-bash")
+		expect.eq(run_tool_before(shared_args, "exec-b", cmd_b), nil)
+
+		local spawns_before_interleaved = #spawned_opts
+		local res_a = tools.terminal_open.execute(
+			support.copy_table(shared_args),
+			{ cancel = mare.task.token(), execution_id = "exec-a" }
+		)
+		expect.eq(res_a.is_error, true)
+		expect.truthy(tostring(res_a.content):find("changed after permission analysis", 1, true))
+		expect.eq(#spawned_opts, spawns_before_interleaved)
+
+		local res_b = tools.terminal_open.execute(
+			support.copy_table(shared_args),
+			{ cancel = mare.task.token(), execution_id = "exec-b" }
+		)
+		expect.falsy(res_b.is_error, tostring(res_b.content))
+		expect.eq({ spawned_opts[#spawned_opts].cmd, table.unpack(spawned_opts[#spawned_opts].args) }, cmd_b.argv)
+		tools.terminal_close.execute({ session_id = res_b.details.session_id }, { cancel = mare.task.token() })
+
+		-- 3. Drift between command() and tool/before is denied inside tool/before.
+		local pre_drift_args = { name = "pre-drift", cwd = "/tmp" }
+		local pre_drift_cmd = tools.terminal_open.command(pre_drift_args, { cwd = "/tmp" })
+		cfg.shell_args = { "--norc" }
+		local deny_vote = run_tool_before(pre_drift_args, "exec-deny", pre_drift_cmd)
+		expect.eq(deny_vote.decision, "deny")
+		expect.truthy(tostring(deny_vote.reason):find("changed after permission analysis", 1, true))
+
+		-- 4. session/changed and app/shutdown clear unused bindings, and >256 eviction fails closed.
+		local stale_args = { name = "stale-exec", cwd = "/tmp" }
+		cfg.shell = nil
+		cfg.shell_args = {}
+		local stale_cmd = tools.terminal_open.command(stale_args, { cwd = "/tmp" })
+		expect.eq(run_tool_before(stale_args, "exec-stale", stale_cmd), nil)
+		for _, fn in ipairs(hooks["session/changed"] or {}) do
+			fn()
+		end
+		local spawns_before_stale = #spawned_opts
+		local stale_res =
+			tools.terminal_open.execute(stale_args, { cancel = mare.task.token(), execution_id = "exec-stale" })
+		expect.eq(stale_res.is_error, true)
+		expect.truthy(tostring(stale_res.content):find("Missing permission launch binding", 1, true))
+		expect.eq(#spawned_opts, spawns_before_stale)
+
+		local shutdown_args = { name = "shutdown-exec", cwd = "/tmp" }
+		local shutdown_cmd = tools.terminal_open.command(shutdown_args, { cwd = "/tmp" })
+		expect.eq(run_tool_before(shutdown_args, "exec-shutdown", shutdown_cmd), nil)
+		for _, fn in ipairs(hooks["app/shutdown"] or {}) do
+			fn()
+		end
+		local spawns_before_shutdown = #spawned_opts
+		local shutdown_res =
+			tools.terminal_open.execute(shutdown_args, { cancel = mare.task.token(), execution_id = "exec-shutdown" })
+		expect.eq(shutdown_res.is_error, true)
+		expect.truthy(tostring(shutdown_res.content):find("Missing permission launch binding", 1, true))
+		expect.eq(#spawned_opts, spawns_before_shutdown)
+
+		local evict_args = { name = "evict-exec", cwd = "/tmp" }
+		local evict_cmd = tools.terminal_open.command(evict_args, { cwd = "/tmp" })
+		for i = 1, 257 do
+			expect.eq(run_tool_before(evict_args, "exec-cap-" .. i, evict_cmd), nil)
+		end
+		local spawns_before_evict = #spawned_opts
+		local evicted_res =
+			tools.terminal_open.execute(evict_args, { cancel = mare.task.token(), execution_id = "exec-cap-1" })
+		expect.eq(evicted_res.is_error, true)
+		expect.truthy(tostring(evicted_res.content):find("Missing permission launch binding", 1, true))
+		expect.eq(#spawned_opts, spawns_before_evict)
+		local kept_res =
+			tools.terminal_open.execute(evict_args, { cancel = mare.task.token(), execution_id = "exec-cap-257" })
+		expect.falsy(kept_res.is_error, tostring(kept_res.content))
+		expect.eq({ spawned_opts[#spawned_opts].cmd, table.unpack(spawned_opts[#spawned_opts].args) }, evict_cmd.argv)
+		tools.terminal_close.execute({ session_id = kept_res.details.session_id }, { cancel = mare.task.token() })
+		for _, fn in ipairs(hooks["session/changed"] or {}) do
+			fn()
+		end
+
+		-- 5. Deterministic Windows mocks for terminal_open.command + mare.pty.spawn.
+		local win_git_bash = "C:\\Program Files (x86)\\Git\\bin\\bash.exe"
+		local win_powershell = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+		mare.os = "windows"
+		mare.proc.which = function(n)
+			if n == "powershell.exe" then
+				return win_powershell
+			end
+			return nil
+		end
+		mare.proc.shell = nil
+		mare.env = function(name)
+			if name == "ProgramFiles(x86)" then
+				return "C:\\Program Files (x86)"
+			end
+			return nil
+		end
+		mare.fs.stat = function(p)
+			if p == win_git_bash then
+				return { kind = "file" }
+			elseif p == "C:\\repo" or p:sub(-8) == "/C:\\repo" then
+				return { kind = "dir" }
+			end
+			return nil
+		end
+
+		local win_bash_args = { name = "win-bash", cwd = "C:\\repo" }
+		local win_bash_cmd = tools.terminal_open.command(win_bash_args, { cwd = "C:\\repo" })
+		expect.eq(win_bash_cmd.argv, { win_git_bash, "--noprofile", "--norc", "-i" })
+		expect.eq(run_tool_before(win_bash_args, "exec-win-bash", win_bash_cmd), nil)
+		local win_bash_open =
+			tools.terminal_open.execute(win_bash_args, { cancel = mare.task.token(), execution_id = "exec-win-bash" })
+		expect.falsy(win_bash_open.is_error, tostring(win_bash_open.content))
+		expect.eq(
+			{ spawned_opts[#spawned_opts].cmd, table.unpack(spawned_opts[#spawned_opts].args) },
+			win_bash_cmd.argv
+		)
+		tools.terminal_close.execute({ session_id = win_bash_open.details.session_id }, { cancel = mare.task.token() })
+
+		local win_pwsh_args = { name = "win-pwsh", cwd = "C:\\repo", type = "pwsh" }
+		local win_pwsh_cmd = tools.terminal_open.command(win_pwsh_args, { cwd = "C:\\repo" })
+		expect.eq(win_pwsh_cmd.argv, { win_powershell, "-NoLogo", "-NoProfile" })
+		expect.eq(run_tool_before(win_pwsh_args, "exec-win-pwsh", win_pwsh_cmd), nil)
+		local win_pwsh_open =
+			tools.terminal_open.execute(win_pwsh_args, { cancel = mare.task.token(), execution_id = "exec-win-pwsh" })
+		expect.falsy(win_pwsh_open.is_error, tostring(win_pwsh_open.content))
+		expect.eq(
+			{ spawned_opts[#spawned_opts].cmd, table.unpack(spawned_opts[#spawned_opts].args) },
+			win_pwsh_cmd.argv
+		)
+		tools.terminal_close.execute({ session_id = win_pwsh_open.details.session_id }, { cancel = mare.task.token() })
 	end)
 end)

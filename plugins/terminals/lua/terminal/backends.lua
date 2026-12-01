@@ -1,7 +1,19 @@
 -- Backend registrations belong to the registering public context, matching other mare services.
+local Config = require("terminal.config")
+
 return function(ctx, cfg)
 	local entries, cleanup, disposing = {}, function() end, false
 	local service = {}
+	local function normalize_shell(shell)
+		if shell == nil then
+			return nil
+		end
+		assert(
+			shell == "bash" or shell == "powershell" or shell == "pwsh",
+			"Terminal backend shell must be bash, powershell, or pwsh"
+		)
+		return shell == "pwsh" and "powershell" or shell
+	end
 	function service:register(caller, name, backend)
 		assert(not disposing, "Terminal service is disposing")
 		assert(type(name) == "string" and name:match("^[a-z][a-z0-9_-]*$"), "Invalid terminal backend type")
@@ -11,10 +23,12 @@ return function(ctx, cfg)
 			backend.bootstrap == nil or type(backend.bootstrap) == "string",
 			"Terminal backend bootstrap must be a string"
 		)
+		local shell = normalize_shell(backend.shell)
 		local entry = {
 			name = name,
 			open = backend.open,
 			bootstrap = backend.bootstrap,
+			shell = shell,
 			active = true,
 			removed = mare.task.token(),
 		}
@@ -40,15 +54,36 @@ return function(ctx, cfg)
 		table.sort(names)
 		return mare.json.array(names)
 	end
+	local function native_launch(dialect)
+		local effective = table.copy(cfg)
+		effective.shell_dialect = dialect
+		if dialect ~= cfg.shell_dialect then
+			effective.shell, effective.shell_args = nil, {}
+		end
+		local cmd, args = Config.shell(effective)
+		local argv = { cmd }
+		for _, arg in ipairs(args or {}) do
+			argv[#argv + 1] = arg
+		end
+		return { cmd = cmd, args = args or {}, argv = argv }
+	end
 	local function native(dialect)
 		return {
+			shell = dialect == "pwsh" and "powershell" or "bash",
+			launch = function()
+				return native_launch(dialect)
+			end,
 			open = function(opts)
-				local effective = table.copy(cfg)
-				effective.shell_dialect = dialect
-				if dialect ~= cfg.shell_dialect then
-					effective.shell, effective.shell_args = nil, {}
+				local spec = native_launch(dialect)
+				if opts.cmd ~= nil then
+					local actual = { opts.cmd }
+					for _, arg in ipairs(opts.args or {}) do
+						actual[#actual + 1] = arg
+					end
+					assert(Config.same_argv(spec.argv, actual), "Terminal launch configuration changed before spawn")
+				else
+					opts.cmd, opts.args = spec.cmd, spec.args
 				end
-				opts.cmd, opts.args = require("terminal.config").shell(effective)
 				return mare.pty.spawn(opts)
 			end,
 			bootstrap = dialect == "pwsh"
@@ -56,8 +91,13 @@ return function(ctx, cfg)
 				or nil,
 		}
 	end
-	service:register(ctx, "bash", native("bash"))
-	service:register(ctx, "pwsh", native("pwsh"))
+	local function register_native(dialect)
+		local spec = native(dialect)
+		service:register(ctx, dialect, spec)
+		entries[dialect].launch = spec.launch
+	end
+	register_native("bash")
+	register_native("pwsh")
 	ctx:effect(function()
 		return function()
 			disposing = true
@@ -65,6 +105,9 @@ return function(ctx, cfg)
 	end)
 	require("mare_lib").service(ctx, "terminals", service)
 	return {
+		find = function(name)
+			return entries[name or cfg.shell_dialect]
+		end,
 		get = function(name)
 			return assert(entries[name or cfg.shell_dialect], "Unknown terminal backend type")
 		end,

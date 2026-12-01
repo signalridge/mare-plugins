@@ -4,6 +4,7 @@
 ---@class mare.TerminalsBackend
 ---@field open fun(options: table, cancel: mare.Token): mare.Pty Must return the public bounded/policy-fenced transport.
 ---@field bootstrap? string Input queued before startup readiness.
+---@field shell? "bash"|"powershell"|"pwsh" Optional shell dialect for permission analysis.
 
 ---@class mare.Ctx
 ---@field terminals? mare.TerminalsService

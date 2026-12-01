@@ -1,4 +1,5 @@
 local Buffer = require("terminal.buffer")
+local Config = require("terminal.config")
 return function(ctx, cfg, backends)
 	local records, count, generation = {}, 0, 0
 	local pending, reserved = 0, {}
@@ -118,8 +119,8 @@ return function(ctx, cfg, backends)
 			error("Terminal stop unconfirmed: " .. table.concat(failures, ", "), 0)
 		end
 	end
-	function R:open(name, cwd, tool, backend_type)
-		require("terminal.config").validate(cfg)
+	function R:open(name, cwd, tool, backend_type, expected_launch)
+		Config.validate(cfg)
 		if count + pending >= cfg.max_sessions then
 			error("Terminal session limit reached; close one first", 0)
 		end
@@ -134,12 +135,28 @@ return function(ctx, cfg, backends)
 			error("Terminal creation cancelled", 0)
 		end
 		local backend = backends.get(backend_type)
+		local launch_spec
+		if expected_launch then
+			assert(backend == expected_launch.backend, "Terminal backend changed after permission analysis")
+			if expected_launch.argv then
+				assert(type(backend.launch) == "function", "Terminal backend launch resolver missing")
+				launch_spec = backend.launch()
+				assert(
+					Config.same_argv(launch_spec.argv, expected_launch.argv),
+					"Terminal launch configuration changed after permission analysis"
+				)
+			end
+		elseif type(backend.launch) == "function" then
+			launch_spec = backend.launch()
+		end
 		pending = pending + 1
 		if reservation then
 			reserved[reservation] = true
 		end
 		local options = {
 			emulate = true,
+			cmd = launch_spec and launch_spec.cmd or nil,
+			args = launch_spec and table.copy(launch_spec.args or {}) or nil,
 			cwd = cwd,
 			cols = cfg.cols,
 			rows = cfg.rows,

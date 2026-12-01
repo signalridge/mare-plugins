@@ -1,6 +1,6 @@
 # terminals
 
-Six tools for persistent interactive PTYs: `terminal_open`, `terminal_send`, `terminal_read`, `terminal_signal`, `terminal_list`, and `terminal_close`. Use `bash` for one-shot commands. Keep the returned `session_id` and close terminals when finished, including before changing permission mode.
+Six tools for persistent interactive PTYs: `terminal_open`, `terminal_send`, `terminal_read`, `terminal_signal`, `terminal_list`, and `terminal_close`. Use one-shot shell tools (`bash` / `powershell`) for one-shot commands. Keep the returned `session_id` and close terminals when finished, including before changing permission mode.
 
 ## Behavior
 
@@ -20,7 +20,7 @@ Cancellation interrupts the foreground operation and keeps the shell open. `term
 - On Windows, `bash` checks `bash`/`bash.exe` on `PATH`, `mare.proc.shell()`, and Git Bash under `ProgramFiles`/`ProgramFiles(x86)`; `pwsh` checks `pwsh`, `pwsh.exe`, `powershell.exe`, and `powershell`.
 - Set `shell` to specify an explicit executable path or name, and `shell_args` to override default flags. Both overrides apply only to the configured `shell_dialect`; explicitly opening the other built-in backend via `terminal_open({ type = ... })` clears both `shell` and `shell_args`.
 
-Other plugins can inject `terminals` and call `register(name, backend)` (`expose = "lua"`), which withdraws automatically when the caller unloads. The service contract lives in `init.lua`, with public transport and lifecycle types in `types.lua`. All execution goes through Mare's public `mare.pty` sandbox and policy fence.
+Other plugins can inject `terminals` and call `register(name, backend)` (`expose = "lua"`, optionally declaring `shell = "bash" | "powershell" | "pwsh"` for `terminal_send` permission analysis; undeclared `shell` and custom `open` launch commands are treated as non-analyzable, so they cannot be auto-allowed by command allow rules and are governed by host permission policy including session-level approvals), which withdraws automatically when the caller unloads. The service contract lives in `init.lua`, with public transport and lifecycle types in `types.lua`. All execution goes through Mare's public `mare.pty` sandbox and policy fence.
 
 Configuration validation enforces `read_max_bytes <= buffer_bytes`, `rows * cols <= 200000`, and `handoff_grace_ms` / `prompt_tail_grace_ms` equal to `0` or `>= poll_interval_ms`.
 

@@ -287,7 +287,7 @@ Persistent interactive PTY sessions for REPLs and multi-step prompts. See [plugi
   - `terminal_list`: no parameters.
   - `terminal_signal`: required `session_id`, `signal` (`"SIGINT" | "SIGTERM" | "SIGKILL" | "SIGTSTP" | "SIGHUP"`). Requires `mare.pty.capabilities().foreground_signals` (`false` on Windows). Rejects `SIGKILL` targeting the shell process group itself.
   - `terminal_close`: required `session_id`. Returns `stopped` and `stop_unconfirmed`; check `stopped == true` before assuming the process tree exited.
-- **Service (`terminals`, `expose = "lua"`)**: `register` (`host` scope registration with `open` callback), `list` (`host` scope)
+- **Service (`terminals`, `expose = "lua"`)**: `register` (`host` scope registration with `open`, optional `bootstrap`, and optional `shell` = `"bash" | "powershell" | "pwsh"` for `terminal_send` permission analysis; undeclared `shell` and custom `open` launch commands are treated as non-analyzable, so they cannot be auto-allowed by command allow rules and are governed by host permission policy including session-level approvals), `list` (`host` scope)
 - **Options**:
   - Shell selection (`bash` and `pwsh` are built-in backends; an installed shell executable is still required):
     - `shell_dialect` (`"bash" | "pwsh"`, default `"bash"`): on Windows, `bash` resolves `PATH`, `mare.proc.shell()`, and Git Bash under `ProgramFiles`/`ProgramFiles(x86)`; `pwsh` checks `pwsh`, `pwsh.exe`, `powershell.exe`, and `powershell`.
