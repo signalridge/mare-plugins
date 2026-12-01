@@ -111,7 +111,12 @@ local CREATE_ARGS_SCHEMA = {
 			description = "Task IDs that must complete before this task becomes ready.",
 		},
 		owner = { type = "string", description = "Optional initial owner (starts in_progress)." },
-		lease_ms = { type = "integer", description = "Optional lease duration in ms when assigned." },
+		lease_ms = {
+			type = "integer",
+			minimum = 1,
+			maximum = 9007199254740991,
+			description = "Optional lease duration in ms when assigned.",
+		},
 	},
 }
 
@@ -132,7 +137,12 @@ local CLAIM_ARGS_SCHEMA = {
 	properties = {
 		id = { type = "string", description = "Task ID (optional; omits to claim next ready task)." },
 		owner = { type = "string", description = "Owner identifier (defaults to agent id or main)." },
-		lease_ms = { type = "integer", description = "Lease duration in milliseconds." },
+		lease_ms = {
+			type = "integer",
+			minimum = 1,
+			maximum = 9007199254740991,
+			description = "Lease duration in milliseconds.",
+		},
 		force = { type = "boolean", description = "Force claim even if another active lease exists." },
 	},
 }
@@ -152,7 +162,7 @@ local UPDATE_ARGS_SCHEMA = {
 		remove_blocked_by = { type = "array", items = { type = "string" } },
 		note = { type = "string" },
 		renew_lease = { type = "boolean" },
-		lease_ms = { type = "integer" },
+		lease_ms = { type = "integer", minimum = 1, maximum = 9007199254740991 },
 		expected_revision = { type = "integer" },
 		lease_token = { type = "string" },
 		force = { type = "boolean" },
@@ -388,6 +398,7 @@ return {
 			type = "integer",
 			default = 300000,
 			min = 1000,
+			max = 9007199254740991,
 			unit = "ms",
 			apply = "next_op",
 			desc = "Default lease duration in milliseconds when claiming a task.",

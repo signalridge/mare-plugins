@@ -23,6 +23,7 @@ return {
 			type = "integer",
 			default = 30,
 			min = 1,
+			max = 4294967295,
 			unit = "days",
 			desc = "Retention period in days for local spilled output files.",
 			apply = "reload",

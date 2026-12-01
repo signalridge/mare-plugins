@@ -1009,4 +1009,67 @@ describe("team", function()
 		expect.eq(replayed.tasks[create_rec.task.id].updated_at_ms, 450)
 		expect.eq(replayed.tasks[create_rec.task.id].completed_at_ms, 450)
 	end)
+
+	it("rejects unrepresentable or overflowing team lease durations and aligns schema bounds", function()
+		expect.eq(team_plugin.config_schema.default_lease_ms.min, 1000)
+		expect.eq(team_plugin.config_schema.default_lease_ms.max, 9007199254740991)
+
+		local board = board_mod.new_board()
+		local _, maxint_err, maxint_code = board_mod.create(
+			board,
+			{ title = "Overflow", owner = "a1", lease_ms = math.maxinteger },
+			1700000000000,
+			{}
+		)
+		expect.eq(maxint_code, "team.invalid_task")
+		expect.truthy(maxint_err)
+
+		local _, float_err, float_code = board_mod.create(
+			board,
+			{ title = "Huge float", owner = "a1", lease_ms = 1e20 },
+			1700000000000,
+			{}
+		)
+		expect.eq(float_code, "team.invalid_task")
+		expect.truthy(float_err)
+
+		local _, exp_err, exp_code = board_mod.create(
+			board,
+			{ title = "Unrepresentable expiry", owner = "a1", lease_ms = 9007199254740991 },
+			1700000000000,
+			{}
+		)
+		expect.eq(exp_code, "team.invalid_task")
+		expect.truthy(exp_err)
+
+		-- Exact boundary 9007199254740991 - now is representable
+		local ok_rec = assert(
+			board_mod.create(
+				board,
+				{ title = "Exact boundary", owner = "a1", lease_ms = 9007199254740991 - 1700000000000 },
+				1700000000000,
+				{}
+			)
+		)
+		expect.eq(ok_rec.task.lease_expires_at_ms, 9007199254740991)
+
+		-- Claim and update also reject overflowing lease_ms
+		local _, claim_err, claim_code = board_mod.claim(
+			board,
+			{ id = ok_rec.task.id, owner = "a2", force = true, lease_ms = math.maxinteger },
+			1700000000001,
+			{}
+		)
+		expect.eq(claim_code, "team.invalid_task")
+		expect.truthy(claim_err)
+
+		local _, upd_err, upd_code = board_mod.update(
+			board,
+			{ id = ok_rec.task.id, owner = "a1", renew_lease = true, lease_ms = 9007199254740991 },
+			1700000000001,
+			{}
+		)
+		expect.eq(upd_code, "team.invalid_task")
+		expect.truthy(upd_err)
+	end)
 end)

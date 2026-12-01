@@ -278,8 +278,12 @@ return {
 				return mare.fs.resolve(base)
 			end
 			local raw = raw_cwd
-			if not raw:match("^/") and not raw:match("^%a:[/\\]") then
-				raw = base:gsub("[/\\]+$", "") .. "/" .. raw
+			local is_win = mare and mare.os == "windows"
+			local is_abs = raw:sub(1, 1) == "/"
+				or (is_win and (raw:match("^%a:[/\\]") ~= nil or raw:match("^[/\\][/\\][^/\\]+[/\\][^/\\]+") ~= nil))
+			if not is_abs then
+				local trimmed_base = is_win and base:gsub("[/\\]+$", "") or base:gsub("/+$", "")
+				raw = trimmed_base .. "/" .. raw
 			end
 			return mare.fs.resolve(raw)
 		end

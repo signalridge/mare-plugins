@@ -1088,4 +1088,9 @@ describe("spill", function()
 			expect.eq(saved_sr.opts.source.extra, nil)
 		end
 	)
+
+	it("aligns cleanup_period_days schema max with local spill u32 limit", function()
+		expect.eq(plugin.config_schema.cleanup_period_days.min, 1)
+		expect.eq(plugin.config_schema.cleanup_period_days.max, 4294967295)
+	end)
 end)

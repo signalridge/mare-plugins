@@ -448,40 +448,76 @@ function M.create(ctx, get_cfg)
 		invalidate()
 	end
 
+	function P.clear(run)
+		if run == nil or active_run == run then
+			active_run = nil
+			fill_frac = nil
+			invalidate()
+		end
+	end
+
 	function P.attach(run)
+		local committed = false
+		local _attach_guard <close> = setmetatable({}, {
+			__close = function()
+				if not committed then
+					pcall(P.clear, run)
+				end
+			end,
+		})
 		active_run = run
 		fill_frac = nil
 		frame_idx = 0
 		invalidate()
 		if not timer_running and ctx.spawn then
 			timer_running = true
-			ctx:spawn(function()
+			local ok, err = pcall(ctx.spawn, ctx, function()
+				local _timer_guard <close> = setmetatable({}, {
+					__close = function()
+						timer_running = false
+					end,
+				})
 				while active_run and active_run.status == "running" do
 					mare.task.sleep(80)
 					frame_idx = frame_idx + 1
 					invalidate()
 				end
-				timer_running = false
 			end)
+			if not ok then
+				timer_running = false
+				error(err, 0)
+			end
 		end
+		committed = true
 	end
 
 	function P.finish(run)
 		if active_run ~= run then
 			return
 		end
+		local _finish_guard <close> = setmetatable({}, {
+			__close = function()
+				P.clear(run)
+			end,
+		})
 		-- 360ms completion fill-up animation before collapsing the live panel
-		if ctx.spawn and mare and mare.ui and mare.ui.connected and mare.ui.connected() then
+		if
+			run
+			and run.status == "completed"
+			and ctx.spawn
+			and mare
+			and mare.ui
+			and mare.ui.connected
+			and mare.ui.connected()
+		then
 			for step = 1, 4 do
+				if active_run ~= run then
+					return
+				end
 				fill_frac = step / 4
 				invalidate()
 				mare.task.sleep(90)
 			end
-		end
-		if active_run == run then
-			active_run = nil
-			fill_frac = nil
-			invalidate()
 		end
 	end
 
