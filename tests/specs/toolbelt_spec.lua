@@ -861,4 +861,96 @@ describe("toolbelt", function()
 			expect.eq(win_res.content, "sub/win.lua")
 		end
 	)
+
+	it("preserves POSIX literal backslashes, recognizes Windows UNC roots, and renders via mare.ui", function()
+		local orig_os = mare.os
+		local orig_ui = _G.ui
+
+		-- 1. POSIX filenames containing literal '\' stay intact across search_target, rel_path, and grep/find
+		mare.os = "linux"
+		mare.cwd = "/repo"
+		stat_map["/repo/dir\\name"] = { kind = "dir", size = 0, mtime = 100 }
+		stat_map["/repo/dir\\name/file\\1.lua"] = { kind = "file", size = 10, mtime = 200 }
+		mare.fs.resolve = function(p)
+			if p == "." or p == "" then
+				return mare.cwd
+			end
+			if p:sub(1, 1) == "/" then
+				return p
+			end
+			return mare.cwd .. "/" .. p
+		end
+		apply_with()
+		local posix_acc = tools.grep.access({ path = "dir\\name/file\\1.lua" })
+		expect.eq(posix_acc[1].path, "/repo/dir\\name/file\\1.lua")
+
+		run_handler = function()
+			return {
+				code = 0,
+				success = true,
+				stderr = "",
+				stdout = mare.json.encode({
+					type = "match",
+					data = {
+						path = { text = "/repo/dir\\name/file\\1.lua" },
+						line_number = 4,
+						lines = { text = "hit\n" },
+					},
+				}) .. "\n",
+			}
+		end
+		local posix_grep = tools.grep.execute({ pattern = "hit", path = "/repo/dir\\name/file\\1.lua" }, {})
+		expect.falsy(posix_grep.is_error, tostring(posix_grep.content))
+		expect.eq(run_calls[#run_calls].cwd, "/repo/dir\\name")
+		expect.eq(posix_grep.content, "file\\1.lua:4: hit")
+
+		-- 2. Windows UNC root paths are recognized as absolute and parent_dir stops at share root
+		mare.os = "windows"
+		mare.cwd = "C:\\local"
+		stat_map["\\\\server\\share"] = { kind = "dir", size = 0, mtime = 100 }
+		stat_map["\\\\server\\share\\file.lua"] = { kind = "file", size = 10, mtime = 200 }
+		mare.fs.resolve = function(p)
+			return p
+		end
+		local unc_acc = tools.grep.access({ path = "\\\\server\\share" }, { cwd = "C:\\other" })
+		expect.eq(unc_acc[1].path, "\\\\server\\share")
+		run_handler = function()
+			return {
+				code = 0,
+				success = true,
+				stderr = "",
+				stdout = "\\\\SERVER\\Share\\file.lua\0",
+			}
+		end
+		local unc_find = tools.find.execute({ pattern = "*.lua", path = "\\\\server\\share" }, { cwd = "C:\\other" })
+		expect.falsy(unc_find.is_error, tostring(unc_find.content))
+		expect.eq(unc_find.content, "file.lua")
+
+		local common = require("toolbelt.common")
+		local unc_target = common.search_target("\\\\server\\share", { cwd = "C:\\other" })
+		expect.eq(unc_target.run_cwd, "\\\\server\\share")
+
+		mare.os = orig_os
+
+		-- 3. Custom result rendering uses mare.ui even when global `ui` is nil
+		_G.ui = nil
+		for _, tc in ipairs({
+			{ tool = tools.grep, args = { pattern = "hit" }, label = "Grep%(hit%)" },
+			{ tool = tools.find, args = { pattern = "*.lua" }, label = "Find%(%*%.lua%)" },
+			{ tool = tools.code_search, args = { pattern = "fn" }, label = "CodeSearch%(fn%)" },
+			{ tool = tools.doc_search, args = { pattern = "pdf" }, label = "DocSearch%(pdf%)" },
+		}) do
+			local collapsed = tc.tool.render(tc.args, { content = "a.lua\nb.lua" }, false)
+			expect.truthy(collapsed)
+			expect.match(mare.json.encode(collapsed), tc.label)
+			expect.match(mare.json.encode(collapsed), "2 lines")
+
+			local expanded = tc.tool.render(tc.args, { content = "a.lua\nb.lua" }, true)
+			expect.truthy(expanded)
+			expect.match(mare.json.encode(expanded), "a.lua")
+
+			expect.eq(tc.tool.render(tc.args, { content = "err", is_error = true }, false), nil)
+		end
+		_G.ui = orig_ui
+	end)
 end)

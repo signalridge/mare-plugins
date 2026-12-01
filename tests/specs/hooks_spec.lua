@@ -1363,4 +1363,54 @@ describe("hooks", function()
 			mare.proc.run = orig_proc_run
 		end
 	end)
+
+	it("accounts for separator bytes in combined UserPromptSubmit disclosure budgets", function()
+		setup("codex")
+		S.config.sources[1].hooks = {
+			UserPromptSubmit = { { matcher = "[", hooks = { { command = "check", timeout = 1 } } } },
+		}
+		plugin.apply(ctx, S.config)
+
+		local function make_input(id, prompt_text)
+			return {
+				input_id = id,
+				attempt_id = id .. "-attempt",
+				revision = 1,
+				turn_id = "turn-sep",
+				source = "tui",
+				content = { { type = "text", text = prompt_text } },
+				session = { session_id = "session", session_epoch = "epoch-1" },
+				cancel = mare.task.token(),
+			}
+		end
+
+		-- First input uses 65000 bytes; second input of 536 bytes leaves 534 bytes after "\n\n" (2 bytes),
+		-- so it must be spilled/capped to <= 534 bytes so the combined disclosure stays <= 65536.
+		S.result.stdout = string.rep("A", 65000)
+		expect.eq(S.events["agent/input-ready"](make_input("in-1", "first")).decision, "allow")
+
+		S.result.stdout = string.rep("B", 536)
+		expect.eq(S.events["agent/input-ready"](make_input("in-2", "second")).decision, "allow")
+
+		local proposal = S.participants["hooks.prompts"](nil, {
+			turn_id = "turn-sep",
+			messages = {
+				{ input_id = "in-1", input_attempt_id = "in-1-attempt" },
+				{ input_id = "in-2", input_attempt_id = "in-2-attempt" },
+			},
+		})
+		expect.truthy(proposal)
+		expect.truthy(#proposal.disclosures[1].text <= 65536)
+
+		-- Commit and test exact-remaining < 512 after separator denial: 65023 + 2 = 65025 -> 511 < 512 remaining.
+		S.committed["hooks.prompts"] = proposal.state
+		S.events["agent/step-committed"]({})
+
+		S.result.stdout = string.rep("C", 65023)
+		expect.eq(S.events["agent/input-ready"](make_input("in-3", "third")).decision, "allow")
+
+		S.result.stdout = string.rep("D", 600)
+		local denied = S.events["agent/input-ready"](make_input("in-4", "fourth"))
+		expect.eq(denied.decision, "deny")
+	end)
 end)

@@ -28,6 +28,7 @@ return {
 			type = "integer",
 			default = 60000,
 			min = 1,
+			max = 600000,
 			unit = "ms",
 			apply = "next_op",
 			desc = "Default timeout in milliseconds for codemode cell execution.",

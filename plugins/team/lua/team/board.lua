@@ -280,14 +280,29 @@ local function make_token()
 	return tostring(math.random(100000, 999999))
 end
 
-local function validate_lease_ms(lease_ms, default_ms)
+local MAX_SAFE_INT = 9007199254740991
+
+local function validate_lease_ms(lease_ms, default_ms, now)
 	if lease_ms == nil then
-		return default_ms
+		lease_ms = default_ms
 	end
 	if type(lease_ms) ~= "number" or lease_ms % 1 ~= 0 or lease_ms < 1 then
 		return nil, "lease_ms must be a positive integer"
 	end
-	return lease_ms
+	if lease_ms > MAX_SAFE_INT then
+		return nil, "lease_ms exceeds maximum representable integer"
+	end
+	local dur = math.floor(lease_ms)
+	if now ~= nil then
+		if type(now) ~= "number" or now % 1 ~= 0 or now < 0 or now > MAX_SAFE_INT then
+			return nil, "current timestamp is not representable"
+		end
+		local now_int = math.floor(now)
+		if dur > MAX_SAFE_INT - now_int then
+			return nil, "lease_ms produces an unrepresentable expiry timestamp"
+		end
+	end
+	return dur
 end
 
 function M.create(board, args, now, cfg)
@@ -307,7 +322,7 @@ function M.create(board, args, now, cfg)
 	if not blockers then
 		return nil, dep_err, "team.invalid_dependency"
 	end
-	local lease_ms, lerr = validate_lease_ms(args.lease_ms, cfg.default_lease_ms or 300000)
+	local lease_ms, lerr = validate_lease_ms(args.lease_ms, cfg.default_lease_ms or 300000, now)
 	if not lease_ms then
 		return nil, lerr, "team.invalid_task"
 	end
@@ -387,7 +402,7 @@ function M.claim(board, args, now, cfg)
 	if owner == "" then
 		return nil, "claim owner must be a non-empty string", "team.invalid_task"
 	end
-	local lease_ms, lerr = validate_lease_ms(args.lease_ms, cfg.default_lease_ms or 300000)
+	local lease_ms, lerr = validate_lease_ms(args.lease_ms, cfg.default_lease_ms or 300000, now)
 	if not lease_ms then
 		return nil, lerr, "team.invalid_task"
 	end
@@ -634,7 +649,7 @@ function M.update(board, args, now, cfg)
 
 	local next_lease_ms = nil
 	if args.renew_lease == true or args.lease_ms ~= nil then
-		local lm, lerr = validate_lease_ms(args.lease_ms, cfg.default_lease_ms or 300000)
+		local lm, lerr = validate_lease_ms(args.lease_ms, cfg.default_lease_ms or 300000, now)
 		if not lm then
 			return nil, lerr, "team.invalid_task"
 		end
@@ -655,7 +670,7 @@ function M.update(board, args, now, cfg)
 		if assigned_owner == "" then
 			return nil, "cannot transition unclaimed task to in_progress without an owner", "team.invalid_state"
 		end
-		local lm, lerr = validate_lease_ms(args.lease_ms, cfg.default_lease_ms or 300000)
+		local lm, lerr = validate_lease_ms(args.lease_ms, cfg.default_lease_ms or 300000, now)
 		if not lm then
 			return nil, lerr, "team.invalid_task"
 		end

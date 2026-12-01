@@ -2639,4 +2639,102 @@ describe("terminal", function()
 			expect.truthy(h12.jobs["terminal-2"])
 		end
 	)
+
+	it("preserves POSIX backslashes and recognizes Windows UNC cwd in terminal_open", function()
+		local orig_os = mare.os
+		local orig_resolve = mare.fs.resolve
+		local orig_stat = mare.fs.stat
+		local orig_spawn = mare.pty.spawn
+		local orig_caps = mare.pty.capabilities
+
+		local resolved_inputs = {}
+		local tools = {}
+		local ctx = {
+			tools = {
+				get = function()
+					return nil
+				end,
+				register = function(_, name, def)
+					tools[name] = def
+				end,
+			},
+			context = { section = function() end },
+			on = function() end,
+			effect = function() end,
+			provide = function() end,
+			spawn = function()
+				return { abort = function() end }
+			end,
+		}
+		local cfg = copy_cfg()
+		cfg.poll_interval_ms = 1
+		cfg.handoff_grace_ms = 1
+		cfg.prompt_tail_grace_ms = 1
+
+		mare.pty.capabilities = function()
+			return {
+				streaming_text = true,
+				terminal_view = true,
+				policy_fence = true,
+				max_write_bytes = 16384,
+				foreground = false,
+				foreground_signals = false,
+			}
+		end
+		mare.fs.resolve = function(p)
+			resolved_inputs[#resolved_inputs + 1] = p
+			return p
+		end
+		mare.fs.stat = function()
+			return { kind = "dir" }
+		end
+		mare.pty.spawn = function()
+			return {
+				view = function()
+					return { prompt_generation = 1, tail = "mare> " }
+				end,
+				foreground = function()
+					return nil
+				end,
+				exit_status = function()
+					return nil
+				end,
+				read = function()
+					return nil
+				end,
+				stop = function()
+					return { stopped = true, stop_unconfirmed = false }
+				end,
+				kill = function() end,
+			}
+		end
+
+		plugin.apply(ctx, cfg)
+
+		-- Windows UNC cwd must not have base cwd prepended
+		mare.os = "windows"
+		local unc_open = tools.terminal_open.execute(
+			{ cwd = "\\\\server\\share\\proj" },
+			{ cwd = "C:\\work", cancel = mare.task.token() }
+		)
+		expect.falsy(unc_open.is_error, tostring(unc_open.content))
+		expect.eq(resolved_inputs[#resolved_inputs], "\\\\server\\share\\proj")
+		tools.terminal_close.execute({ session_id = unc_open.details.session_id }, { cancel = mare.task.token() })
+
+		-- POSIX base cwd ending in literal backslash stays intact when joining relative cwd
+		mare.os = "linux"
+		local posix_open = tools.terminal_open.execute(
+			{ cwd = "sub\\dir" },
+			{ cwd = "/tmp/dir\\", cancel = mare.task.token() }
+		)
+		expect.falsy(posix_open.is_error, tostring(posix_open.content))
+		expect.eq(resolved_inputs[#resolved_inputs], "/tmp/dir\\/sub\\dir")
+		tools.terminal_close.execute({ session_id = posix_open.details.session_id }, { cancel = mare.task.token() })
+
+		mare.os = orig_os
+		mare.fs.resolve = orig_resolve
+		mare.fs.stat = orig_stat
+		mare.pty.spawn = orig_spawn
+		mare.pty.capabilities = orig_caps
+	end)
 end)

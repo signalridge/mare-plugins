@@ -1,31 +1,61 @@
 local M = {}
 
+local function is_windows()
+	return mare and mare.os == "windows"
+end
+
+local function is_unc_path(p)
+	return p:match("^[/\\][/\\][^/\\]+[/\\][^/\\]+") ~= nil
+end
+
 local function norm_sep(p)
-	return (p:gsub("\\", "/"))
+	if is_windows() then
+		return (p:gsub("\\", "/"))
+	end
+	return p
 end
 
 local function trim_trailing_slashes(p)
 	if p:match("^/+$") then
 		return "/"
 	end
-	if p:match("^[A-Za-z]:[/\\]+$") then
-		return p:sub(1, 3)
+	if is_windows() then
+		if p:match("^[A-Za-z]:[/\\]+$") then
+			return p:sub(1, 3)
+		end
+		return (p:gsub("[/\\]+$", ""))
 	end
-	return (p:gsub("[/\\]+$", ""))
+	return (p:gsub("/+$", ""))
 end
 
 local function is_absolute(p)
-	return p:sub(1, 1) == "/" or p:match("^[A-Za-z]:[/\\]") ~= nil
+	if p:sub(1, 1) == "/" then
+		return true
+	end
+	if is_windows() then
+		return p:match("^[A-Za-z]:[/\\]") ~= nil or is_unc_path(p)
+	end
+	return false
 end
 
 local function parent_dir(p)
 	local clean = trim_trailing_slashes(p)
-	local dir, sep = clean:match("^(.*)([/\\])[^/\\]+$")
-	if dir == "" and sep == "/" then
-		return "/"
+	if is_windows() then
+		if clean:match("^[/\\][/\\][^/\\]+[/\\][^/\\]+$") then
+			return nil
+		end
+		local dir, sep = clean:match("^(.*)([/\\])[^/\\]+$")
+		if dir == "" and sep == "/" then
+			return "/"
+		end
+		if dir and dir:match("^[A-Za-z]:$") then
+			return dir .. sep
+		end
+		return dir
 	end
-	if dir and dir:match("^[A-Za-z]:$") then
-		return dir .. sep
+	local dir = clean:match("^(.*)/[^/]+$")
+	if dir == "" then
+		return "/"
 	end
 	return dir
 end
@@ -654,7 +684,7 @@ function M.render_result(label, res, expanded)
 	if res and res.is_error then
 		return nil
 	end
-	if type(ui) ~= "table" or type(ui.Span) ~= "function" then
+	if type(mare) ~= "table" or type(mare.ui) ~= "table" or type(mare.ui.Span) ~= "function" then
 		return nil
 	end
 	local text = type(res and res.content) == "string" and res.content or ""
@@ -662,12 +692,12 @@ function M.render_result(label, res, expanded)
 	for _ in text:gmatch("[^\r\n]+") do
 		count = count + 1
 	end
-	local head = ui.Line({
-		ui.Span(label .. ": "):hl("MareToolName"),
-		ui.Span(("%d line%s"):format(count, count == 1 and "" or "s")):hl("MareMuted"),
+	local head = mare.ui.Line({
+		mare.ui.Span(label .. ": "):hl("MareToolName"),
+		mare.ui.Span(("%d line%s"):format(count, count == 1 and "" or "s")):hl("MareMuted"),
 	})
-	if expanded and text ~= "" and type(ui.Lines) == "function" and type(ui.Paragraph) == "function" then
-		return ui.Lines({ head, ui.Paragraph(ui.Line({ ui.Span(text) })) })
+	if expanded and text ~= "" and type(mare.ui.Lines) == "function" and type(mare.ui.Paragraph) == "function" then
+		return mare.ui.Lines({ head, mare.ui.Paragraph(mare.ui.Line({ mare.ui.Span(text) })) })
 	end
 	return head
 end

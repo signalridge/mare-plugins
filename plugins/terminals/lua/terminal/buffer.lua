@@ -279,11 +279,9 @@ function M.new(max_bytes, max_lines)
 		local req = math.max(0, math.floor(offset or 0))
 		local dropped = math.max(0, self.start - req)
 		local begin = math.max(req, self.start)
-		local avail = self.finish - begin
-		if avail <= 0 or read_max_bytes <= 0 then
-			return "", begin, dropped
+		if begin >= self.finish or read_max_bytes <= 0 then
+			return "", math.min(begin, self.finish), dropped
 		end
-		local need = avail > read_max_bytes and read_max_bytes or avail
 		local skip = begin - self.start
 		local idx = head
 		local pos = head_offset + 1
@@ -299,9 +297,25 @@ function M.new(max_bytes, max_lines)
 			idx = idx + 1
 			pos = 1
 		end
-		if idx > tail then
+		-- Align an interior UTF-8 byte offset forward to the next code-point boundary.
+		while idx <= tail do
+			local c = chunks[idx]
+			local byte = c.text:byte(pos)
+			if (byte & 192) ~= 128 then
+				break
+			end
+			begin = begin + 1
+			pos = pos + 1
+			if pos > #c.text then
+				idx = idx + 1
+				pos = 1
+			end
+		end
+		local avail = self.finish - begin
+		if idx > tail or avail <= 0 then
 			return "", self.finish, dropped
 		end
+		local need = avail > read_max_bytes and read_max_bytes or avail
 		local parts = {}
 		local rem = need
 		while idx <= tail and rem > 0 do
@@ -325,11 +339,13 @@ function M.new(max_bytes, max_lines)
 			while lead >= min_lead and (text:byte(lead) & 192) == 128 do
 				lead = lead - 1
 			end
-			local b0 = text:byte(lead)
-			if b0 >= 192 then
-				local seq_len = b0 < 224 and 2 or (b0 < 240 and 3 or 4)
-				if (len - lead + 1) < seq_len then
-					text = text:sub(1, lead - 1)
+			if lead >= 1 then
+				local b0 = text:byte(lead)
+				if b0 >= 192 then
+					local seq_len = b0 < 224 and 2 or (b0 < 240 and 3 or 4)
+					if (len - lead + 1) < seq_len then
+						text = text:sub(1, lead - 1)
+					end
 				end
 			end
 		end

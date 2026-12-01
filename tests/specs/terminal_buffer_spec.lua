@@ -163,4 +163,44 @@ describe("terminal.buffer", function()
 		expect.falsy(trunc)
 		expect.truthy(utf8.len(tail_delta) ~= nil)
 	end)
+
+	it(
+		"handles read_at on multi-byte UTF-8 interior offsets and small max_bytes without crashing or stalling",
+		function()
+			local b = Buffer.new(1024, 10)
+			b:append("\xF0\x9F")
+			b:append("\x8C\x8Aa") -- "🌊a" (5 bytes: 0..4 = 🌊, 4..5 = a)
+
+			-- Interior offset 1 with max_bytes = 1..2 aligns forward past continuation bytes to "a"
+			local r1, next1, drop1 = b:read_at(1, 2)
+			expect.eq(r1, "a")
+			expect.eq(next1, 5)
+			expect.eq(drop1, 0)
+
+			local r1b, next1b, drop1b = b:read_at(2, 1)
+			expect.eq(r1b, "a")
+			expect.eq(next1b, 5)
+			expect.eq(drop1b, 0)
+
+			-- Interior offset inside trailing char at EOF advances cursor to finish
+			local b_eof = Buffer.new(1024, 10)
+			b_eof:append("🌊")
+			local re, nexte, drope = b_eof:read_at(1, 2)
+			expect.eq(re, "")
+			expect.eq(nexte, 4)
+			expect.eq(drope, 0)
+
+			-- Interior offset before another multi-byte char with tiny max_bytes advances past skipped interior bytes
+			local b_two = Buffer.new(1024, 10)
+			b_two:append("🌊🌊")
+			local r2, next2, drop2 = b_two:read_at(1, 2)
+			expect.eq(r2, "")
+			expect.eq(next2, 4)
+			expect.eq(drop2, 0)
+			local r3, next3, drop3 = b_two:read_at(next2, 4)
+			expect.eq(r3, "🌊")
+			expect.eq(next3, 8)
+			expect.eq(drop3, 0)
+		end
+	)
 end)

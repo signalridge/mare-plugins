@@ -205,23 +205,25 @@ local function make_job_buffer(max_bytes)
 	local function read_at(offset, opts)
 		local text = full_text()
 		local base = total - #text
-		local start_abs = math.max(base, tonumber(offset) or 0)
+		local req = math.max(0, math.floor(tonumber(offset) or 0))
+		local dropped = base > req and (base - req) or 0
+		local start_abs = math.max(base, req)
 		local rel = utf8_next_char_start(text, start_abs - base + 1)
 		start_abs = base + rel - 1
 		local slice = rel <= #text and text:sub(rel) or ""
 		local cap = opts and tonumber(opts.max_bytes)
 		if cap ~= nil then
-			if cap < 4 then
-				error("max_bytes must be at least 4 to fit a UTF-8 character", 0)
-			end
-			if #slice > cap then
+			cap = math.max(0, math.floor(cap))
+			if cap == 0 then
+				slice = ""
+			elseif #slice > cap then
 				slice = utf8_cut_bytes(slice, cap, "head")
 			end
 		end
 		return {
 			text = slice,
 			next = start_abs + #slice,
-			dropped = start_abs > (tonumber(offset) or 0) and (start_abs - (tonumber(offset) or 0)) or 0,
+			dropped = dropped,
 		}
 	end
 
@@ -757,7 +759,8 @@ function M.new(deps)
 						end
 					end
 					if attached_panel and panel then
-						pcall(panel.finish, run)
+						local clear_fn = panel.clear or panel.finish
+						pcall(clear_fn, run)
 					end
 				end
 			end,
@@ -1188,8 +1191,10 @@ function M.new(deps)
 						if unconfirmed then
 							m.stop_unconfirmed = true
 							run.stop_unconfirmed = true
+							run.failed = run.failed + 1
+						else
+							run.cancelled = run.cancelled + 1
 						end
-						run.cancelled = run.cancelled + 1
 						writer.agent_end(seq, {
 							run_id = run_id,
 							seq = seq,
@@ -1251,7 +1256,12 @@ function M.new(deps)
 		events.emit(ctx, "workflow/completed", end_payload)
 
 		if not run.background and panel then
-			panel.finish(run)
+			if run.status == "completed" then
+				pcall(panel.finish, run)
+			else
+				local clear_fn = panel.clear or panel.finish
+				pcall(clear_fn, run)
+			end
 			attached_panel = false
 		end
 		finished_normally = true
@@ -1321,7 +1331,6 @@ function M.new(deps)
 			}
 			local buf = make_job_buffer()
 			local bg_cancel = mare.task.token()
-			local done_tx, done_rx = mare.task.channel(1)
 			local state = "running"
 			local code = nil
 			local final_stop_unconfirmed = false
@@ -1342,14 +1351,14 @@ function M.new(deps)
 				end
 				state = "exited"
 				code = final_code
-				done_tx:send(true)
 				for _, w in ipairs(waiters) do
 					w:send(true)
 				end
 				waiters = {}
 			end
 
-			local handle = {
+			local handle
+			handle = {
 				status = function()
 					local total, unread = buf.stats()
 					return {
@@ -1379,8 +1388,21 @@ function M.new(deps)
 					end
 					wopts = wopts or {}
 					local wtok = wopts.cancel
+					if wtok and wtok:is_cancelled() then
+						return { state = state, code = code, stop_unconfirmed = final_stop_unconfirmed }
+					end
 					local wait_ch_tx, wait_ch_rx = mare.task.channel(1)
 					waiters[#waiters + 1] = wait_ch_tx
+					local _wait_guard <close> = setmetatable({}, {
+						__close = function()
+							for i = #waiters, 1, -1 do
+								if waiters[i] == wait_ch_tx then
+									table.remove(waiters, i)
+									break
+								end
+							end
+						end,
+					})
 					local function await_done()
 						if state == "exited" then
 							return
@@ -1403,15 +1425,18 @@ function M.new(deps)
 					end
 					return { state = state, code = code, stop_unconfirmed = final_stop_unconfirmed }
 				end,
-				stop = function()
+				stop = function(_, sopts)
 					bg_cancel:cancel()
 					if state ~= "exited" then
-						local grace_ms = cfg.stop_grace_ms or 3000
-						mare.task.timeout(grace_ms, function()
-							done_rx:recv()
-						end)
+						local opt_grace = type(sopts) == "table" and tonumber(sopts.grace_ms) or nil
+						local grace_ms = opt_grace ~= nil and opt_grace or (cfg.stop_grace_ms or 3000)
+						grace_ms = math.max(0, grace_ms)
+						if grace_ms > 0 then
+							handle:wait({ timeout_ms = grace_ms })
+						end
 					end
-					return { stop_unconfirmed = final_stop_unconfirmed or (state ~= "exited") }
+					local unconf = final_stop_unconfirmed or (state ~= "exited")
+					return { stopped = not unconf, stop_unconfirmed = unconf }
 				end,
 				kill = function()
 					bg_cancel:cancel()
@@ -1437,8 +1462,8 @@ function M.new(deps)
 			if job.over_limit then
 				bg_cancel:cancel()
 				finalize_job(1, "too many background jobs running", false)
-				if type(jobs_svc.kill) == "function" and job_id then
-					pcall(jobs_svc.kill, jobs_svc, job_id)
+				if type(jobs_svc.cancel) == "function" and job_id then
+					pcall(jobs_svc.cancel, jobs_svc, job_id, "too many background jobs running", { silent = true })
 				end
 				return {
 					is_error = true,
