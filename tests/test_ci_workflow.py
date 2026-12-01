@@ -53,6 +53,11 @@ class CiPolicyTests(unittest.TestCase):
             SEMVER_RE,
             "ci-tools.json stylua version must be semver",
         )
+        self.assertRegex(
+            str(tools.get("bun", "")),
+            SEMVER_RE,
+            "ci-tools.json bun version must be semver",
+        )
         ast_grep = tools.get("ast_grep")
         self.assertIsInstance(ast_grep, dict, "ci-tools.json must define ast_grep")
         self.assertRegex(
@@ -146,6 +151,7 @@ class CiPolicyTests(unittest.TestCase):
         )
         self.assertIn(".mare-version", wf)
         self.assertIn(".github/ci-tools.json", wf)
+        self.assertIn("oven-sh/bun", wf)
         self.assertRegex(
             wf,
             r"uses:\s*peter-evans/create-pull-request@[0-9a-f]{40}",

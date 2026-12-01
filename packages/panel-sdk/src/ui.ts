@@ -271,22 +271,40 @@ button, input, select { font: inherit; color: inherit; }
 }
 `;
 
+export interface ElementAttrs {
+  key?: string;
+  className?: string;
+  text?: string;
+  title?: string;
+  type?: "button" | "submit" | "reset";
+  disabled?: boolean;
+  role?: string;
+  ariaLabel?: string;
+  ariaBusy?: boolean;
+  onClick?: (ev: MouseEvent) => void;
+}
+
+const clickHandlers = new WeakMap<Node, (ev: MouseEvent) => void>();
+const boundClickNodes = new WeakSet<Node>();
+
+function bindClickHandler(node: HTMLElement, handler: (ev: MouseEvent) => void): void {
+  clickHandlers.set(node, handler);
+  if (!boundClickNodes.has(node)) {
+    boundClickNodes.add(node);
+    node.addEventListener("click", (ev: Event) => {
+      clickHandlers.get(node)?.(ev as MouseEvent);
+    });
+  }
+}
+
 export function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
-  attrs?: {
-    className?: string;
-    text?: string;
-    title?: string;
-    type?: string;
-    disabled?: boolean;
-    role?: string;
-    ariaLabel?: string;
-    onClick?: (ev: MouseEvent) => void;
-  },
+  attrs?: ElementAttrs,
   children?: Array<Node | string | null | undefined | false>,
 ): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
   if (attrs) {
+    if (attrs.key !== undefined && node.dataset) node.dataset.panelKey = attrs.key;
     if (attrs.className) node.className = attrs.className;
     if (attrs.text !== undefined) node.textContent = attrs.text;
     if (attrs.title) node.title = attrs.title;
@@ -294,7 +312,8 @@ export function el<K extends keyof HTMLElementTagNameMap>(
     if (attrs.disabled !== undefined && "disabled" in node) (node as HTMLButtonElement).disabled = attrs.disabled;
     if (attrs.role) node.setAttribute("role", attrs.role);
     if (attrs.ariaLabel) node.setAttribute("aria-label", attrs.ariaLabel);
-    if (attrs.onClick) node.addEventListener("click", attrs.onClick);
+    if (attrs.ariaBusy !== undefined) node.setAttribute("aria-busy", attrs.ariaBusy ? "true" : "false");
+    if (attrs.onClick) bindClickHandler(node, attrs.onClick);
   }
   if (children) {
     for (const child of children) {
@@ -303,6 +322,223 @@ export function el<K extends keyof HTMLElementTagNameMap>(
     }
   }
   return node;
+}
+
+function nodeKeyOf(node: Node): string | undefined {
+  if (node.nodeType !== 1) return undefined;
+  return (node as HTMLElement).dataset?.panelKey;
+}
+
+function nodeTagKey(node: Node): string {
+  return node.nodeType === 1 ? (node as Element).tagName.toLowerCase() : `#${node.nodeType}`;
+}
+
+function syncAttr(cur: HTMLElement, next: HTMLElement, name: string): void {
+  if (typeof cur.getAttribute !== "function" || typeof next.getAttribute !== "function") return;
+  const val = next.getAttribute(name);
+  const prev = cur.getAttribute(name);
+  if (val === null) {
+    if (prev !== null && typeof cur.removeAttribute === "function") cur.removeAttribute(name);
+  } else if (prev !== val) {
+    cur.setAttribute(name, val);
+  }
+}
+
+function patchNode(cur: Node, next: Node): void {
+  if (cur.nodeType === 3 || next.nodeType === 3) {
+    if (cur.textContent !== next.textContent) {
+      cur.textContent = next.textContent ?? "";
+    }
+    return;
+  }
+
+  const curEl = cur as HTMLElement;
+  const nextEl = next as HTMLElement;
+
+  if (curEl.className !== nextEl.className) curEl.className = nextEl.className;
+  if (curEl.title !== nextEl.title) curEl.title = nextEl.title;
+  if ("disabled" in curEl && "disabled" in nextEl) {
+    const curBtn = curEl as HTMLButtonElement;
+    const nextBtn = nextEl as HTMLButtonElement;
+    if (curBtn.disabled !== nextBtn.disabled) curBtn.disabled = nextBtn.disabled;
+  }
+  syncAttr(curEl, nextEl, "role");
+  syncAttr(curEl, nextEl, "aria-label");
+  syncAttr(curEl, nextEl, "aria-busy");
+  if (curEl.style && nextEl.style && curEl.style.width !== nextEl.style.width) {
+    curEl.style.width = nextEl.style.width;
+  }
+
+  const nextClick = clickHandlers.get(nextEl);
+  if (nextClick) {
+    bindClickHandler(curEl, nextClick);
+  } else {
+    clickHandlers.delete(curEl);
+  }
+
+  const prevTop = curEl.scrollTop ?? 0;
+  const prevLeft = curEl.scrollLeft ?? 0;
+
+  const curKids = Array.from(curEl.childNodes ?? []);
+  const nextKids = Array.from(nextEl.childNodes ?? []);
+  if (curKids.length === 0 && nextKids.length === 0) {
+    if (curEl.textContent !== nextEl.textContent) {
+      curEl.textContent = nextEl.textContent ?? "";
+    }
+  } else {
+    patchChildren(curEl, nextKids);
+  }
+
+  if (prevTop > 0) curEl.scrollTop = prevTop;
+  if (prevLeft > 0) curEl.scrollLeft = prevLeft;
+}
+
+export function patchChildren(
+  parent: HTMLElement,
+  nextChildren: Array<Node | string | null | undefined | false>,
+): void {
+  const nextNodes: Node[] = [];
+  for (const item of nextChildren) {
+    if (item === null || item === undefined || item === false) continue;
+    nextNodes.push(typeof item === "string" ? document.createTextNode(item) : item);
+  }
+
+  const prevTop = parent.scrollTop ?? 0;
+  const prevLeft = parent.scrollLeft ?? 0;
+
+  const existing = Array.from(parent.childNodes ?? []);
+  const keyedPool = new Map<string, Node>();
+  const unkeyedPool: Node[] = [];
+
+  for (const node of existing) {
+    const k = nodeKeyOf(node);
+    if (k !== undefined && !keyedPool.has(k)) {
+      keyedPool.set(k, node);
+    } else {
+      unkeyedPool.push(node);
+    }
+  }
+
+  const used = new Set<Node>();
+  let unkeyedIdx = 0;
+
+  const takeMatch = (nextNode: Node): Node | null => {
+    const k = nodeKeyOf(nextNode);
+    const wantTag = nodeTagKey(nextNode);
+    if (k !== undefined) {
+      const candidate = keyedPool.get(k);
+      if (candidate && !used.has(candidate) && nodeTagKey(candidate) === wantTag) {
+        used.add(candidate);
+        return candidate;
+      }
+      return null;
+    }
+    for (let i = unkeyedIdx; i < unkeyedPool.length; i += 1) {
+      const candidate = unkeyedPool[i]!;
+      if (used.has(candidate)) continue;
+      if (nodeTagKey(candidate) === wantTag) {
+        used.add(candidate);
+        if (i === unkeyedIdx) unkeyedIdx += 1;
+        return candidate;
+      }
+      // Keep positional stability if tags diverge without keys.
+      break;
+    }
+    return null;
+  };
+
+  let cursor: Node | null = parent.firstChild;
+  for (const nextNode of nextNodes) {
+    while (cursor && used.has(cursor)) {
+      cursor = cursor.nextSibling;
+    }
+    const match = takeMatch(nextNode);
+    if (match) {
+      patchNode(match, nextNode);
+      if (match !== cursor) {
+        parent.insertBefore(match, cursor);
+      } else {
+        cursor = cursor.nextSibling;
+      }
+    } else {
+      parent.insertBefore(nextNode, cursor);
+    }
+  }
+
+  for (const node of existing) {
+    if (!used.has(node) && node.parentNode === parent) {
+      parent.removeChild(node);
+    }
+  }
+
+  if (prevTop > 0) parent.scrollTop = prevTop;
+  if (prevLeft > 0) parent.scrollLeft = prevLeft;
+}
+
+export interface PanelShellController {
+  readonly bodyEl: HTMLElement;
+  setHeader(subtitle: string, loading: boolean): void;
+  renderBody(renderKey: string, buildBody: () => Array<Node | string | null | undefined | false>): void;
+  dispose(): void;
+}
+
+export function createPanelShell(
+  root: HTMLElement,
+  opts: { title: string; onRefresh: () => void },
+): PanelShellController {
+  const subtitleEl = el("div", { className: "panel-subtitle tabular", text: "" });
+  const refreshBtn = el("button", {
+    key: "panel-refresh",
+    className: "btn",
+    type: "button",
+    text: "Refresh",
+    onClick: opts.onRefresh,
+  });
+  const bodyEl = el("div", { className: "panel-body" });
+  const shell = el("div", { className: "panel-shell" }, [
+    el("div", { className: "panel-header" }, [
+      el("div", { className: "panel-title-wrap" }, [
+        el("div", { className: "panel-title", text: opts.title }),
+        subtitleEl,
+      ]),
+      el("div", { className: "panel-actions" }, [refreshBtn]),
+    ]),
+    bodyEl,
+  ]);
+
+  clear(root);
+  root.appendChild(shell);
+
+  let lastSubtitle: string | null = null;
+  let lastLoading: boolean | null = null;
+  let lastBodyKey: string | null = null;
+
+  return {
+    bodyEl,
+    setHeader(subtitle: string, loading: boolean): void {
+      if (subtitle !== lastSubtitle) {
+        lastSubtitle = subtitle;
+        subtitleEl.textContent = subtitle;
+      }
+      if (loading !== lastLoading) {
+        lastLoading = loading;
+        const label = loading ? "Refreshing…" : "Refresh";
+        if (refreshBtn.textContent !== label) refreshBtn.textContent = label;
+        refreshBtn.setAttribute("aria-busy", loading ? "true" : "false");
+      }
+    },
+    renderBody(renderKey: string, buildBody: () => Array<Node | string | null | undefined | false>): void {
+      if (renderKey === lastBodyKey) return;
+      lastBodyKey = renderKey;
+      patchChildren(bodyEl, buildBody());
+    },
+    dispose(): void {
+      lastBodyKey = null;
+      lastSubtitle = null;
+      lastLoading = null;
+      clear(root);
+    },
+  };
 }
 
 export function clear(node: HTMLElement): void {

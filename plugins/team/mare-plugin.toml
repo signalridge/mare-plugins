@@ -19,7 +19,7 @@ build_manifest = "web-build.json"
 [[web.panels]]
 panel_id = "board"
 title = "Team"
-icon = "users"
+icon = "layers"
 slot = "inspector"
 entry = "index.html"
 scope = "session"

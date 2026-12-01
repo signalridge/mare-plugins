@@ -5,7 +5,7 @@ return {
 	provide = { "schedule" },
 	contracts = {
 		schedule = {
-			doc = "Durable scheduled definitions and session-scoped loop tasks.",
+			doc = "Durable scheduled definitions (host-scoped) and session-scoped loop tasks and snapshots.",
 			events = {
 				changed = {
 					doc = "Durable schedule catalog or delivery state changed.",
@@ -236,7 +236,7 @@ return {
 					result = { type = "object" },
 				},
 				snapshot = {
-					doc = "Return a detached read-only snapshot of durable schedules, session loop timers, and delivery limits.",
+					doc = "Return a detached read-only snapshot of durable schedules, session loop timers, and delivery limits (session-scoped; host-scoped durable mutations use view/history/toggle_durable).",
 					expose = "both",
 					access = "peer",
 					scope = "session",
@@ -255,6 +255,7 @@ return {
 							durable = { type = "object" },
 							limits = { type = "object" },
 							now_ms = { type = "integer" },
+							truncated = { type = "boolean" },
 						},
 					},
 					errors = { "schedule_unavailable" },
@@ -432,16 +433,125 @@ return {
 			run = wrap_service(domain.run, "schedule_unavailable"),
 			delivery_limits = domain.delivery_limits,
 			snapshot = function()
+				local PANEL_MAX_PAYLOAD_BYTES = 512 * 1024
+				local PANEL_MAX_PROMPT_BYTES = 4096
+				local lib = require("mare_lib")
+				local function encoded_size(val)
+					local ok_enc, encoded = pcall(mare.json.encode_strict, val)
+					if ok_enc and type(encoded) == "string" then
+						return #encoded
+					end
+					return PANEL_MAX_PAYLOAD_BYTES + 1
+				end
+				local function clip_str(s, max_bytes)
+					if type(s) ~= "string" then
+						return s, false
+					end
+					if type(lib.truncate_utf8) == "function" then
+						return lib.truncate_utf8(s, { max_bytes = max_bytes, keep = "head" })
+					end
+					if #s <= max_bytes then
+						return s, false
+					end
+					return s:sub(1, max_bytes), true
+				end
+
 				local loop_tasks = scheduler.list()
 				local durable = summarize_durable_items(list_durable_wrapped(nil, nil, { limit = 200, offset = 0 }))
 				local limits = domain.delivery_limits()
 				local now_ms = mare and mare.task and mare.task.now and math.floor(mare.task.now()) or 0
-				return {
+				local durable_total = type(durable.total) == "number" and durable.total or #durable.items
+				local durable_truncated = durable_total > #durable.items
+				local loops_truncated = false
+				durable.truncated = durable_truncated
+
+				local payload = {
 					loop_tasks = loop_tasks,
 					durable = durable,
 					limits = limits,
 					now_ms = now_ms,
 				}
+				if durable_truncated then
+					payload.truncated = true
+				end
+
+				if encoded_size(payload) > PANEL_MAX_PAYLOAD_BYTES then
+					for _, item in ipairs(durable.items) do
+						if type(item.record) == "table" and type(item.record.prompt) == "string" then
+							local p, clipped = clip_str(item.record.prompt, PANEL_MAX_PROMPT_BYTES)
+							if clipped then
+								item.record.prompt = p
+								durable_truncated = true
+							end
+						end
+						if
+							type(item.delivery_history) == "table"
+							and type(item.delivery_history.last_delivery) == "table"
+							and type(item.delivery_history.last_delivery.prompt) == "string"
+						then
+							local p, clipped =
+								clip_str(item.delivery_history.last_delivery.prompt, PANEL_MAX_PROMPT_BYTES)
+							if clipped then
+								item.delivery_history.last_delivery.prompt = p
+								durable_truncated = true
+							end
+						end
+					end
+					for _, lt in ipairs(loop_tasks) do
+						if type(lt.prompt) == "string" then
+							local p, clipped = clip_str(lt.prompt, PANEL_MAX_PROMPT_BYTES)
+							if clipped then
+								lt.prompt = p
+								loops_truncated = true
+							end
+						end
+					end
+					durable.truncated = durable_truncated
+					if durable_truncated or loops_truncated then
+						payload.truncated = true
+					end
+
+					if encoded_size(payload) > PANEL_MAX_PAYLOAD_BYTES then
+						local orig_durable = durable.items
+						local orig_loops = loop_tasks
+						durable.items = mare.json.array({})
+						durable.shown = 0
+						durable.truncated = true
+						payload.loop_tasks = mare.json.array({})
+						payload.truncated = true
+						local base_bytes = encoded_size(payload)
+						local budget = PANEL_MAX_PAYLOAD_BYTES - base_bytes
+
+						local kept_loops = mare.json.array({})
+						for _, lt in ipairs(orig_loops) do
+							local c = encoded_size(lt) + 1
+							if budget >= c then
+								budget = budget - c
+								kept_loops[#kept_loops + 1] = lt
+							else
+								loops_truncated = true
+							end
+						end
+						payload.loop_tasks = kept_loops
+
+						local kept_durable = mare.json.array({})
+						for _, item in ipairs(orig_durable) do
+							local c = encoded_size(item) + 1
+							if budget >= c then
+								budget = budget - c
+								kept_durable[#kept_durable + 1] = item
+							else
+								durable_truncated = true
+								break
+							end
+						end
+						durable.items = kept_durable
+						durable.shown = #kept_durable
+						durable.truncated = durable_truncated or (durable_total > #kept_durable)
+					end
+				end
+
+				return payload
 			end,
 			toggle_durable = function(_, _, id, active, expected_updated_at)
 				return edit_durable(nil, nil, {

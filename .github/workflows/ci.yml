@@ -89,6 +89,7 @@ jobs:
                           "plugins.toml",
                           "mare-plugin.toml",
                           "package.json",
+                          "bun.lock",
                           "tsconfig.json",
                           "justfile",
                           ".release-please-manifest.json",
@@ -241,6 +242,8 @@ jobs:
       - name: Verify and test plugin web panels
         if: needs.changes.outputs.code == 'true'
         run: |
+          bun install --frozen-lockfile
+          bun run typecheck:panels
           bun run verify:panels
           bun test tests/web_panels.test.ts
           bun run build:panels

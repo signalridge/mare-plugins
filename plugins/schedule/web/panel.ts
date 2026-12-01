@@ -1,6 +1,6 @@
 import {
   callPanelMethod,
-  clear,
+  createPanelShell,
   el,
   formatDurationMs,
   formatError,
@@ -64,6 +64,8 @@ interface ScheduleSnapshot {
   durable: {
     items: DurableSchedule[];
     total: number;
+    shown?: number;
+    truncated?: boolean;
   };
   limits: {
     minimum_seconds?: number;
@@ -71,6 +73,7 @@ interface ScheduleSnapshot {
     retention_records?: number;
   };
   now_ms: number;
+  truncated?: boolean;
 }
 
 type ScheduleTab = "all" | "durable" | "loops";
@@ -105,6 +108,12 @@ export async function mountSchedulePanel(ctx: MarePanelContext) {
   let actionError: string | null = null;
   let loading = false;
   let mutating = false;
+
+  let refresh!: () => Promise<void>;
+  const shell = createPanelShell(root, {
+    title: "Schedule",
+    onRefresh: () => void refresh(),
+  });
 
   const canControlLoop = hasPanelMethod(ctx, "schedule.control");
   const canToggleDurable = hasPanelMethod(ctx, "schedule.toggle_durable");
@@ -182,212 +191,260 @@ export async function mountSchedulePanel(ctx: MarePanelContext) {
     }
   };
 
-  const render = (): void => {
-    clear(root);
+  const durableStats = () => {
     const durableItems = snapshot.durable?.items ?? [];
+    const durableTotal =
+      typeof snapshot.durable?.total === "number" ? snapshot.durable.total : durableItems.length;
+    const isDurableTruncated =
+      snapshot.durable?.truncated === true || durableTotal > durableItems.length;
+    return { durableItems, durableTotal, isDurableTruncated };
+  };
+
+  const renderHeader = (): void => {
+    const { durableItems, durableTotal, isDurableTruncated } = durableStats();
     const loopItems = snapshot.loop_tasks ?? [];
-    const subtitle = `${durableItems.length} durable · ${loopItems.length} session loop${
+    const durableLabel = isDurableTruncated
+      ? `${durableItems.length}/${durableTotal} durable (truncated)`
+      : `${durableTotal} durable`;
+    const subtitle = `${durableLabel} · ${loopItems.length} session loop${
       loopItems.length === 1 ? "" : "s"
     }`;
+    shell.setHeader(subtitle, loading);
+  };
 
-    const tabs = el("div", { className: "tabs" }, [
-      ...(
-        [
-          ["all", `All (${durableItems.length + loopItems.length})`],
-          ["durable", `Durable (${durableItems.length})`],
-          ["loops", `Loops (${loopItems.length})`],
-        ] as Array<[ScheduleTab, string]>
-      ).map(([key, label]) =>
-        el("button", {
-          className: `tab${activeTab === key ? " is-active" : ""}`,
-          type: "button",
-          text: label,
-          onClick: () => {
-            activeTab = key;
-            render();
-          },
-        }),
-      ),
-    ]);
+  const render = (): void => {
+    renderHeader();
+    const { durableItems, durableTotal, isDurableTruncated } = durableStats();
+    const loopItems = snapshot.loop_tasks ?? [];
+    const loopDueLabels = loopItems.map((t) =>
+      t.next_due != null ? formatRelativeTimeMs(t.next_due, snapshot.now_ms) : null,
+    );
+    const bodyKey = JSON.stringify({
+      activeTab,
+      expandedId,
+      expandedHistory,
+      refreshError,
+      actionError,
+      mutating,
+      durableTotal,
+      isDurableTruncated,
+      truncated: snapshot.truncated === true,
+      durableItems,
+      loopTasks: loopItems.map((t, i) => ({
+        ...t,
+        dueLabel: loopDueLabels[i],
+      })),
+    });
 
-    const bodyChildren: Array<Node | null> = [tabs];
-    if (actionError) {
-      bodyChildren.push(
-        el("div", { className: "error-banner row" }, [
-          el("span", { text: actionError }),
+    shell.renderBody(bodyKey, () => {
+      const tabs = el("div", { key: "tabs", className: "tabs" }, [
+        ...(
+          [
+            ["all", `All (${durableTotal + loopItems.length})`],
+            ["durable", `Durable (${durableTotal})`],
+            ["loops", `Loops (${loopItems.length})`],
+          ] as Array<[ScheduleTab, string]>
+        ).map(([key, label]) =>
           el("button", {
-            className: "btn btn-sm",
+            key: `tab:${key}`,
+            className: `tab${activeTab === key ? " is-active" : ""}`,
             type: "button",
-            text: "Dismiss",
+            text: label,
             onClick: () => {
-              actionError = null;
+              activeTab = key;
               render();
             },
           }),
-        ]),
-      );
-    }
-    if (refreshError) {
-      bodyChildren.push(el("div", { className: "error-banner", text: refreshError }));
-    }
+        ),
+      ]);
 
-    const showDurable = activeTab === "all" || activeTab === "durable";
-    const showLoops = activeTab === "all" || activeTab === "loops";
-
-    if (showDurable) {
-      bodyChildren.push(el("div", { className: "section-label", text: "Durable Schedules" }));
-      if (durableItems.length === 0) {
+      const bodyChildren: Array<Node | null> = [tabs];
+      if (actionError) {
         bodyChildren.push(
-          el("div", { className: "empty-state", text: "No durable schedules configured." }),
-        );
-      } else {
-        for (const item of durableItems) {
-          const isExpanded = expandedId === item.record.id;
-          bodyChildren.push(
-            el("div", { className: `card${isExpanded ? " is-selected" : ""}` }, [
-              el("div", { className: "row" }, [
-                el("div", { className: "row-wrap" }, [
-                  el("strong", { text: item.record.title }),
-                  el("span", { className: "badge mono", text: item.record.kind }),
-                ]),
-                el("span", {
-                  className: `badge ${scheduleBadge(item.status)}`,
-                  text: item.status,
-                }),
-              ]),
-              el("div", { className: "muted", text: item.record.prompt }),
-              el("div", { className: "row" }, [
-                el("div", { className: "row-wrap muted mono" }, [
-                  el("span", { text: `next: ${item.record.scheduled_at}` }),
-                  item.target?.kind && el("span", { text: `target: ${item.target.kind}` }),
-                ]),
-                el("div", { className: "row-wrap" }, [
-                  canHistory &&
-                    el("button", {
-                      className: "btn btn-sm",
-                      type: "button",
-                      text: isExpanded ? "Hide History" : "History",
-                      onClick: () => void inspectDurable(item.record.id),
-                    }),
-                  canToggleDurable &&
-                    item.status !== "ended" &&
-                    el("button", {
-                      className: "btn btn-sm btn-accent",
-                      type: "button",
-                      disabled: mutating,
-                      text: item.status === "active" ? "Pause" : "Resume",
-                      onClick: () => void toggleDurable(item),
-                    }),
-                ]),
-              ]),
-              isExpanded &&
-                el("div", { className: "code-box" }, [
-                  expandedHistory.length === 0
-                    ? "No delivery records yet."
-                    : expandedHistory
-                        .map((h) => {
-                          const ref = h.input_id ?? h.message_id ?? "enqueued";
-                          const target = h.target_session_id ? ` → ${h.target_session_id}` : "";
-                          return `${h.delivered_at ?? "?"} · ${ref}${target}`;
-                        })
-                        .join("\n"),
-                ]),
-            ]),
-          );
-        }
-      }
-    }
-
-    if (showLoops) {
-      bodyChildren.push(el("div", { className: "section-label", text: "Session Loop Timers" }));
-      if (loopItems.length === 0) {
-        bodyChildren.push(
-          el("div", { className: "empty-state", text: "No active /loop timers in this session." }),
-        );
-      } else {
-        for (const t of loopItems) {
-          bodyChildren.push(
-            el("div", { className: "card" }, [
-              el("div", { className: "row" }, [
-                el("div", { className: "row-wrap" }, [
-                  el("span", { className: "mono dim", text: `#${t.id}` }),
-                  el("span", { className: "badge mono", text: t.mode }),
-                  el("span", {
-                    className: "badge mono tabular",
-                    text: formatDurationMs(t.effective_delay),
-                  }),
-                ]),
-                el("span", {
-                  className: `badge ${scheduleBadge(t.status)}`,
-                  text: t.status,
-                }),
-              ]),
-              el("div", { text: t.prompt }),
-              el("div", { className: "row" }, [
-                el("div", { className: "row-wrap muted mono" }, [
-                  t.next_due != null &&
-                    el("span", {
-                      text: `due ${formatRelativeTimeMs(t.next_due, snapshot.now_ms)}`,
-                    }),
-                  el("span", { text: t.delay_reason }),
-                ]),
-                canControlLoop &&
-                  t.status !== "expired" &&
-                  el("div", { className: "row-wrap" }, [
-                    el("button", {
-                      className: "btn btn-sm",
-                      type: "button",
-                      disabled: mutating,
-                      text: t.status === "active" ? "Pause" : "Resume",
-                      onClick: () =>
-                        void controlLoop(t.status === "active" ? "pause" : "resume", t.id),
-                    }),
-                    el("button", {
-                      className: "btn btn-sm btn-danger",
-                      type: "button",
-                      disabled: mutating,
-                      text: "Stop",
-                      onClick: () => void controlLoop("stop", t.id),
-                    }),
-                  ]),
-              ]),
-              t.error ? el("div", { className: "error-banner", text: t.error }) : null,
-            ]),
-          );
-        }
-      }
-    }
-
-    root.appendChild(
-      el("div", { className: "panel-shell" }, [
-        el("div", { className: "panel-header" }, [
-          el("div", { className: "panel-title-wrap" }, [
-            el("div", { className: "panel-title", text: "Schedule" }),
-            el("div", { className: "panel-subtitle tabular", text: subtitle }),
-          ]),
-          el("div", { className: "panel-actions" }, [
+          el("div", { key: "action-error", className: "error-banner row" }, [
+            el("span", { text: actionError }),
             el("button", {
-              className: "btn",
+              key: "action-error-dismiss",
+              className: "btn btn-sm",
               type: "button",
-              disabled: loading,
-              text: loading ? "Refreshing…" : "Refresh",
-              onClick: () => void refresh(),
+              text: "Dismiss",
+              onClick: () => {
+                actionError = null;
+                render();
+              },
             }),
           ]),
-        ]),
-        el("div", { className: "panel-body" }, bodyChildren),
-      ]),
-    );
+        );
+      }
+      if (refreshError) {
+        bodyChildren.push(el("div", { key: "refresh-error", className: "error-banner", text: refreshError }));
+      }
+
+      const showDurable = activeTab === "all" || activeTab === "durable";
+      const showLoops = activeTab === "all" || activeTab === "loops";
+
+      if (showDurable) {
+        bodyChildren.push(el("div", { key: "durable-label", className: "section-label", text: "Durable Schedules" }));
+        if (isDurableTruncated) {
+          bodyChildren.push(
+            el("div", {
+              key: "durable-truncated",
+              className: "card muted",
+              text:
+                durableTotal > durableItems.length
+                  ? `Showing first ${durableItems.length} of ${durableTotal} durable schedules (truncated).`
+                  : "Durable schedules snapshot truncated to fit panel budget.",
+            }),
+          );
+        }
+        if (durableItems.length === 0) {
+          bodyChildren.push(
+            el("div", { key: "empty-durable", className: "empty-state", text: "No durable schedules configured." }),
+          );
+        } else {
+          for (const item of durableItems) {
+            const isExpanded = expandedId === item.record.id;
+            bodyChildren.push(
+              el(
+                "div",
+                { key: `durable:${item.record.id}`, className: `card${isExpanded ? " is-selected" : ""}` },
+                [
+                  el("div", { className: "row" }, [
+                    el("div", { className: "row-wrap" }, [
+                      el("strong", { text: item.record.title }),
+                      el("span", { className: "badge mono", text: item.record.kind }),
+                    ]),
+                    el("span", {
+                      className: `badge ${scheduleBadge(item.status)}`,
+                      text: item.status,
+                    }),
+                  ]),
+                  el("div", { className: "muted", text: item.record.prompt }),
+                  el("div", { className: "row" }, [
+                    el("div", { className: "row-wrap muted mono" }, [
+                      el("span", { text: `next: ${item.record.scheduled_at}` }),
+                      item.target?.kind && el("span", { text: `target: ${item.target.kind}` }),
+                    ]),
+                    el("div", { className: "row-wrap" }, [
+                      canHistory &&
+                        el("button", {
+                          key: `hist:${item.record.id}`,
+                          className: "btn btn-sm",
+                          type: "button",
+                          text: isExpanded ? "Hide History" : "History",
+                          onClick: () => void inspectDurable(item.record.id),
+                        }),
+                      canToggleDurable &&
+                        item.status !== "ended" &&
+                        el("button", {
+                          key: `toggle:${item.record.id}`,
+                          className: "btn btn-sm btn-accent",
+                          type: "button",
+                          disabled: mutating,
+                          text: item.status === "active" ? "Pause" : "Resume",
+                          onClick: () => void toggleDurable(item),
+                        }),
+                    ]),
+                  ]),
+                  isExpanded &&
+                    el("div", { key: `histbox:${item.record.id}`, className: "code-box" }, [
+                      expandedHistory.length === 0
+                        ? "No delivery records yet."
+                        : expandedHistory
+                            .map((h) => {
+                              const ref = h.input_id ?? h.message_id ?? "enqueued";
+                              const target = h.target_session_id ? ` → ${h.target_session_id}` : "";
+                              return `${h.delivered_at ?? "?"} · ${ref}${target}`;
+                            })
+                            .join("\n"),
+                    ]),
+                ],
+              ),
+            );
+          }
+        }
+      }
+
+      if (showLoops) {
+        bodyChildren.push(el("div", { key: "loops-label", className: "section-label", text: "Session Loop Timers" }));
+        if (loopItems.length === 0) {
+          bodyChildren.push(
+            el("div", { key: "empty-loops", className: "empty-state", text: "No active /loop timers in this session." }),
+          );
+        } else {
+          loopItems.forEach((t, idx) => {
+            const dueLabel = loopDueLabels[idx];
+            bodyChildren.push(
+              el("div", { key: `loop:${t.id}`, className: "card" }, [
+                el("div", { className: "row" }, [
+                  el("div", { className: "row-wrap" }, [
+                    el("span", { className: "mono dim", text: `#${t.id}` }),
+                    el("span", { className: "badge mono", text: t.mode }),
+                    el("span", {
+                      className: "badge mono tabular",
+                      text: formatDurationMs(t.effective_delay),
+                    }),
+                  ]),
+                  el("span", {
+                    className: `badge ${scheduleBadge(t.status)}`,
+                    text: t.status,
+                  }),
+                ]),
+                el("div", { text: t.prompt }),
+                el("div", { className: "row" }, [
+                  el("div", { className: "row-wrap muted mono" }, [
+                    dueLabel !== null &&
+                      el("span", {
+                        text: `due ${dueLabel}`,
+                      }),
+                    el("span", { text: t.delay_reason }),
+                  ]),
+                  canControlLoop &&
+                    t.status !== "expired" &&
+                    el("div", { className: "row-wrap" }, [
+                      el("button", {
+                        key: `loop-toggle:${t.id}`,
+                        className: "btn btn-sm",
+                        type: "button",
+                        disabled: mutating,
+                        text: t.status === "active" ? "Pause" : "Resume",
+                        onClick: () =>
+                          void controlLoop(t.status === "active" ? "pause" : "resume", t.id),
+                      }),
+                      el("button", {
+                        key: `loop-stop:${t.id}`,
+                        className: "btn btn-sm btn-danger",
+                        type: "button",
+                        disabled: mutating,
+                        text: "Stop",
+                        onClick: () => void controlLoop("stop", t.id),
+                      }),
+                    ]),
+                ]),
+                t.error ? el("div", { className: "error-banner", text: t.error }) : null,
+              ]),
+            );
+          });
+        }
+      }
+
+      return bodyChildren;
+    });
   };
 
-  const refresh = async (): Promise<void> => {
+  refresh = async (): Promise<void> => {
     if (ctx.signal.aborted || loading) return;
     loading = true;
-    render();
+    renderHeader();
     try {
       const next = await callPanelMethod<ScheduleSnapshot>(ctx, "schedule.snapshot", {});
       if (ctx.signal.aborted) return;
       snapshot = next;
+      if (expandedId && !(next.durable?.items ?? []).some((i) => i.record.id === expandedId)) {
+        historySeq += 1;
+        expandedId = null;
+        expandedHistory = [];
+      }
       refreshError = null;
     } catch (err) {
       if (ctx.signal.aborted) return;
@@ -403,7 +460,7 @@ export async function mountSchedulePanel(ctx: MarePanelContext) {
 
   return () => {
     disposeLifecycle();
-    clear(root);
+    shell.dispose();
   };
 }
 

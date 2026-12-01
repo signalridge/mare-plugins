@@ -8,8 +8,12 @@
   "dependencies": {
     "@mare-web/panel-sdk": "workspace:*"
   },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  },
   "scripts": {
     "build:panels": "bun run scripts/build_web_panels.mjs",
-    "verify:panels": "bun run scripts/build_web_panels.mjs --verify"
+    "verify:panels": "bun run scripts/build_web_panels.mjs --verify",
+    "typecheck:panels": "tsc --noEmit"
   }
 }

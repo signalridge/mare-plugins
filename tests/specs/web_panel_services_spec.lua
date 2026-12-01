@@ -206,6 +206,46 @@ describe("web panel service projections", function()
 		expect.eq(bounded_inspect.counts.total, 120)
 		expect.truthy(#mare.json.encode_strict(bounded_inspect) <= 512 * 1024)
 
+		-- Linear trimming check: shrinking a 500-agent + 200-log run must NOT re-encode the full payload O(N^2) times.
+		local linear_summary = require("workflow.summary").create(ctx, { session = ctx.session })
+		local lin_agents, lin_logs = {}, {}
+		for a = 1, 500 do
+			lin_agents[a] =
+				{ seq = a, label = "ag-" .. tostring(a), status = "completed", summary = string.rep("s", 1600) }
+		end
+		for l = 1, 200 do
+			lin_logs[l] = { timestamp = 1000 + l, phase = "Scan", message = string.rep("l", 1800) }
+		end
+		linear_summary.track_run({
+			run_id = "linear-trim-run",
+			name = "linear-trim",
+			status = "completed",
+			started_at_ms = 1000,
+			phases = {},
+			agents = lin_agents,
+			logs = lin_logs,
+		})
+		local orig_encode_strict = mare.json.encode_strict
+		local large_encode_calls = 0
+		mare.json.encode_strict = function(val)
+			local s = orig_encode_strict(val)
+			if type(s) == "string" and #s > 64 * 1024 then
+				large_encode_calls = large_encode_calls + 1
+			end
+			return s
+		end
+		local ok_lin, lin_err = pcall(function()
+			local lin_insp = linear_summary.inspect("linear-trim-run")
+			expect.eq(lin_insp.truncated, true)
+			expect.truthy(#orig_encode_strict(lin_insp) <= 512 * 1024)
+			expect.truthy(
+				large_encode_calls <= 4,
+				"expected linear trimming without repeated large encodes, got " .. tostring(large_encode_calls)
+			)
+		end)
+		mare.json.encode_strict = orig_encode_strict
+		assert(ok_lin, lin_err)
+
 		-- Phase-heavy / metadata-heavy run must also shrink strictly under 512 KiB.
 		local phase_summary = require("workflow.summary").create(ctx, { session = ctx.session })
 		local many_phases = {}
@@ -686,6 +726,146 @@ describe("web panel service projections", function()
 		tools.terminal_close.execute({ session_id = sid }, { cancel = cancel })
 	end)
 
+	it("terminals bounds snapshot() and inspect() within 512 KiB even when read_max_bytes is 4 MiB", function()
+		local services, tools = {}, {}
+		local giant_text = string.rep("x\n", 1024 * 1024)
+		mare.pty.spawn = function()
+			local tx, rx = mare.task.channel(4)
+			local stopped = false
+			return {
+				pid = function()
+					return 5150
+				end,
+				view = function(_, opts)
+					local max_b = (opts and opts.max_bytes) or (4 * 1024 * 1024)
+					local screen = giant_text:sub(1, math.min(#giant_text, max_b))
+					return {
+						screen = screen,
+						view_truncated = #screen < #giant_text,
+						tail = "mare> ",
+						alternate_screen = false,
+						prompt_generation = 1,
+					}
+				end,
+				page = function(_, opts)
+					local max_b = (opts and opts.max_bytes) or (4 * 1024 * 1024)
+					local text = giant_text:sub(1, math.min(#giant_text, max_b))
+					return {
+						text = text,
+						total_lines = 100000,
+						line_begin = 1,
+						line_end = 150,
+						truncated = #text < #giant_text,
+					}
+				end,
+				foreground = function()
+					return { pgid = 9002, input_waiting = false }
+				end,
+				exit_status = function()
+					return stopped and { code = 0 } or nil
+				end,
+				read = function()
+					return rx:recv()
+				end,
+				read_text = function()
+					return rx:recv()
+				end,
+				stop = function()
+					stopped = true
+					pcall(tx.close, tx)
+					return { stopped = true, stop_unconfirmed = false }
+				end,
+			}
+		end
+
+		local ctx = {
+			tools = {
+				register = function(_, name, def)
+					tools[name] = def
+				end,
+			},
+			context = { section = function() end },
+			policy = { voter = function() end },
+			provide = function(_, name, svc)
+				services[name] = svc
+			end,
+			on = function() end,
+			spawn = function(_, fn)
+				return mare.task.spawn(fn)
+			end,
+			effect = function() end,
+		}
+
+		local cfg = support.default_config(terminals_plugin)
+		cfg.poll_interval_ms = 1
+		cfg.read_max_bytes = 4 * 1024 * 1024
+		terminals_plugin.apply(ctx, cfg)
+		local svc = services.terminals
+
+		local cancel = mare.task.token()
+		local opened = tools.terminal_open.execute(
+			{ name = "giant", cwd = mare.cwd },
+			{ cancel = cancel, cwd = mare.cwd }
+		)
+		expect.falsy(opened.is_error, tostring(opened.content))
+		local sid = opened.details.session_id
+
+		local snap = svc:snapshot()
+		expect.truthy(#mare.json.encode_strict(snap) <= 512 * 1024)
+
+		local page = svc:inspect(nil, sid, 0, 150)
+		expect.truthy(#mare.json.encode_strict(page) <= 512 * 1024)
+		expect.eq(page.truncated, true)
+
+		tools.terminal_close.execute({ session_id = sid }, { cancel = cancel })
+	end)
+
+	it("team bounds large snapshot() payloads within 512 KiB and flags truncated", function()
+		local services = {}
+		local ctx = {
+			tools = { register = function() end },
+			commands = { register = function() end },
+			context = { section = function() end, invalidate = function() end },
+			ui = { widget = function() end, invalidate = function() end },
+			session = {
+				info = function()
+					return { session_id = "s-team-big", session_epoch = "e-1", ephemeral = false, readonly = false }
+				end,
+				list_records = function()
+					return { data = {} }
+				end,
+				add_record = function()
+					return { durable = true }
+				end,
+			},
+			provide = function(_, name, impl)
+				services[name] = impl
+			end,
+			on = function() end,
+			spawn = function(_, fn)
+				return mare.task.spawn(fn)
+			end,
+			effect = function() end,
+		}
+
+		team_plugin.apply(ctx, { shared_file = false, default_lease_ms = 5000, widget = false })
+		local team = services.team
+		local big_desc = string.rep("d", 8192)
+		for i = 1, 140 do
+			team.create(nil, nil, {
+				title = "Task " .. tostring(i),
+				description = big_desc,
+				owner = "worker-" .. tostring(i % 5),
+				lease_ms = 5000,
+			})
+		end
+		local snap = team.snapshot()
+		expect.eq(snap.counts.total, 140)
+		expect.eq(snap.truncated, true)
+		expect.truthy(#snap.tasks < 140)
+		expect.truthy(#mare.json.encode_strict(snap) <= 512 * 1024)
+	end)
+
 	it("schedule exposes snapshot() and toggle_durable()", function()
 		local services = {}
 		local task_store = { schema_version = 1, tasks = {} }
@@ -813,6 +993,40 @@ describe("web panel service projections", function()
 			local ok_miss, err_miss = pcall(sched.toggle_durable, nil, nil, "missing-id", false)
 			expect.falsy(ok_miss)
 			expect.eq(err_miss.code, "schedule.not_found")
+
+			-- When >200 durable tasks exist, snapshot() flags durable.truncated and preserves true total.
+			local tasks = durable_ns["schedule.tasks"].value.tasks
+			for i = 2, 205 do
+				tasks[i] = {
+					revision = 1,
+					record = {
+						id = ("dur-%03d"):format(i),
+						title = "Task " .. tostring(i),
+						prompt = "ping",
+						kind = "every",
+						scheduled_at = created.record.scheduled_at,
+					},
+					timing = mare.json.decode_lossless(mare.json.encode_strict(created.timing)),
+					pattern = mare.json.decode_lossless(mare.json.encode_strict(created.pattern)),
+					target = { kind = "session", session_id = "s-sched" },
+					involved_session_ids = mare.json.array({ "s-sched" }),
+					status = "active",
+					created_at = created.created_at,
+					updated_at = created.updated_at,
+					delivery_history = {
+						records = mare.json.array({}),
+						earlier_records_unavailable = false,
+						earlier_records_pruned = false,
+					},
+				}
+			end
+			durable_ns["schedule.tasks"].revision = durable_ns["schedule.tasks"].revision + 1
+			local trunc_snap = sched.snapshot()
+			expect.eq(trunc_snap.durable.total, 205)
+			expect.eq(#trunc_snap.durable.items, 200)
+			expect.eq(trunc_snap.durable.shown, 200)
+			expect.eq(trunc_snap.durable.truncated, true)
+			expect.truthy(#mare.json.encode_strict(trunc_snap) <= 512 * 1024)
 		end)
 		mare.state.snapshot = orig_snapshot
 		mare.state.compare_exchange = orig_cas

@@ -193,6 +193,13 @@ describe("@mare-web/panel-sdk and official web panels", () => {
       expect(bm.plugin).toBe(plugin);
       expect(bm.dist_digest).toMatch(/^sha256:[0-9a-f]{64}$/);
       expect(bm.files.some((f) => f.path === "index.html")).toBe(true);
+
+      const tomlText = readFileSync(tomlPath, "utf8");
+      const iconMatch = /\[\[web\.panels\]\][\s\S]*?icon\s*=\s*"([^"]+)"/.exec(tomlText);
+      expect(iconMatch?.[1]).toBeDefined();
+      expect(["chart", "activity", "terminal", "layers", "list", "shield", "blocks", "cpu", "globe"]).toContain(
+        iconMatch![1]!,
+      );
     }
 
     const rootPkg = readFileSync(join(REPO_ROOT, "package.json"), "utf8");
@@ -573,54 +580,807 @@ describe("@mare-web/panel-sdk and official web panels", () => {
       dom.restore();
     }
   });
+
+  test("panel-sdk rejects pending calls cleanly when inbound RESULT or ERROR exceeds maxMessageBytes", async () => {
+    const entryUrl = buildPanelEntryUrl(
+      "https://localhost:4321/plugins/todo/index.html",
+      "0123456789abcdef0123456789abcdef",
+      "https://localhost:4321",
+    );
+    const fakeLocation = {
+      hash: new URL(entryUrl).hash,
+      pathname: "/plugins/todo/index.html",
+      search: "",
+    };
+    let receivedPort: MessagePort | null = null;
+    const fakeParentWindow = {
+      postMessage(_msg: unknown, _targetOrigin: string, transfer?: Transferable[]) {
+        receivedPort = (transfer?.[0] as MessagePort) ?? null;
+      },
+    };
+    const fakeWindow = {
+      location: fakeLocation,
+      history: { replaceState() {} },
+      parent: fakeParentWindow,
+      MessageChannel,
+    } as unknown as Window;
+
+    let capturedCtx: MarePanelContext | null = null;
+    const mountPromise = mountPanel(
+      async (ctx) => {
+        capturedCtx = ctx;
+      },
+      { windowObj: fakeWindow, parentWindow: fakeParentWindow },
+    );
+
+    await new Promise((r) => setTimeout(r, 10));
+    const port = receivedPort!;
+    port.onmessage = (ev: MessageEvent) => {
+      const msg = ev.data as { type: string; id?: string; method?: string };
+      if (msg.type === "CALL" && msg.method === "todo.snapshot") {
+        if (msg.id?.endsWith(":1")) {
+          port.postMessage({
+            protocol: MARE_PANEL_PROTOCOL,
+            v: MARE_PANEL_VERSION,
+            type: "RESULT",
+            id: msg.id,
+            result: { blob: "x".repeat(1024 * 1024 + 512) },
+          });
+        } else if (msg.id?.endsWith(":2")) {
+          port.postMessage({
+            protocol: MARE_PANEL_PROTOCOL,
+            v: MARE_PANEL_VERSION,
+            type: "ERROR",
+            id: msg.id,
+            error: { code: "huge_error", message: "e".repeat(1024 * 1024 + 512) },
+          });
+        } else {
+          port.postMessage({
+            protocol: MARE_PANEL_PROTOCOL,
+            v: MARE_PANEL_VERSION,
+            type: "RESULT",
+            id: msg.id,
+            result: { todos: [], explanation: null },
+          });
+        }
+      }
+    };
+    port.start();
+    port.postMessage({
+      protocol: MARE_PANEL_PROTOCOL,
+      v: MARE_PANEL_VERSION,
+      type: "INIT",
+      binding: {
+        scope: "session",
+        plugin: "todo",
+        panel_id: "checklist",
+        instance_id: "inst-oversize",
+        mount_generation: "gen-1",
+        session_id: "sess-1",
+        session_epoch: "epoch-1",
+      },
+      methods: ["todo.snapshot"],
+      theme: null,
+    });
+
+    const mounted = await mountPromise;
+    try {
+      const rejectWithTimeout = async (promise: Promise<unknown>) => {
+        return await Promise.race([
+          promise.then(
+            () => {
+              throw new Error("Expected oversized frame to reject");
+            },
+            (err) => err,
+          ),
+          new Promise((_, rej) => setTimeout(() => rej(new Error("Timed out waiting for >1 MiB settlement")), 200)),
+        ]);
+      };
+
+      const err1 = (await rejectWithTimeout(capturedCtx!.call("todo.snapshot", {}))) as { code?: string };
+      expect(err1.code).toBe("response_too_large");
+
+      const err2 = (await rejectWithTimeout(capturedCtx!.call("todo.snapshot", {}))) as { code?: string };
+      expect(err2.code).toBe("response_too_large");
+
+      // Subsequent normal call must still resolve cleanly.
+      const ok = await capturedCtx!.call<{ todos: unknown[] }>("todo.snapshot", {});
+      expect(ok.todos).toEqual([]);
+    } finally {
+      mounted.dispose();
+    }
+  });
+
+  test("workflow panel discards stale workflows.inspect replies and isolates detail errors", async () => {
+    const dom = installMockDom();
+    const controller = new AbortController();
+    let resolveRunA: ((val: unknown) => void) | null = null;
+    let rejectRefreshInspect: ((err: Error) => void) | null = null;
+    let inspectCount = 0;
+
+    const makeRun = (id: string, name: string, summary: string) => ({
+      run_id: id,
+      name,
+      description: `desc-${name}`,
+      status: "completed",
+      background: false,
+      duration_ms: 100,
+      counts: { total: 1, running: 0, queued: 0, completed: 1, failed: 0, cancelled: 0, interrupted: 0 },
+      phases: [{ title: "Work", total: 1, running: 0, queued: 0, completed: 1, failed: 0, cancelled: 0, interrupted: 0, status: "completed" }],
+      agents: [{ seq: 1, label: "a1", phase: "Work", status: "completed", duration_ms: 100, tool_calls: 1, summary }],
+      logs: [{ phase: "Work", message: `log-${name}` }],
+    });
+
+    const mockCtx: MarePanelContext = {
+      binding: {
+        scope: "session",
+        plugin: "workflow",
+        panel_id: "runs",
+        instance_id: "inst-wf",
+        mount_generation: "gen-1",
+        session_id: "sess-1",
+        session_epoch: "epoch-1",
+      },
+      methods: ["workflows.snapshot", "workflows.inspect"],
+      theme: null,
+      signal: controller.signal,
+      call<T>(method: string, params?: unknown): Promise<T> {
+        if (method === "workflows.snapshot") {
+          return Promise.resolve({
+            enabled: true,
+            tool_name: "workflow",
+            counts: { total: 2, running: 0, completed: 2, failed: 0, cancelled: 0, interrupted: 0 },
+            runs: [makeRun("run-a", "Run A", "snap-a"), makeRun("run-b", "Run B", "snap-b")],
+          } as T);
+        }
+        inspectCount += 1;
+        const runId = (params as { run_id: string }).run_id;
+        if (inspectCount === 1) {
+          return Promise.resolve(makeRun(runId, "Run B", "initial-b") as T);
+        }
+        if (runId === "run-a") {
+          return new Promise<T>((resolve) => {
+            resolveRunA = resolve as (val: unknown) => void;
+          });
+        }
+        if (inspectCount === 3) {
+          return Promise.resolve(makeRun("run-b", "Run B", "fresh-detail-b") as T);
+        }
+        return new Promise<T>((_resolve, reject) => {
+          rejectRefreshInspect = reject;
+        });
+      },
+      onThemeChange() {
+        return () => {};
+      },
+      releaseFocus() {},
+    };
+
+    try {
+      const cleanup = await mountWorkflowPanel(mockCtx);
+      try {
+        await new Promise((r) => setTimeout(r, 20));
+        const runABtn = dom.walkNodes().find((n) => n.tagName === "button" && n.textContent.includes("Run A"));
+        expect(runABtn).toBeDefined();
+        runABtn!.click();
+        await Promise.resolve();
+
+        const runBBtn = dom.walkNodes().find((n) => n.tagName === "button" && n.textContent.includes("Run B"));
+        runBBtn!.click();
+        await new Promise((r) => setTimeout(r, 15));
+
+        expect(resolveRunA).not.toBeNull();
+        resolveRunA!(makeRun("run-a", "Run A", "stale-detail-a"));
+        await new Promise((r) => setTimeout(r, 15));
+
+        const textAfterRace = dom.walkNodes().map((n) => n.textContent).join("\n");
+        expect(textAfterRace).toContain("fresh-detail-b");
+        expect(textAfterRace).not.toContain("stale-detail-a");
+
+        // Trigger background refresh where workflows.inspect fails; primary snapshot must remain valid and refreshError absent.
+        const refreshBtn = dom.walkNodes().find((n) => n.tagName === "button" && n.textContent === "Refresh");
+        refreshBtn!.click();
+        await new Promise((r) => setTimeout(r, 10));
+        rejectRefreshInspect?.(new Error("workflows.unknown_run: vanished"));
+        await new Promise((r) => setTimeout(r, 15));
+
+        const textAfterErr = dom.walkNodes().map((n) => n.textContent).join("\n");
+        expect(textAfterErr).toContain("Run B");
+        expect(textAfterErr).toContain("workflows.unknown_run");
+      } finally {
+        controller.abort();
+        cleanup();
+      }
+    } finally {
+      dom.restore();
+    }
+  });
+
+  test("terminals panel discards stale terminals.inspect replies and isolates inspect errors", async () => {
+    const dom = installMockDom();
+    const controller = new AbortController();
+    let resolveTermA: ((val: unknown) => void) | null = null;
+    let inspectPhase = 0;
+
+    const mockCtx: MarePanelContext = {
+      binding: {
+        scope: "session",
+        plugin: "terminals",
+        panel_id: "sessions",
+        instance_id: "inst-term-race",
+        mount_generation: "gen-1",
+        session_id: "sess-1",
+        session_epoch: "epoch-1",
+      },
+      methods: ["terminals.snapshot", "terminals.inspect", "terminals.signal"],
+      theme: null,
+      signal: controller.signal,
+      call<T>(method: string, params?: unknown): Promise<T> {
+        if (method === "terminals.snapshot") {
+          return Promise.resolve({
+            backends: ["bash"],
+            max_sessions: 4,
+            sessions: [
+              { session_id: "term-a", name: "Term A", type: "bash", status: "running", stop_unconfirmed: false, screen: "screen-a" },
+              { session_id: "term-b", name: "Term B", type: "bash", status: "running", stop_unconfirmed: false, screen: "screen-b" },
+            ],
+          } as T);
+        }
+        inspectPhase += 1;
+        const tid = (params as { terminal_id: string }).terminal_id;
+        if (inspectPhase === 1) {
+          return Promise.resolve({
+            session_id: tid,
+            status: "running",
+            text: "init-a",
+            total_lines: 1,
+            line_begin: 1,
+            line_end: 1,
+            truncated: false,
+          } as T);
+        }
+        if (tid === "term-b" && inspectPhase === 2) {
+          return new Promise<T>((resolve) => {
+            resolveTermA = resolve as (val: unknown) => void;
+          });
+        }
+        if (tid === "term-a" && inspectPhase === 3) {
+          return Promise.resolve({
+            session_id: "term-a",
+            status: "running",
+            text: "fresh-a",
+            total_lines: 1,
+            line_begin: 1,
+            line_end: 1,
+            truncated: false,
+          } as T);
+        }
+        return Promise.reject(new Error("terminals.unknown_terminal: closed"));
+      },
+      onThemeChange() {
+        return () => {};
+      },
+      releaseFocus() {},
+    };
+
+    try {
+      const cleanup = await mountTerminalsPanel(mockCtx);
+      try {
+        await new Promise((r) => setTimeout(r, 20));
+        const inspectBtns = dom.walkNodes().filter((n) => n.tagName === "button" && (n.textContent === "Inspect" || n.textContent === "Inspecting"));
+        expect(inspectBtns.length).toBe(2);
+
+        // Click Term B (slow), immediately switch back to Term A (fast), then resolve Term B late.
+        inspectBtns[1]!.click();
+        await Promise.resolve();
+        const inspectBtns2 = dom.walkNodes().filter((n) => n.tagName === "button" && (n.textContent === "Inspect" || n.textContent === "Inspecting"));
+        inspectBtns2[0]!.click();
+        await new Promise((r) => setTimeout(r, 15));
+
+        expect(resolveTermA).not.toBeNull();
+        resolveTermA!({
+          session_id: "term-b",
+          status: "running",
+          text: "stale-b",
+          total_lines: 1,
+          line_begin: 1,
+          line_end: 1,
+          truncated: false,
+        });
+        await new Promise((r) => setTimeout(r, 15));
+
+        const preText = dom.walkNodes().find((n) => n.tagName === "pre")?.textContent ?? "";
+        expect(preText).toBe("fresh-a");
+
+        // Trigger refresh where terminals.inspect rejects; primary session list & fallback screen survive, error banner is dismissible.
+        const refreshBtn = dom.walkNodes().find((n) => n.tagName === "button" && n.textContent === "Refresh");
+        refreshBtn!.click();
+        await new Promise((r) => setTimeout(r, 15));
+        const dismissBtn = dom.walkNodes().find((n) => n.tagName === "button" && n.textContent === "Dismiss");
+        expect(dismissBtn).toBeDefined();
+      } finally {
+        controller.abort();
+        cleanup();
+      }
+    } finally {
+      dom.restore();
+    }
+  });
+
+  test("all 5 panels preserve DOM identity, focus, and scroll offsets across unchanged background refreshes", async () => {
+    const panels: Array<{
+      name: string;
+      methods: string[];
+      mountFn: PanelMountFn;
+      responder: (method: string, tick: number) => unknown;
+      focusSelector: (nodes: MockNode[]) => MockNode | undefined;
+    }> = [
+      {
+        name: "todo",
+        methods: ["todo.snapshot"],
+        mountFn: mountTodoPanel,
+        responder: () => ({ todos: [{ content: "Keep node", status: "in_progress" }], explanation: "note" }),
+        focusSelector: (nodes) => nodes.find((n) => n.tagName === "button" && n.textContent === "Refresh"),
+      },
+      {
+        name: "team",
+        methods: ["team.snapshot", "team.release_lease"],
+        mountFn: mountTeamPanel,
+        responder: (_m, tick) => ({
+          now_ms: 1000 + tick * 2500,
+          members: [],
+          counts: { total: 1, pending: 1, ready: 1, blocked: 0, in_progress: 0, completed: 0, cancelled: 0 },
+          tasks: [
+            {
+              id: "T-1",
+              seq: 1,
+              title: "Pending task",
+              status: "pending",
+              priority: "medium",
+              ready: true,
+              blocked: false,
+              blocked_by: [],
+              blocks: [],
+              unresolved_blockers: [],
+              lease_active: false,
+              lease_stale: false,
+              revision: 1,
+              notes: [],
+            },
+          ],
+        }),
+        focusSelector: (nodes) => nodes.find((n) => n.tagName === "button" && n.textContent.startsWith("Ready")),
+      },
+      {
+        name: "schedule",
+        methods: ["schedule.snapshot", "schedule.history", "schedule.control", "schedule.toggle_durable"],
+        mountFn: mountSchedulePanel,
+        responder: (_m, tick) => ({
+          now_ms: 1000 + tick * 2500,
+          loop_tasks: [],
+          limits: {},
+          durable: {
+            total: 1,
+            items: [
+              {
+                revision: 1,
+                status: "active",
+                updated_at: "2026-12-01T00:00:00Z",
+                record: { id: "d-1", title: "Daily", prompt: "run", kind: "every", scheduled_at: "2026-12-01T00:00:00Z" },
+              },
+            ],
+          },
+        }),
+        focusSelector: (nodes) => nodes.find((n) => n.tagName === "button" && n.textContent === "History"),
+      },
+      {
+        name: "terminals",
+        methods: ["terminals.snapshot", "terminals.inspect", "terminals.signal"],
+        mountFn: mountTerminalsPanel,
+        responder: (method) => {
+          if (method === "terminals.inspect") {
+            return { session_id: "t-1", status: "running", text: "line1\nline2", total_lines: 2, line_begin: 1, line_end: 2, truncated: false };
+          }
+          return {
+            backends: ["bash"],
+            max_sessions: 4,
+            sessions: [{ session_id: "t-1", name: "dev", type: "bash", status: "running", stop_unconfirmed: false }],
+          };
+        },
+        focusSelector: (nodes) => nodes.find((n) => n.tagName === "button" && n.textContent === "Inspecting"),
+      },
+      {
+        name: "workflow",
+        methods: ["workflows.snapshot", "workflows.inspect"],
+        mountFn: mountWorkflowPanel,
+        responder: (method) => {
+          const run = {
+            run_id: "r-1",
+            name: "audit",
+            description: "desc",
+            status: "completed",
+            background: false,
+            duration_ms: 500,
+            counts: { total: 1, running: 0, queued: 0, completed: 1, failed: 0, cancelled: 0, interrupted: 0 },
+            phases: [{ title: "P1", total: 1, running: 0, queued: 0, completed: 1, failed: 0, cancelled: 0, interrupted: 0, status: "completed" }],
+            agents: [{ seq: 1, label: "a1", phase: "P1", status: "completed", duration_ms: 500, tool_calls: 0 }],
+            logs: [{ phase: "P1", message: "done" }],
+          };
+          return method === "workflows.inspect"
+            ? run
+            : { enabled: true, tool_name: "workflow", counts: { total: 1, running: 0, completed: 1, failed: 0, cancelled: 0, interrupted: 0 }, runs: [run] };
+        },
+        focusSelector: (nodes) => nodes.find((n) => n.tagName === "button" && n.textContent === "Refresh"),
+      },
+    ];
+
+    for (const p of panels) {
+      const dom = installMockDom();
+      const controller = new AbortController();
+      let tick = 0;
+      const mockCtx: MarePanelContext = {
+        binding: {
+          scope: "session",
+          plugin: p.name,
+          panel_id: "panel",
+          instance_id: `inst-${p.name}`,
+          mount_generation: "gen-1",
+          session_id: "sess-1",
+          session_epoch: "epoch-1",
+        },
+        methods: p.methods,
+        theme: null,
+        signal: controller.signal,
+        async call<T>(method: string): Promise<T> {
+          return p.responder(method, tick) as T;
+        },
+        onThemeChange() {
+          return () => {};
+        },
+        releaseFocus() {},
+      };
+
+      try {
+        const cleanup = await p.mountFn(mockCtx);
+        try {
+          await new Promise((r) => setTimeout(r, 20));
+          const initialNodes = dom.walkNodes();
+          const bodyNode = initialNodes.find((n) => n.className.includes("panel-body"));
+          expect(bodyNode).toBeDefined();
+          bodyNode!.scrollTop = 140;
+
+          const focusTarget = p.focusSelector(initialNodes);
+          expect(focusTarget).toBeDefined();
+          focusTarget!.focus();
+          expect(dom.getActiveElement()).toBe(focusTarget);
+
+          const cardBefore = initialNodes.find((n) => n.className.includes("card"));
+          const refreshBtn = initialNodes.find((n) => n.tagName === "button" && n.textContent === "Refresh")!;
+
+          tick = 1;
+          refreshBtn.click();
+          await new Promise((r) => setTimeout(r, 20));
+
+          const afterNodes = dom.walkNodes();
+          const bodyAfter = afterNodes.find((n) => n.className.includes("panel-body"));
+          expect(bodyAfter).toBe(bodyNode);
+          expect(bodyAfter!.scrollTop).toBe(140);
+          expect(dom.getActiveElement()).toBe(focusTarget);
+          if (cardBefore) {
+            expect(afterNodes.includes(cardBefore)).toBe(true);
+          }
+        } finally {
+          controller.abort();
+          cleanup();
+        }
+      } finally {
+        dom.restore();
+      }
+    }
+  });
+
+  test("schedule and team panels surface durable/task truncation cleanly", async () => {
+    const dom = installMockDom();
+    const controller = new AbortController();
+    const schedCtx: MarePanelContext = {
+      binding: {
+        scope: "session",
+        plugin: "schedule",
+        panel_id: "overview",
+        instance_id: "inst-sched-trunc",
+        mount_generation: "gen-1",
+        session_id: "sess-1",
+        session_epoch: "epoch-1",
+      },
+      methods: ["schedule.snapshot", "schedule.history", "schedule.control", "schedule.toggle_durable"],
+      theme: null,
+      signal: controller.signal,
+      async call<T>(): Promise<T> {
+        return {
+          now_ms: 1000,
+          loop_tasks: [],
+          limits: {},
+          durable: {
+            total: 250,
+            shown: 1,
+            truncated: true,
+            items: [
+              {
+                revision: 1,
+                status: "active",
+                updated_at: "2026-12-01T00:00:00Z",
+                record: { id: "d-1", title: "Task 1", prompt: "p", kind: "every", scheduled_at: "2026-12-01T00:00:00Z" },
+              },
+            ],
+          },
+        } as T;
+      },
+      onThemeChange() {
+        return () => {};
+      },
+      releaseFocus() {},
+    };
+
+    try {
+      const cleanup = await mountSchedulePanel(schedCtx);
+      try {
+        await new Promise((r) => setTimeout(r, 20));
+        const allText = dom.walkNodes().map((n) => n.textContent).join("\n");
+        expect(allText).toContain("1/250");
+        expect(allText).toContain("truncated");
+      } finally {
+        controller.abort();
+        cleanup();
+      }
+    } finally {
+      dom.restore();
+    }
+
+    const dom2 = installMockDom();
+    const controller2 = new AbortController();
+    const teamCtx: MarePanelContext = {
+      binding: {
+        scope: "session",
+        plugin: "team",
+        panel_id: "board",
+        instance_id: "inst-team-trunc",
+        mount_generation: "gen-1",
+        session_id: "sess-1",
+        session_epoch: "epoch-1",
+      },
+      methods: ["team.snapshot", "team.release_lease"],
+      theme: null,
+      signal: controller2.signal,
+      async call<T>(): Promise<T> {
+        return {
+          now_ms: 1000,
+          truncated: true,
+          members: [],
+          counts: { total: 50, pending: 10, ready: 10, blocked: 0, in_progress: 0, completed: 40, cancelled: 0 },
+          tasks: [
+            {
+              id: "T-1",
+              seq: 1,
+              title: "Kept Task",
+              status: "pending",
+              priority: "medium",
+              ready: true,
+              blocked: false,
+              blocked_by: [],
+              blocks: [],
+              unresolved_blockers: [],
+              lease_active: false,
+              lease_stale: false,
+              revision: 1,
+              notes: [],
+            },
+          ],
+        } as T;
+      },
+      onThemeChange() {
+        return () => {};
+      },
+      releaseFocus() {},
+    };
+    try {
+      const cleanup = await mountTeamPanel(teamCtx);
+      try {
+        await new Promise((r) => setTimeout(r, 20));
+        const allText = dom2.walkNodes().map((n) => n.textContent).join("\n");
+        expect(allText).toContain("1/50");
+        expect(allText).toContain("truncated");
+      } finally {
+        controller2.abort();
+        cleanup();
+      }
+    } finally {
+      dom2.restore();
+    }
+  });
+
+  test("terminals panel preserves .code-box node identity and scrollTop when output updates", async () => {
+    const dom = installMockDom();
+    const controller = new AbortController();
+    let tick = 1;
+    const mockCtx: MarePanelContext = {
+      binding: {
+        scope: "session",
+        plugin: "terminals",
+        panel_id: "sessions",
+        instance_id: "inst-term-scroll",
+        mount_generation: "gen-1",
+        session_id: "sess-1",
+        session_epoch: "epoch-1",
+      },
+      methods: ["terminals.snapshot", "terminals.inspect", "terminals.signal"],
+      theme: null,
+      signal: controller.signal,
+      async call<T>(method: string): Promise<T> {
+        if (method === "terminals.inspect") {
+          return {
+            session_id: "t-1",
+            status: "running",
+            text: `line1\nline2\ntick-${tick}`,
+            total_lines: 2 + tick,
+            line_begin: 1,
+            line_end: 2 + tick,
+            truncated: false,
+          } as T;
+        }
+        return {
+          backends: ["bash"],
+          max_sessions: 4,
+          sessions: [{ session_id: "t-1", name: "dev", type: "bash", status: "running", stop_unconfirmed: false }],
+        } as T;
+      },
+      onThemeChange() {
+        return () => {};
+      },
+      releaseFocus() {},
+    };
+
+    try {
+      const cleanup = await mountTerminalsPanel(mockCtx);
+      try {
+        await new Promise((r) => setTimeout(r, 20));
+        const preBefore = dom.walkNodes().find((n) => n.tagName === "pre");
+        expect(preBefore).toBeDefined();
+        preBefore!.scrollTop = 85;
+
+        tick = 2;
+        const refreshBtn = dom.walkNodes().find((n) => n.tagName === "button" && n.textContent === "Refresh")!;
+        refreshBtn.click();
+        await new Promise((r) => setTimeout(r, 20));
+
+        const preAfter = dom.walkNodes().find((n) => n.tagName === "pre");
+        expect(preAfter).toBe(preBefore);
+        expect(preAfter!.scrollTop).toBe(85);
+        expect(preAfter!.textContent).toContain("tick-2");
+      } finally {
+        controller.abort();
+        cleanup();
+      }
+    } finally {
+      dom.restore();
+    }
+  });
 });
 
 interface MockNode {
+  nodeType: number;
   tagName: string;
   id: string;
   className: string;
   textContent: string;
   disabled?: boolean;
+  scrollTop: number;
+  scrollLeft: number;
+  parentNode: MockNode | null;
   children: MockNode[];
+  childNodes: MockNode[];
   style: { setProperty: () => void };
   dataset: Record<string, string>;
+  attributes: Record<string, string>;
   listeners: Record<string, Array<(ev: unknown) => void>>;
-  setAttribute: () => void;
+  setAttribute: (k: string, v: string) => void;
+  getAttribute: (k: string) => string | null;
+  removeAttribute: (k: string) => void;
   appendChild: (child: MockNode) => MockNode;
-  removeChild: (child: MockNode) => void;
+  insertBefore: (child: MockNode, ref: MockNode | null) => MockNode;
+  replaceChild: (next: MockNode, old: MockNode) => MockNode;
+  removeChild: (child: MockNode) => MockNode;
   addEventListener: (event: string, fn: (ev: unknown) => void) => void;
+  focus: () => void;
   click: () => void;
   get firstChild(): MockNode | null;
+  get nextSibling(): MockNode | null;
 }
 
 function installMockDom() {
-  const makeNode = (tagName: string): MockNode => ({
+  let activeEl: MockNode | null = null;
+  const detach = (child: MockNode) => {
+    if (child.parentNode) {
+      const idx = child.parentNode.children.indexOf(child);
+      if (idx >= 0) child.parentNode.children.splice(idx, 1);
+      child.parentNode = null;
+    }
+  };
+  const makeNode = (tagName: string, nodeType = 1): MockNode => ({
+    nodeType,
     tagName,
     id: "",
     className: "",
     textContent: "",
+    scrollTop: 0,
+    scrollLeft: 0,
+    parentNode: null,
     children: [],
+    get childNodes() {
+      return this.children;
+    },
     style: { setProperty: () => {} },
     dataset: {},
+    attributes: {},
     listeners: {},
-    setAttribute: () => {},
+    setAttribute(k: string, v: string) {
+      this.attributes[k] = v;
+    },
+    getAttribute(k: string) {
+      return Object.hasOwn(this.attributes, k) ? this.attributes[k]! : null;
+    },
+    removeAttribute(k: string) {
+      delete this.attributes[k];
+    },
     appendChild(child: MockNode) {
+      detach(child);
+      child.parentNode = this;
       this.children.push(child);
       return child;
     },
+    insertBefore(child: MockNode, ref: MockNode | null) {
+      if (!ref) return this.appendChild(child);
+      detach(child);
+      const idx = this.children.indexOf(ref);
+      child.parentNode = this;
+      if (idx < 0) this.children.push(child);
+      else this.children.splice(idx, 0, child);
+      return child;
+    },
+    replaceChild(next: MockNode, old: MockNode) {
+      const idx = this.children.indexOf(old);
+      if (idx < 0) return this.appendChild(next);
+      detach(next);
+      old.parentNode = null;
+      next.parentNode = this;
+      this.children[idx] = next;
+      return old;
+    },
     removeChild(child: MockNode) {
       const idx = this.children.indexOf(child);
-      if (idx >= 0) this.children.splice(idx, 1);
+      if (idx >= 0) {
+        this.children.splice(idx, 1);
+        child.parentNode = null;
+      }
+      if (activeEl === child) activeEl = null;
+      return child;
     },
     addEventListener(event: string, fn: (ev: unknown) => void) {
       this.listeners[event] ??= [];
       this.listeners[event]!.push(fn);
+    },
+    focus() {
+      activeEl = this;
     },
     click() {
       for (const fn of this.listeners.click ?? []) fn({});
     },
     get firstChild() {
       return this.children[0] ?? null;
+    },
+    get nextSibling() {
+      if (!this.parentNode) return null;
+      const idx = this.parentNode.children.indexOf(this);
+      return idx >= 0 ? this.parentNode.children[idx + 1] ?? null : null;
     },
   });
 
@@ -636,14 +1396,17 @@ function installMockDom() {
     documentElement: docElem,
     head: headNode,
     body: bodyNode,
+    get activeElement() {
+      return activeEl;
+    },
     getElementById(id: string) {
       return nodesById[id] ?? null;
     },
     createElement(tag: string) {
-      return makeNode(tag);
+      return makeNode(tag, 1);
     },
     createTextNode(text: string) {
-      const n = makeNode("#text");
+      const n = makeNode("#text", 3);
       n.textContent = text;
       return n;
     },
@@ -663,6 +1426,7 @@ function installMockDom() {
   return {
     walkNodes: () => walk(appRoot),
     textOf,
+    getActiveElement: () => activeEl,
     restore: () => {
       globalThis.document = origDocument;
     },

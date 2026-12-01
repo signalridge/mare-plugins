@@ -185,7 +185,7 @@ export function resolvePanelAppearance(
     sanitizeHexColor(theme.styles?.MareMuted?.fg ?? theme.styles?.MareText?.fg),
   );
   if (mutedLum !== null && mutedLum < 0.25) return "light";
-  return theme.appearance === "light" ? "light" : "dark";
+  return "dark";
 }
 
 export function buildPanelThemeStylesheet(theme: SanitizedThemeSnapshot): string {

@@ -161,11 +161,35 @@ export async function connectPanelClient(
       return;
     }
 
-    try {
-      if (estimateMessageBytes(data) > maxMessageBytes) {
+    const settleOversizedOrUnmeasurable = (code: string, message: string): void => {
+      if ((data.type === "RESULT" || data.type === "ERROR") && typeof data.id === "string") {
+        const entry = pending.get(data.id);
+        if (entry) {
+          pending.delete(data.id);
+          entry.cleanupAbort?.();
+          entry.reject(new PanelSdkError(code, message));
+        }
         return;
       }
-    } catch {
+      if (data.type === "INIT" && !initReceived) {
+        rejectInit(new PanelSdkError(code, message));
+        finalizeDispose(false);
+      }
+    };
+
+    try {
+      if (estimateMessageBytes(data) > maxMessageBytes) {
+        settleOversizedOrUnmeasurable(
+          "response_too_large",
+          "Inbound panel message exceeds message size limit",
+        );
+        return;
+      }
+    } catch (err) {
+      settleOversizedOrUnmeasurable(
+        "invalid_message",
+        err instanceof Error ? err.message : "Inbound panel message could not be measured",
+      );
       return;
     }
 

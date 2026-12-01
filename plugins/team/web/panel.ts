@@ -1,6 +1,6 @@
 import {
   callPanelMethod,
-  clear,
+  createPanelShell,
   el,
   formatError,
   formatRelativeTimeMs,
@@ -60,6 +60,7 @@ interface TeamBoardSnapshot {
   };
   members: TeamMember[];
   now_ms: number;
+  truncated?: boolean;
 }
 
 type FilterTab = "all" | "members" | "active" | "ready" | "blocked" | "done";
@@ -90,6 +91,12 @@ export async function mountTeamPanel(ctx: MarePanelContext) {
   let loading = false;
   let mutating = false;
 
+  let refresh!: () => Promise<void>;
+  const shell = createPanelShell(root, {
+    title: "Team Board",
+    onRefresh: () => void refresh(),
+  });
+
   const canRelease = hasPanelMethod(ctx, "team.release_lease");
 
   const releaseLease = async (task: TeamTask): Promise<void> => {
@@ -112,184 +119,222 @@ export async function mountTeamPanel(ctx: MarePanelContext) {
     }
   };
 
-  const render = (): void => {
-    clear(root);
+  const renderHeader = (): void => {
     const c = snapshot.counts;
-    const subtitle = `${c.total} tasks · ${c.in_progress} active · ${c.ready} ready · ${c.blocked} blocked · ${c.completed} done`;
+    const shownSuffix =
+      snapshot.truncated && snapshot.tasks.length < c.total
+        ? ` · showing ${snapshot.tasks.length}/${c.total} (truncated)`
+        : snapshot.truncated
+          ? " (truncated)"
+          : "";
+    const subtitle = `${c.total} tasks · ${c.in_progress} active · ${c.ready} ready · ${c.blocked} blocked · ${c.completed} done${shownSuffix}`;
+    shell.setHeader(subtitle, loading);
+  };
 
-    const tabsBar = el("div", { className: "tabs" }, [
-      ...(
-        [
-          ["all", `All (${c.total})`],
-          ["members", `Members (${snapshot.members.length})`],
-          ["active", `Active (${c.in_progress})`],
-          ["ready", `Ready (${c.ready})`],
-          ["blocked", `Blocked (${c.blocked})`],
-          ["done", `Done (${c.completed + c.cancelled})`],
-        ] as Array<[FilterTab, string]>
-      ).map(([tabKey, label]) =>
-        el("button", {
-          className: `tab${activeTab === tabKey ? " is-active" : ""}`,
-          type: "button",
-          text: label,
-          onClick: () => {
-            activeTab = tabKey;
-            render();
-          },
-        }),
-      ),
-    ]);
+  const render = (): void => {
+    renderHeader();
+    const c = snapshot.counts;
+    const memberLeaseLabels = snapshot.members.map((m) =>
+      m.next_lease_expires_at_ms != null
+        ? formatRelativeTimeMs(m.next_lease_expires_at_ms, snapshot.now_ms)
+        : null,
+    );
+    const taskLeaseLabels = snapshot.tasks.map((t) =>
+      t.lease_expires_at_ms != null && t.status === "in_progress"
+        ? formatRelativeTimeMs(t.lease_expires_at_ms, snapshot.now_ms)
+        : null,
+    );
+    const bodyKey = JSON.stringify({
+      activeTab,
+      actionError,
+      refreshError,
+      mutating,
+      counts: c,
+      truncated: snapshot.truncated === true,
+      members: snapshot.members.map((m, i) => ({
+        ...m,
+        leaseLabel: memberLeaseLabels[i],
+      })),
+      tasks: snapshot.tasks.map((t, i) => ({
+        ...t,
+        leaseLabel: taskLeaseLabels[i],
+      })),
+    });
 
-    const bodyChildren: Array<Node | null> = [tabsBar];
-    if (actionError) {
-      bodyChildren.push(
-        el("div", { className: "error-banner row" }, [
-          el("span", { text: actionError }),
+    shell.renderBody(bodyKey, () => {
+      const tabsBar = el("div", { key: "tabs", className: "tabs" }, [
+        ...(
+          [
+            ["all", `All (${c.total})`],
+            ["members", `Members (${snapshot.members.length})`],
+            ["active", `Active (${c.in_progress})`],
+            ["ready", `Ready (${c.ready})`],
+            ["blocked", `Blocked (${c.blocked})`],
+            ["done", `Done (${c.completed + c.cancelled})`],
+          ] as Array<[FilterTab, string]>
+        ).map(([tabKey, label]) =>
           el("button", {
-            className: "btn btn-sm",
+            key: `tab:${tabKey}`,
+            className: `tab${activeTab === tabKey ? " is-active" : ""}`,
             type: "button",
-            text: "Dismiss",
+            text: label,
             onClick: () => {
-              actionError = null;
+              activeTab = tabKey;
               render();
             },
           }),
-        ]),
-      );
-    }
-    if (refreshError) {
-      bodyChildren.push(el("div", { className: "error-banner", text: refreshError }));
-    }
+        ),
+      ]);
 
-    if (activeTab === "members") {
-      if (snapshot.members.length === 0) {
+      const bodyChildren: Array<Node | null> = [tabsBar];
+      if (actionError) {
         bodyChildren.push(
-          el("div", { className: "empty-state", text: "No claimed or assigned team members yet." }),
-        );
-      } else {
-        for (const m of snapshot.members) {
-          bodyChildren.push(
-            el("div", { className: "card" }, [
-              el("div", { className: "row" }, [
-                el("strong", { className: "mono", text: `@${m.owner}` }),
-                el("div", { className: "row-wrap" }, [
-                  el("span", { className: "badge badge-accent tabular", text: `${m.active_count} active` }),
-                  m.stale_count > 0 &&
-                    el("span", { className: "badge badge-warning tabular", text: `${m.stale_count} stale` }),
-                  el("span", { className: "badge badge-success tabular", text: `${m.completed_count} done` }),
-                ]),
-              ]),
-              el("div", { className: "row-wrap muted mono" }, [
-                el("span", { text: `tasks: ${m.task_ids.join(", ")}` }),
-                m.next_lease_expires_at_ms != null &&
-                  el("span", {
-                    text: `next lease: ${formatRelativeTimeMs(m.next_lease_expires_at_ms, snapshot.now_ms)}`,
-                  }),
-              ]),
-            ]),
-          );
-        }
-      }
-    } else {
-      const filtered = snapshot.tasks.filter((t) => {
-        if (activeTab === "active") return t.status === "in_progress";
-        if (activeTab === "ready") return t.ready;
-        if (activeTab === "blocked") return t.blocked;
-        if (activeTab === "done") return t.status === "completed" || t.status === "cancelled";
-        return true;
-      });
-
-      if (filtered.length === 0) {
-        bodyChildren.push(
-          el("div", {
-            className: "empty-state",
-            text: snapshot.tasks.length === 0 ? "Team task board is empty." : "No tasks in this filter.",
-          }),
-        );
-      } else {
-        for (const task of filtered) {
-          const st = taskBadge(task);
-          bodyChildren.push(
-            el("div", { className: `card${task.status === "in_progress" ? " is-selected" : ""}` }, [
-              el("div", { className: "row" }, [
-                el("div", { className: "row-wrap" }, [
-                  el("span", { className: "mono dim", text: task.id }),
-                  el("strong", { text: task.title }),
-                ]),
-                el("div", { className: "row-wrap" }, [
-                  el("span", { className: "badge", text: task.priority }),
-                  el("span", { className: `badge ${st.cls}`, text: st.text }),
-                ]),
-              ]),
-              task.description ? el("div", { className: "muted", text: task.description }) : null,
-              el("div", { className: "row" }, [
-                el("div", { className: "row-wrap muted mono" }, [
-                  task.owner && el("span", { text: `@${task.owner}` }),
-                  task.lease_expires_at_ms != null &&
-                    task.status === "in_progress" &&
-                    el("span", {
-                      text: `lease ${formatRelativeTimeMs(task.lease_expires_at_ms, snapshot.now_ms)}`,
-                    }),
-                  task.unresolved_blockers.length > 0 &&
-                    el("span", { text: `waiting: ${task.unresolved_blockers.join(", ")}` }),
-                  task.blocks.length > 0 &&
-                    el("span", { text: `unblocks: ${task.blocks.join(", ")}` }),
-                ]),
-                canRelease &&
-                  task.status === "in_progress" &&
-                  el("button", {
-                    className: "btn btn-sm",
-                    type: "button",
-                    disabled: mutating,
-                    text: "Release lease",
-                    onClick: () => void releaseLease(task),
-                  }),
-              ]),
-              task.result &&
-                el("div", { className: "code-box", text: `Result: ${task.result}` }),
-              task.notes.length > 0 &&
-                el(
-                  "div",
-                  { className: "muted" },
-                  task.notes.slice(-3).map((n) =>
-                    el("div", {
-                      className: "mono",
-                      text: `[${n.author}] ${n.text}`,
-                    }),
-                  ),
-                ),
-            ]),
-          );
-        }
-      }
-    }
-
-    root.appendChild(
-      el("div", { className: "panel-shell" }, [
-        el("div", { className: "panel-header" }, [
-          el("div", { className: "panel-title-wrap" }, [
-            el("div", { className: "panel-title", text: "Team Board" }),
-            el("div", { className: "panel-subtitle tabular", text: subtitle }),
-          ]),
-          el("div", { className: "panel-actions" }, [
+          el("div", { key: "action-error", className: "error-banner row" }, [
+            el("span", { text: actionError }),
             el("button", {
-              className: "btn",
+              key: "action-error-dismiss",
+              className: "btn btn-sm",
               type: "button",
-              disabled: loading,
-              text: loading ? "Refreshing…" : "Refresh",
-              onClick: () => void refresh(),
+              text: "Dismiss",
+              onClick: () => {
+                actionError = null;
+                render();
+              },
             }),
           ]),
-        ]),
-        el("div", { className: "panel-body" }, bodyChildren),
-      ]),
-    );
+        );
+      }
+      if (refreshError) {
+        bodyChildren.push(el("div", { key: "refresh-error", className: "error-banner", text: refreshError }));
+      }
+      if (snapshot.truncated) {
+        bodyChildren.push(
+          el("div", {
+            key: "truncated-notice",
+            className: "card muted",
+            text:
+              snapshot.tasks.length < c.total
+                ? `Showing ${snapshot.tasks.length} of ${c.total} tasks (truncated to fit panel budget).`
+                : "Team board snapshot truncated to fit panel budget.",
+          }),
+        );
+      }
+
+      if (activeTab === "members") {
+        if (snapshot.members.length === 0) {
+          bodyChildren.push(
+            el("div", { key: "empty-members", className: "empty-state", text: "No claimed or assigned team members yet." }),
+          );
+        } else {
+          snapshot.members.forEach((m, idx) => {
+            const leaseLabel = memberLeaseLabels[idx];
+            bodyChildren.push(
+              el("div", { key: `member:${m.owner}`, className: "card" }, [
+                el("div", { className: "row" }, [
+                  el("strong", { className: "mono", text: `@${m.owner}` }),
+                  el("div", { className: "row-wrap" }, [
+                    el("span", { className: "badge badge-accent tabular", text: `${m.active_count} active` }),
+                    m.stale_count > 0 &&
+                      el("span", { className: "badge badge-warning tabular", text: `${m.stale_count} stale` }),
+                    el("span", { className: "badge badge-success tabular", text: `${m.completed_count} done` }),
+                  ]),
+                ]),
+                el("div", { className: "row-wrap muted mono" }, [
+                  el("span", { text: `tasks: ${m.task_ids.join(", ")}` }),
+                  leaseLabel !== null &&
+                    el("span", {
+                      text: `next lease: ${leaseLabel}`,
+                    }),
+                ]),
+              ]),
+            );
+          });
+        }
+      } else {
+        const filtered = snapshot.tasks
+          .map((task, idx) => ({ task, leaseLabel: taskLeaseLabels[idx] ?? null }))
+          .filter(({ task: t }) => {
+            if (activeTab === "active") return t.status === "in_progress";
+            if (activeTab === "ready") return t.ready;
+            if (activeTab === "blocked") return t.blocked;
+            if (activeTab === "done") return t.status === "completed" || t.status === "cancelled";
+            return true;
+          });
+
+        if (filtered.length === 0) {
+          bodyChildren.push(
+            el("div", {
+              key: "empty-tasks",
+              className: "empty-state",
+              text: snapshot.tasks.length === 0 ? "Team task board is empty." : "No tasks in this filter.",
+            }),
+          );
+        } else {
+          for (const { task, leaseLabel } of filtered) {
+            const st = taskBadge(task);
+            bodyChildren.push(
+              el("div", { key: `task:${task.id}`, className: `card${task.status === "in_progress" ? " is-selected" : ""}` }, [
+                el("div", { className: "row" }, [
+                  el("div", { className: "row-wrap" }, [
+                    el("span", { className: "mono dim", text: task.id }),
+                    el("strong", { text: task.title }),
+                  ]),
+                  el("div", { className: "row-wrap" }, [
+                    el("span", { className: "badge", text: task.priority }),
+                    el("span", { className: `badge ${st.cls}`, text: st.text }),
+                  ]),
+                ]),
+                task.description ? el("div", { className: "muted", text: task.description }) : null,
+                el("div", { className: "row" }, [
+                  el("div", { className: "row-wrap muted mono" }, [
+                    task.owner && el("span", { text: `@${task.owner}` }),
+                    leaseLabel !== null &&
+                      el("span", {
+                        text: `lease ${leaseLabel}`,
+                      }),
+                    task.unresolved_blockers.length > 0 &&
+                      el("span", { text: `waiting: ${task.unresolved_blockers.join(", ")}` }),
+                    task.blocks.length > 0 &&
+                      el("span", { text: `unblocks: ${task.blocks.join(", ")}` }),
+                  ]),
+                  canRelease &&
+                    task.status === "in_progress" &&
+                    el("button", {
+                      key: `release:${task.id}`,
+                      className: "btn btn-sm",
+                      type: "button",
+                      disabled: mutating,
+                      text: "Release lease",
+                      onClick: () => void releaseLease(task),
+                    }),
+                ]),
+                task.result &&
+                  el("div", { className: "code-box", text: `Result: ${task.result}` }),
+                task.notes.length > 0 &&
+                  el(
+                    "div",
+                    { className: "muted" },
+                    task.notes.slice(-3).map((n) =>
+                      el("div", {
+                        className: "mono",
+                        text: `[${n.author}] ${n.text}`,
+                      }),
+                    ),
+                  ),
+              ]),
+            );
+          }
+        }
+      }
+
+      return bodyChildren;
+    });
   };
 
-  const refresh = async (): Promise<void> => {
+  refresh = async (): Promise<void> => {
     if (ctx.signal.aborted || loading) return;
     loading = true;
-    render();
+    renderHeader();
     try {
       const next = await callPanelMethod<TeamBoardSnapshot>(ctx, "team.snapshot", {});
       if (ctx.signal.aborted) return;
@@ -309,7 +354,7 @@ export async function mountTeamPanel(ctx: MarePanelContext) {
 
   return () => {
     disposeLifecycle();
-    clear(root);
+    shell.dispose();
   };
 }
 

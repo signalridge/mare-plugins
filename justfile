@@ -11,6 +11,8 @@ lint:
     python3 tests/test_lua_typecheck.py
     python3 scripts/lua_typecheck.py
     bun run verify:panels
+    test -x node_modules/.bin/tsc || bun install --frozen-lockfile
+    bun run typecheck:panels
     bun test tests/web_panels.test.ts
 
 typecheck *args:
@@ -33,6 +35,8 @@ test:
     python3 tests/test_lua_api_rules.py
     python3 scripts/lua_api_rules.py
     bun run verify:panels
+    test -x node_modules/.bin/tsc || bun install --frozen-lockfile
+    bun run typecheck:panels
     bun test tests/web_panels.test.ts
     ./tests/run-specs.sh
     ./tests/run-e2e-step.sh ./tests/e2e-todo.sh

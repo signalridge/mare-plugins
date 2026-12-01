@@ -19,7 +19,7 @@ build_manifest = "web-build.json"
 [[web.panels]]
 panel_id = "checklist"
 title = "Todos"
-icon = "checklist"
+icon = "list"
 slot = "inspector"
 entry = "index.html"
 scope = "session"

@@ -62,7 +62,7 @@ function Schedule:run(request, options) end
 ---@return table
 function Schedule:delivery_limits() end
 
----@return { loop_tasks: table[], durable: table, limits: table, now_ms: integer } Raises structured error (`schedule.schedule_unavailable`).
+---@return { loop_tasks: table[], durable: table, limits: table, now_ms: integer, truncated?: boolean } Raises structured error (`schedule.schedule_unavailable`).
 function Schedule:snapshot() end
 
 ---@async

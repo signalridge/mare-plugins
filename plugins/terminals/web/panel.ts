@@ -1,6 +1,6 @@
 import {
   callPanelMethod,
-  clear,
+  createPanelShell,
   el,
   formatError,
   hasPanelMethod,
@@ -68,11 +68,19 @@ export async function mountTerminalsPanel(ctx: MarePanelContext) {
   let snapshot: TerminalsSnapshot = { sessions: [], backends: [], max_sessions: 4 };
   let selectedId: string | null = null;
   let inspected: TerminalInspectPage | null = null;
+  let inspectSeq = 0;
   let notice: string | null = null;
   let refreshError: string | null = null;
+  let detailError: string | null = null;
   let actionError: string | null = null;
   let loading = false;
   let signalling = false;
+
+  let refresh!: () => Promise<void>;
+  const shell = createPanelShell(root, {
+    title: "Terminals",
+    onRefresh: () => void refresh(),
+  });
 
   const canInspect = hasPanelMethod(ctx, "terminals.inspect");
   const canSignal = hasPanelMethod(ctx, "terminals.signal");
@@ -105,211 +113,267 @@ export async function mountTerminalsPanel(ctx: MarePanelContext) {
   };
 
   const selectTerminal = async (terminalId: string): Promise<void> => {
+    const reqSeq = ++inspectSeq;
     selectedId = terminalId;
-    actionError = null;
+    detailError = null;
     const target = (snapshot.sessions ?? []).find((s) => s.session_id === terminalId) ?? null;
-    if (canInspect && target && !target.retired) {
-      try {
-        inspected = await callPanelMethod<TerminalInspectPage>(ctx, "terminals.inspect", {
-          terminal_id: terminalId,
-          offset: 0,
-          count: 150,
-        });
-      } catch (err) {
-        if (!ctx.signal.aborted) {
-          actionError = formatError(err);
-        }
-      }
-    } else {
+    if (!canInspect || !target || target.retired) {
       inspected = null;
+      render();
+      return;
+    }
+    render();
+    try {
+      const page = await callPanelMethod<TerminalInspectPage>(ctx, "terminals.inspect", {
+        terminal_id: terminalId,
+        offset: 0,
+        count: 150,
+      });
+      if (ctx.signal.aborted || reqSeq !== inspectSeq || selectedId !== terminalId) {
+        return;
+      }
+      inspected = page;
+      detailError = null;
+    } catch (err) {
+      if (ctx.signal.aborted || reqSeq !== inspectSeq || selectedId !== terminalId) {
+        return;
+      }
+      detailError = formatError(err);
     }
     if (!ctx.signal.aborted) render();
   };
 
-  const render = (): void => {
-    clear(root);
+  const resolveSelected = (sessions: TerminalSession[]): TerminalSession | null =>
+    sessions.find((s) => s.session_id === selectedId) ??
+    sessions.find((s) => !s.retired) ??
+    sessions[0] ??
+    null;
+
+  const renderHeader = (): void => {
     const sessions = snapshot.sessions ?? [];
-    const selected =
-      sessions.find((s) => s.session_id === selectedId) ??
-      sessions.find((s) => !s.retired) ??
-      sessions[0] ??
-      null;
     const subtitle = `${sessions.length}/${snapshot.max_sessions} active · backends: ${
       snapshot.backends.join(", ") || "none"
     }`;
+    shell.setHeader(subtitle, loading);
+  };
 
-    const bodyChildren: Array<Node | null> = [];
-    if (actionError) {
-      bodyChildren.push(
-        el("div", { className: "error-banner row" }, [
-          el("span", { text: actionError }),
-          el("button", {
-            className: "btn btn-sm",
-            type: "button",
-            text: "Dismiss",
-            onClick: () => {
-              actionError = null;
-              render();
-            },
-          }),
-        ]),
-      );
-    }
-    if (refreshError) {
-      bodyChildren.push(el("div", { className: "error-banner", text: refreshError }));
-    }
-    if (notice) {
-      bodyChildren.push(el("div", { className: "card muted", text: notice }));
-    }
+  const render = (): void => {
+    renderHeader();
+    const sessions = snapshot.sessions ?? [];
+    const selected = resolveSelected(sessions);
+    const activeInspected =
+      selected && inspected && inspected.session_id === selected.session_id ? inspected : null;
+    const bodyKey = JSON.stringify({
+      snapshot,
+      selectedId: selected?.session_id ?? null,
+      inspected: activeInspected,
+      notice,
+      refreshError,
+      detailError,
+      actionError,
+      signalling,
+    });
 
-    if (sessions.length === 0) {
-      bodyChildren.push(
-        el("div", {
-          className: "empty-state",
-          text: "No active or background PTY terminal sessions.",
-        }),
-      );
-    } else {
-      for (const s of sessions) {
-        const isSel = selected?.session_id === s.session_id;
+    shell.renderBody(bodyKey, () => {
+      const bodyChildren: Array<Node | null> = [];
+      if (actionError) {
         bodyChildren.push(
-          el("div", { className: `card${isSel ? " is-selected" : ""}` }, [
-            el("div", { className: "row" }, [
-              el("div", { className: "row-wrap" }, [
-                el("strong", { className: "mono", text: s.name || s.session_id }),
-                el("span", { className: "badge mono", text: s.type }),
-                s.job_id && el("span", { className: "badge badge-info mono", text: `job:${s.job_id}` }),
-                s.alternate_screen && el("span", { className: "badge", text: "alt-screen" }),
-              ]),
-              el("span", {
-                className: `badge ${terminalBadge(s.status, s.stop_unconfirmed)}`,
-                text: s.stop_unconfirmed ? "stop_unconfirmed" : s.status,
-              }),
-            ]),
-            el("div", { className: "row" }, [
-              el("div", { className: "row-wrap muted mono" }, [
-                el("span", { text: `id:${s.session_id}` }),
-                s.pid != null && el("span", { text: `pid:${s.pid}` }),
-                s.command_exit_code != null && el("span", { text: `cmd_exit:${s.command_exit_code}` }),
-                s.exit_code != null && el("span", { text: `exit:${s.exit_code}` }),
-              ]),
-              canInspect &&
-                !s.retired &&
-                el("button", {
-                  className: "btn btn-sm",
-                  type: "button",
-                  text: isSel ? "Inspecting" : "Inspect",
-                  onClick: () => void selectTerminal(s.session_id),
-                }),
-            ]),
-            s.cleanup_error && el("div", { className: "error-banner", text: s.cleanup_error }),
+          el("div", { key: "action-error", className: "error-banner row" }, [
+            el("span", { text: actionError }),
+            el("button", {
+              key: "action-error-dismiss",
+              className: "btn btn-sm",
+              type: "button",
+              text: "Dismiss",
+              onClick: () => {
+                actionError = null;
+                render();
+              },
+            }),
           ]),
         );
       }
+      if (detailError) {
+        bodyChildren.push(
+          el("div", { key: "detail-error", className: "error-banner row" }, [
+            el("span", { text: detailError }),
+            el("button", {
+              key: "detail-error-dismiss",
+              className: "btn btn-sm",
+              type: "button",
+              text: "Dismiss",
+              onClick: () => {
+                detailError = null;
+                render();
+              },
+            }),
+          ]),
+        );
+      }
+      if (refreshError) {
+        bodyChildren.push(el("div", { key: "refresh-error", className: "error-banner", text: refreshError }));
+      }
+      if (notice) {
+        bodyChildren.push(el("div", { key: "notice", className: "card muted", text: notice }));
+      }
 
-      if (selected) {
-        const outputText =
-          inspected && inspected.session_id === selected.session_id
-            ? inspected.text
-            : selected.screen ?? "";
-        const lineMeta =
-          inspected && inspected.session_id === selected.session_id
-            ? `lines ${inspected.line_begin}..${inspected.line_end} of ${inspected.total_lines}${
-                inspected.truncated ? " (truncated)" : ""
+      if (sessions.length === 0) {
+        bodyChildren.push(
+          el("div", {
+            key: "empty-sessions",
+            className: "empty-state",
+            text: "No active or background PTY terminal sessions.",
+          }),
+        );
+      } else {
+        for (const s of sessions) {
+          const isSel = selected?.session_id === s.session_id;
+          bodyChildren.push(
+            el("div", { key: `session:${s.session_id}`, className: `card${isSel ? " is-selected" : ""}` }, [
+              el("div", { className: "row" }, [
+                el("div", { className: "row-wrap" }, [
+                  el("strong", { className: "mono", text: s.name || s.session_id }),
+                  el("span", { className: "badge mono", text: s.type }),
+                  s.job_id && el("span", { className: "badge badge-info mono", text: `job:${s.job_id}` }),
+                  s.alternate_screen && el("span", { className: "badge", text: "alt-screen" }),
+                ]),
+                el("span", {
+                  className: `badge ${terminalBadge(s.status, s.stop_unconfirmed)}`,
+                  text: s.stop_unconfirmed ? "stop_unconfirmed" : s.status,
+                }),
+              ]),
+              el("div", { className: "row" }, [
+                el("div", { className: "row-wrap muted mono" }, [
+                  el("span", { text: `id:${s.session_id}` }),
+                  s.pid != null && el("span", { text: `pid:${s.pid}` }),
+                  s.command_exit_code != null && el("span", { text: `cmd_exit:${s.command_exit_code}` }),
+                  s.exit_code != null && el("span", { text: `exit:${s.exit_code}` }),
+                ]),
+                canInspect &&
+                  !s.retired &&
+                  el("button", {
+                    key: `inspect:${s.session_id}`,
+                    className: "btn btn-sm",
+                    type: "button",
+                    text: isSel ? "Inspecting" : "Inspect",
+                    onClick: () => void selectTerminal(s.session_id),
+                  }),
+              ]),
+              s.cleanup_error && el("div", { className: "error-banner", text: s.cleanup_error }),
+            ]),
+          );
+        }
+
+        if (selected) {
+          const outputText = activeInspected ? activeInspected.text : selected.screen ?? "";
+          const lineMeta = activeInspected
+            ? `lines ${activeInspected.line_begin}..${activeInspected.line_end} of ${activeInspected.total_lines}${
+                activeInspected.truncated ? " (truncated)" : ""
               }`
             : selected.retired
               ? "viewport snapshot (retired)"
               : "viewport snapshot";
 
-        bodyChildren.push(
-          el("div", { className: "card" }, [
-            el("div", { className: "row" }, [
-              el("span", { className: "section-label", text: `Output · ${selected.name || selected.session_id}` }),
-              el("span", { className: "mono dim", text: lineMeta }),
-            ]),
-            el("pre", {
-              className: "code-box",
-              text: outputText || "(no terminal output yet)",
-            }),
-            canSignal &&
-              !selected.retired &&
-              selected.status === "running" &&
-              el("div", { className: "row-wrap" }, [
-                el("button", {
-                  className: "btn btn-sm btn-accent",
-                  type: "button",
-                  disabled: signalling,
-                  text: "SIGINT (^C)",
-                  onClick: () => void sendSignal(selected.session_id, "SIGINT"),
-                }),
-                el("button", {
-                  className: "btn btn-sm btn-danger",
-                  type: "button",
-                  disabled: signalling,
-                  text: "SIGTERM",
-                  onClick: () => void sendSignal(selected.session_id, "SIGTERM"),
-                }),
-                el("button", {
-                  className: "btn btn-sm",
-                  type: "button",
-                  disabled: signalling,
-                  text: "SIGHUP",
-                  onClick: () => void sendSignal(selected.session_id, "SIGHUP"),
-                }),
+          bodyChildren.push(
+            el("div", { key: `output-card:${selected.session_id}`, className: "card" }, [
+              el("div", { className: "row" }, [
+                el("span", { className: "section-label", text: `Output · ${selected.name || selected.session_id}` }),
+                el("span", { className: "mono dim", text: lineMeta }),
               ]),
-          ]),
-        );
+              el("pre", {
+                key: `output:${selected.session_id}`,
+                className: "code-box",
+                text: outputText || "(no terminal output yet)",
+              }),
+              canSignal &&
+                !selected.retired &&
+                selected.status === "running" &&
+                el("div", { key: `signals:${selected.session_id}`, className: "row-wrap" }, [
+                  el("button", {
+                    key: `sig:${selected.session_id}:SIGINT`,
+                    className: "btn btn-sm btn-accent",
+                    type: "button",
+                    disabled: signalling,
+                    text: "SIGINT (^C)",
+                    onClick: () => void sendSignal(selected.session_id, "SIGINT"),
+                  }),
+                  el("button", {
+                    key: `sig:${selected.session_id}:SIGTERM`,
+                    className: "btn btn-sm btn-danger",
+                    type: "button",
+                    disabled: signalling,
+                    text: "SIGTERM",
+                    onClick: () => void sendSignal(selected.session_id, "SIGTERM"),
+                  }),
+                  el("button", {
+                    key: `sig:${selected.session_id}:SIGHUP`,
+                    className: "btn btn-sm",
+                    type: "button",
+                    disabled: signalling,
+                    text: "SIGHUP",
+                    onClick: () => void sendSignal(selected.session_id, "SIGHUP"),
+                  }),
+                ]),
+            ]),
+          );
+        }
       }
-    }
 
-    root.appendChild(
-      el("div", { className: "panel-shell" }, [
-        el("div", { className: "panel-header" }, [
-          el("div", { className: "panel-title-wrap" }, [
-            el("div", { className: "panel-title", text: "Terminals" }),
-            el("div", { className: "panel-subtitle tabular", text: subtitle }),
-          ]),
-          el("div", { className: "panel-actions" }, [
-            el("button", {
-              className: "btn",
-              type: "button",
-              disabled: loading,
-              text: loading ? "Refreshing…" : "Refresh",
-              onClick: () => void refresh(),
-            }),
-          ]),
-        ]),
-        el("div", { className: "panel-body" }, bodyChildren),
-      ]),
-    );
+      return bodyChildren;
+    });
   };
 
-  const refresh = async (): Promise<void> => {
+  refresh = async (): Promise<void> => {
     if (ctx.signal.aborted || loading) return;
     loading = true;
-    render();
+    renderHeader();
     try {
-      const next = await callPanelMethod<TerminalsSnapshot>(ctx, "terminals.snapshot", {});
+      let next: TerminalsSnapshot;
+      try {
+        next = await callPanelMethod<TerminalsSnapshot>(ctx, "terminals.snapshot", {});
+      } catch (err) {
+        if (ctx.signal.aborted) return;
+        refreshError = formatError(err);
+        return;
+      }
       if (ctx.signal.aborted) return;
       snapshot = next;
+      refreshError = null;
+
       const sessions = next.sessions ?? [];
       if (!selectedId || !sessions.some((s) => s.session_id === selectedId)) {
-        selectedId = sessions.find((s) => !s.retired)?.session_id ?? sessions[0]?.session_id ?? null;
+        const fallbackId = sessions.find((s) => !s.retired)?.session_id ?? sessions[0]?.session_id ?? null;
+        if (fallbackId !== selectedId) {
+          inspectSeq += 1;
+          selectedId = fallbackId;
+          inspected = null;
+          detailError = null;
+        }
       }
       const selectedSession = sessions.find((s) => s.session_id === selectedId) ?? null;
       if (selectedSession && canInspect && !selectedSession.retired) {
-        inspected = await callPanelMethod<TerminalInspectPage>(ctx, "terminals.inspect", {
-          terminal_id: selectedSession.session_id,
-          offset: 0,
-          count: 150,
-        });
-      } else {
+        const targetId = selectedSession.session_id;
+        const reqSeq = ++inspectSeq;
+        try {
+          const page = await callPanelMethod<TerminalInspectPage>(ctx, "terminals.inspect", {
+            terminal_id: targetId,
+            offset: 0,
+            count: 150,
+          });
+          if (!ctx.signal.aborted && reqSeq === inspectSeq && selectedId === targetId) {
+            inspected = page;
+            detailError = null;
+          }
+        } catch (err) {
+          if (!ctx.signal.aborted && reqSeq === inspectSeq && selectedId === targetId) {
+            detailError = formatError(err);
+          }
+        }
+      } else if (!selectedSession || selectedSession.retired) {
+        inspectSeq += 1;
         inspected = null;
+        detailError = null;
       }
-      refreshError = null;
-    } catch (err) {
-      if (ctx.signal.aborted) return;
-      refreshError = formatError(err);
     } finally {
       loading = false;
       if (!ctx.signal.aborted) render();
@@ -321,7 +385,7 @@ export async function mountTerminalsPanel(ctx: MarePanelContext) {
 
   return () => {
     disposeLifecycle();
-    clear(root);
+    shell.dispose();
   };
 }
 

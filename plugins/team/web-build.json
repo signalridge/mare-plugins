@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "plugin": "team",
-  "dist_digest": "sha256:43e3903b3c173adfb6275759524945a7370a77333036149c836e9c639f1a2728",
+  "dist_digest": "sha256:da51bbf7ef88b4f3e3582cc809deba175ff72ed96c4f84aeb0297fdd5cf25afe",
   "files": [
     {
       "path": "index.html",
-      "size": 28023,
-      "sha256": "sha256:daa3b60b422a538c9bfcb6593f48aba1d99e41becfd69842c8d468bd5142ae6a"
+      "size": 32019,
+      "sha256": "sha256:6f36d8d646d5ce11f6bfe27a902ee6cc1675e4e7094ab0d11016a3ec6b21d044"
     }
   ]
 }

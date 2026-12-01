@@ -73,7 +73,7 @@ jobs:
                       mare_file.write_text(f"{tag}\n", encoding="utf-8")
                       print(f"Updated .mare-version -> {tag}")
 
-          # 2. Update .github/ci-tools.json (StyLua + ast-grep + lua-language-server).
+          # 2. Update .github/ci-tools.json (StyLua + Bun + ast-grep + lua-language-server).
           tools_file = pathlib.Path(".github/ci-tools.json")
           tools = json.loads(tools_file.read_text(encoding="utf-8"))
           changed = False
@@ -85,6 +85,14 @@ jobs:
                   tools["stylua"] = ver
                   changed = True
                   print(f"Updated stylua -> {ver}")
+
+          bun_rel = fetch_json("https://api.github.com/repos/oven-sh/bun/releases/latest")
+          if bun_rel and not bun_rel.get("draft") and not bun_rel.get("prerelease"):
+              ver = re.sub(r"^(?:bun-)?v", "", str(bun_rel.get("tag_name", "")).strip())
+              if re.fullmatch(r"\d+\.\d+\.\d+", ver) and ver != tools.get("bun"):
+                  tools["bun"] = ver
+                  changed = True
+                  print(f"Updated bun -> {ver}")
 
           ag_rel = fetch_json("https://api.github.com/repos/ast-grep/ast-grep/releases/latest")
           if ag_rel and not ag_rel.get("draft") and not ag_rel.get("prerelease"):

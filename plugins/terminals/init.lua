@@ -279,13 +279,54 @@ return {
 		local backends = require("terminal.backends")(ctx, cfg)
 		local registry = require("terminal.registry")(ctx, cfg, backends)
 		local lib = require("mare_lib")
+		local PANEL_MAX_PAYLOAD_BYTES = 512 * 1024
+		local PANEL_MAX_INSPECT_BYTES = 256 * 1024
+		local PANEL_MAX_SCREEN_BYTES = 32 * 1024
+		local function encoded_size(val)
+			local ok_enc, encoded = pcall(mare.json.encode_strict, val)
+			if ok_enc and type(encoded) == "string" then
+				return #encoded
+			end
+			return PANEL_MAX_PAYLOAD_BYTES + 1
+		end
+		local function clip_utf8(s, max_bytes, keep)
+			if type(s) ~= "string" then
+				return s, false
+			end
+			if type(lib.truncate_utf8) == "function" then
+				return lib.truncate_utf8(s, { max_bytes = max_bytes, keep = keep or "tail" })
+			end
+			if #s <= max_bytes then
+				return s, false
+			end
+			return s:sub(1, max_bytes), true
+		end
 		backends.bind_session({
 			snapshot = function()
-				return {
-					sessions = registry:list(),
+				local sessions = registry:list(PANEL_MAX_SCREEN_BYTES)
+				local payload = {
+					sessions = sessions,
 					backends = backends.names(),
 					max_sessions = cfg.max_sessions,
 				}
+				if encoded_size(payload) > PANEL_MAX_PAYLOAD_BYTES and #sessions > 0 then
+					local per_cap = math.max(1024, math.floor((PANEL_MAX_PAYLOAD_BYTES - 16384) / #sessions))
+					for _, s in ipairs(sessions) do
+						if type(s.screen) == "string" and #s.screen > per_cap then
+							s.screen = clip_utf8(s.screen, per_cap, "tail")
+							s.view_truncated = true
+						end
+					end
+					if encoded_size(payload) > PANEL_MAX_PAYLOAD_BYTES then
+						for _, s in ipairs(sessions) do
+							if type(s.screen) == "string" and #s.screen > 0 then
+								s.screen = ""
+								s.view_truncated = true
+							end
+						end
+					end
+				end
+				return payload
 			end,
 			inspect = function(session_id, offset, count)
 				local ok_get, r = pcall(registry.get, registry, session_id)
@@ -299,16 +340,34 @@ return {
 				local page = r.pty:page({
 					offset = off,
 					count = cnt,
-					max_bytes = cfg.read_max_bytes,
+					max_bytes = math.min(cfg.read_max_bytes, PANEL_MAX_INSPECT_BYTES),
 				})
-				local snap = registry:snapshot(r)
+				local snap = registry:snapshot(r, PANEL_MAX_SCREEN_BYTES)
 				page.session_id = r.id
 				page.status = snap.status
 				page.screen = snap.screen
+				page.view_truncated = snap.view_truncated
 				page.alternate_screen = snap.alternate_screen
 				page.command_exit_code = snap.command_exit_code
 				page.read_error = r.read_error
-				page.session = snap
+				local total = encoded_size(page)
+				if total > PANEL_MAX_PAYLOAD_BYTES then
+					local keep_mode = off == 0 and "tail" or "head"
+					if type(page.screen) == "string" and #page.screen > 8192 then
+						page.screen = clip_utf8(page.screen, 8192, "tail")
+						page.view_truncated = true
+						total = encoded_size(page)
+					end
+					if total > PANEL_MAX_PAYLOAD_BYTES and type(page.text) == "string" and #page.text > 0 then
+						local excess = total - PANEL_MAX_PAYLOAD_BYTES + 1024
+						local target_bytes = math.max(1024, #page.text - excess)
+						page.text = clip_utf8(page.text, target_bytes, keep_mode)
+						page.truncated = true
+						if encoded_size(page) > PANEL_MAX_PAYLOAD_BYTES then
+							page.text = clip_utf8(page.text, math.max(256, math.floor(target_bytes / 4)), keep_mode)
+						end
+					end
+				end
 				return page
 			end,
 			signal = function(session_id, sig)

@@ -19,7 +19,7 @@ build_manifest = "web-build.json"
 [[web.panels]]
 panel_id = "runs"
 title = "Workflows"
-icon = "workflow"
+icon = "activity"
 slot = "inspector"
 entry = "index.html"
 scope = "session"

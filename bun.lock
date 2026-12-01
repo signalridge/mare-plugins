@@ -1,0 +1,24 @@
+{
+  "lockfileVersion": 2,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "mare-plugins-web-panels",
+      "dependencies": {
+        "@mare-web/panel-sdk": "workspace:*",
+      },
+      "devDependencies": {
+        "typescript": "5.9.3",
+      },
+    },
+    "packages/panel-sdk": {
+      "name": "@mare-web/panel-sdk",
+      "version": "0.1.0",
+    },
+  },
+  "packages": {
+    "@mare-web/panel-sdk": ["@mare-web/panel-sdk@workspace:packages/panel-sdk"],
+
+    "typescript": ["typescript@5.9.3", "", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw=="],
+  }
+}

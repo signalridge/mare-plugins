@@ -629,60 +629,128 @@ function M.create(ctx, svc)
 		return out
 	end
 
+	local function slice_tail(arr, start_idx)
+		local out = json_array({})
+		for i = start_idx, #arr do
+			out[#out + 1] = arr[i]
+		end
+		return out
+	end
+
 	local function shrink_run_to_fit(run_out, max_bytes, container)
 		local target = container or run_out
-		local clipped_phase_meta = false
-		while encoded_size(target) > max_bytes do
-			if #run_out.logs > 0 then
-				table.remove(run_out.logs, 1)
-				run_out.truncated = true
-			elseif #run_out.agents > 0 then
-				table.remove(run_out.agents, 1)
-				run_out.truncated = true
-			elseif not clipped_phase_meta and #run_out.phases > 0 then
-				clipped_phase_meta = true
-				for _, p in ipairs(run_out.phases) do
-					if type(p.detail) == "string" and #p.detail > 128 then
-						p.detail = clip_utf8_bytes(p.detail, 128)
-					end
-					if type(p.title) == "string" and #p.title > 128 then
-						p.title = clip_utf8_bytes(p.title, 128)
-					end
-					if type(p.provider) == "string" and #p.provider > 64 then
-						p.provider = clip_utf8_bytes(p.provider, 64)
-					end
-					if type(p.model) == "string" and #p.model > 64 then
-						p.model = clip_utf8_bytes(p.model, 64)
-					end
+		if encoded_size(target) <= max_bytes then
+			return
+		end
+
+		run_out.truncated = true
+		if container and container ~= run_out then
+			container.truncated = true
+		end
+
+		local orig_logs = run_out.logs
+		local orig_agents = run_out.agents
+		local orig_phases = run_out.phases
+
+		local log_costs, logs_bytes = {}, 0
+		for i, item in ipairs(orig_logs) do
+			local c = encoded_size(item) + 1
+			log_costs[i] = c
+			logs_bytes = logs_bytes + c
+		end
+		local agent_costs, agents_bytes = {}, 0
+		for i, item in ipairs(orig_agents) do
+			local c = encoded_size(item) + 1
+			agent_costs[i] = c
+			agents_bytes = agents_bytes + c
+		end
+		local phase_costs, phases_bytes = {}, 0
+		for i, item in ipairs(orig_phases) do
+			local c = encoded_size(item) + 1
+			phase_costs[i] = c
+			phases_bytes = phases_bytes + c
+		end
+
+		run_out.logs = json_array({})
+		run_out.agents = json_array({})
+		run_out.phases = json_array({})
+		local skeleton_bytes = encoded_size(target)
+		local est_total = skeleton_bytes + logs_bytes + agents_bytes + phases_bytes
+
+		local log_start = 1
+		while log_start <= #orig_logs and est_total > max_bytes do
+			est_total = est_total - log_costs[log_start]
+			log_start = log_start + 1
+		end
+
+		local agent_start = 1
+		while agent_start <= #orig_agents and est_total > max_bytes do
+			est_total = est_total - agent_costs[agent_start]
+			agent_start = agent_start + 1
+		end
+
+		local phase_start = 1
+		if est_total > max_bytes and #orig_phases > 0 then
+			local new_phases_bytes = 0
+			for i, p in ipairs(orig_phases) do
+				if type(p.detail) == "string" and #p.detail > 128 then
+					p.detail = clip_utf8_bytes(p.detail, 128)
 				end
-				run_out.truncated = true
-			elseif #run_out.phases > 0 then
-				table.remove(run_out.phases, 1)
-				run_out.truncated = true
-			elseif type(run_out.description) == "string" and #run_out.description > 128 then
-				run_out.description = clip_utf8_bytes(run_out.description, 128)
-				run_out.truncated = true
-			elseif type(run_out.error) == "string" and #run_out.error > 128 then
-				run_out.error = clip_utf8_bytes(run_out.error, 128)
-				run_out.truncated = true
-			elseif type(run_out.name) == "string" and #run_out.name > 128 then
-				run_out.name = clip_utf8_bytes(run_out.name, 128)
-				run_out.truncated = true
-			elseif type(run_out.current_phase) == "string" and #run_out.current_phase > 128 then
-				run_out.current_phase = clip_utf8_bytes(run_out.current_phase, 128)
-				run_out.truncated = true
-			elseif type(run_out.run_id) == "string" and #run_out.run_id > 128 then
-				local orig_id = run_out.run_id
-				local short_id = unique_bounded_run_id(orig_id)
-				run_out.run_id = short_id
-				run_out.truncated = true
-			elseif type(run_out.status) == "string" and #run_out.status > 64 then
-				run_out.status = clip_utf8_bytes(run_out.status, 64)
-				run_out.truncated = true
-			else
-				break
+				if type(p.title) == "string" and #p.title > 128 then
+					p.title = clip_utf8_bytes(p.title, 128)
+				end
+				if type(p.provider) == "string" and #p.provider > 64 then
+					p.provider = clip_utf8_bytes(p.provider, 64)
+				end
+				if type(p.model) == "string" and #p.model > 64 then
+					p.model = clip_utf8_bytes(p.model, 64)
+				end
+				local c = encoded_size(p) + 1
+				phase_costs[i] = c
+				new_phases_bytes = new_phases_bytes + c
+			end
+			est_total = est_total - phases_bytes + new_phases_bytes
+			while phase_start <= #orig_phases and est_total > max_bytes do
+				est_total = est_total - phase_costs[phase_start]
+				phase_start = phase_start + 1
 			end
 		end
+
+		if est_total > max_bytes then
+			local clipped_scalar = false
+			if type(run_out.description) == "string" and #run_out.description > 128 then
+				run_out.description = clip_utf8_bytes(run_out.description, 128)
+				clipped_scalar = true
+			end
+			if type(run_out.error) == "string" and #run_out.error > 128 then
+				run_out.error = clip_utf8_bytes(run_out.error, 128)
+				clipped_scalar = true
+			end
+			if type(run_out.name) == "string" and #run_out.name > 128 then
+				run_out.name = clip_utf8_bytes(run_out.name, 128)
+				clipped_scalar = true
+			end
+			if type(run_out.current_phase) == "string" and #run_out.current_phase > 128 then
+				run_out.current_phase = clip_utf8_bytes(run_out.current_phase, 128)
+				clipped_scalar = true
+			end
+			if type(run_out.run_id) == "string" and #run_out.run_id > 128 then
+				run_out.run_id = unique_bounded_run_id(run_out.run_id)
+				clipped_scalar = true
+			end
+			if type(run_out.status) == "string" and #run_out.status > 64 then
+				run_out.status = clip_utf8_bytes(run_out.status, 64)
+				clipped_scalar = true
+			end
+			if clipped_scalar then
+				skeleton_bytes = encoded_size(target)
+			end
+		end
+
+		run_out.logs = slice_tail(orig_logs, log_start)
+		run_out.agents = slice_tail(orig_agents, agent_start)
+		run_out.phases = slice_tail(orig_phases, phase_start)
+
 		if encoded_size(target) > max_bytes then
 			local safe_id = sanitize_utf8(unique_bounded_run_id(tostring(run_out.run_id or "run")))
 			if #safe_id > 128 then
@@ -756,23 +824,37 @@ function M.create(ctx, svc)
 		if snapshot_truncated then
 			payload.truncated = true
 		end
-		if
-			encoded_size(payload) > MAX_PAYLOAD_BYTES
-			and type(payload.tool_name) == "string"
-			and #payload.tool_name > 128
-		then
+		if encoded_size(payload) <= MAX_PAYLOAD_BYTES then
+			return payload
+		end
+		payload.truncated = true
+		if type(payload.tool_name) == "string" and #payload.tool_name > 128 then
 			payload.tool_name = clip_utf8_bytes(payload.tool_name, 128)
-			payload.truncated = true
 		end
-		while #runs_out > 1 and encoded_size(payload) > MAX_PAYLOAD_BYTES do
-			table.remove(runs_out, 1)
-			payload.truncated = true
-		end
-		if #runs_out == 1 and encoded_size(payload) > MAX_PAYLOAD_BYTES then
-			payload.truncated = true
-			shrink_run_to_fit(runs_out[1], MAX_PAYLOAD_BYTES, payload)
-			if encoded_size(payload) > MAX_PAYLOAD_BYTES then
-				table.remove(runs_out, 1)
+		if #runs_out > 0 then
+			local run_costs = {}
+			for i, r in ipairs(runs_out) do
+				run_costs[i] = encoded_size(r) + 1
+			end
+			payload.runs = json_array({})
+			local env_bytes = encoded_size(payload)
+			local keep_start = #runs_out + 1
+			local acc = env_bytes
+			for i = #runs_out, 1, -1 do
+				if acc + run_costs[i] <= MAX_PAYLOAD_BYTES or keep_start > #runs_out then
+					acc = acc + run_costs[i]
+					keep_start = i
+				else
+					break
+				end
+			end
+			local kept_runs = slice_tail(runs_out, keep_start)
+			payload.runs = kept_runs
+			if #kept_runs == 1 and acc > MAX_PAYLOAD_BYTES then
+				shrink_run_to_fit(kept_runs[1], MAX_PAYLOAD_BYTES, payload)
+				if encoded_size(payload) > MAX_PAYLOAD_BYTES then
+					payload.runs = json_array({})
+				end
 			end
 		end
 		return payload

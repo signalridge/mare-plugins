@@ -48,6 +48,7 @@
 ---@class mare.TeamBoardSnapshot: mare.TeamSnapshot
 ---@field members mare.TeamMemberSummary[]
 ---@field now_ms integer
+---@field truncated? boolean
 
 ---@class mare.TeamService
 local TeamService = {}
