@@ -119,7 +119,7 @@ return function(ctx, store, serial, policy, cfg)
 						return
 					end
 				end
-				local prompt = policy.audit
+				local prompt = (M.sync_policy() or policy.audit)
 					.. "\nGoal turn "
 					.. tostring(g.audit_rounds + 1)
 					.. " (audit epoch "
@@ -689,6 +689,23 @@ return function(ctx, store, serial, policy, cfg)
 			M.kick()
 		end
 	end)
+	function M.sync_policy()
+		if
+			cfg
+			and cfg.blocked_after_consecutive_rounds ~= nil
+			and policy.threshold ~= cfg.blocked_after_consecutive_rounds
+		then
+			require("goal.policy").render(cfg.blocked_after_consecutive_rounds, policy)
+		end
+		return policy.audit
+	end
+	local function mark_disposed()
+		M.disposed = true
+		M.stopped = true
+	end
+	ctx:effect(function()
+		return mark_disposed
+	end)
 	ctx:inject({ "plan_mode" }, function(scope)
 		local ok, state = pcall(scope.plan_mode.state, scope.plan_mode)
 		if ok and type(state) == "table" then
@@ -701,12 +718,20 @@ return function(ctx, store, serial, policy, cfg)
 		end
 		scope:effect(function()
 			return function()
+				local lib = require("mare_lib")
+				local ok_pm, pm_svc = false, nil
+				if lib.callable(ctx.get) then
+					ok_pm, pm_svc = pcall(ctx.get, ctx, "plan_mode")
+				end
+				local plan_still_up = ok_pm and pm_svc ~= nil
 				if M.plan then
-					M.plan = true
-					mare.ui.notify(
-						"Goal continuation remains paused because plan_mode was unloaded while active.",
-						"warning"
-					)
+					if not M.disposed and not M.host_shutdown and not plan_still_up then
+						M.plan = true
+						mare.ui.notify(
+							"Goal continuation remains paused because plan_mode was unloaded while active.",
+							"warning"
+						)
+					end
 				else
 					M.plan = false
 				end
@@ -720,8 +745,7 @@ return function(ctx, store, serial, policy, cfg)
 	end)
 	ctx:effect(function()
 		return function()
-			M.disposed = true
-			M.stopped = true
+			mark_disposed()
 			local run = M.run or M.pending_turn
 			if run and run.automatic and store.same(run.owner, store.owner()) then
 				ctx.agent:cancel({ turn_id = run.turn_id, clear_queue = false, reason = "disposed" })

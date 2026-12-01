@@ -301,7 +301,8 @@ function M.make_env(opts)
 			emitted[#emitted + 1] = { name = name, payload = payload }
 		end,
 		on = function(_, name, fn)
-			events[name] = fn
+			events[name] = events[name] or {}
+			events[name][#events[name] + 1] = fn
 		end,
 		effect = function(_, setup)
 			local fn = setup()
@@ -319,6 +320,11 @@ function M.make_env(opts)
 		proc_runs = proc_runs,
 		commands = commands,
 		emitted = emitted,
+		emit_event = function(name, payload)
+			for _, fn in ipairs(events[name] or {}) do
+				fn(payload)
+			end
+		end,
 		notifications = notifications,
 		clipboard_calls = clipboard_calls,
 		set_clipboard_handler = function(fn)

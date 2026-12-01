@@ -1565,4 +1565,189 @@ describe("plan-mode", function()
 		expect.eq(service.state().revision, 1)
 		expect.eq(service.state().entered, true)
 	end)
+
+	it("applies live plan_effort and effort_scope config updates while preserving command overrides", function()
+		local notices = {}
+		mare.ui.notify = function(v)
+			notices[#notices + 1] = v
+		end
+		mare.ui.can_respond = function()
+			return false
+		end
+		local events = {}
+		local command, service
+		local global_efforts, scoped_efforts, active_scope = {}, {}, nil
+		local model = { ref = "faux/echo", context_window = 100000, options = { "low", "medium", "high" } }
+		local mock_llm = {
+			current = function()
+				return model
+			end,
+			effort_options = function(_, m)
+				return m and m.options or nil
+			end,
+			clamp_effort = function(_, m, wanted)
+				if not m or not m.options then
+					return nil
+				end
+				if wanted then
+					for _, opt in ipairs(m.options) do
+						if opt == wanted then
+							return opt
+						end
+					end
+					return nil
+				end
+				if active_scope and scoped_efforts[active_scope] and scoped_efforts[active_scope][m.ref] then
+					return scoped_efforts[active_scope][m.ref]
+				end
+				return global_efforts[m.ref] or "medium"
+			end,
+			effort = function(self)
+				return self:clamp_effort(model)
+			end,
+			set_effort = function(_, level, opts)
+				opts = opts or {}
+				if opts.scope_name then
+					scoped_efforts[opts.scope_name] = scoped_efforts[opts.scope_name] or {}
+					scoped_efforts[opts.scope_name][model.ref] = level
+				end
+				if not opts.scope_name or opts.also_global then
+					global_efforts[model.ref] = level
+				end
+			end,
+			scoped_effort = function(_, scope, m)
+				local target = m or model
+				return target and scoped_efforts[scope] and scoped_efforts[scope][target.ref] or nil
+			end,
+			clear_scope = function(_, scope, m)
+				local target = m or model
+				if target and scoped_efforts[scope] then
+					scoped_efforts[scope][target.ref] = nil
+				end
+			end,
+			active_scope = function()
+				return active_scope
+			end,
+			set_active_scope = function(_, s)
+				active_scope = s
+			end,
+		}
+		local records = {}
+		local l_ctx = {
+			session = {
+				info = function()
+					return { session_id = "s-live-effort", session_epoch = "e1", ephemeral = true, readonly = false }
+				end,
+				list_records = function()
+					return { data = records }
+				end,
+				add_record = function(_, _, value)
+					records[#records + 1] = value
+					return { durable = true }
+				end,
+			},
+			context = { invalidate = function() end, section = function() end },
+			ui = { invalidate = function() end, widget = function() end },
+			commands = {
+				register = function(_, _, def)
+					command = def
+				end,
+			},
+			tools = { register = function() end },
+			agent = {
+				get = function()
+					return { busy = false, queued = 0 }
+				end,
+				register_activity = function() end,
+				notify = function() end,
+				steer = function() end,
+				prompt = function() end,
+			},
+			llm = mock_llm,
+			policy = { voter = function() end },
+			bus = { emit = function() end },
+			on = function(_, name, fn)
+				events[name] = events[name] or {}
+				events[name][#events[name] + 1] = fn
+			end,
+			effect = function(_, setup)
+				setup()
+			end,
+			spawn = spawn,
+			provide = function(_, name, svc)
+				if name == "plan_mode" then
+					service = svc
+				end
+			end,
+		}
+		local function emit_option(key, val)
+			for _, fn in ipairs(events["option/changed"] or {}) do
+				fn({ name = key, value = val })
+			end
+		end
+
+		local cfg = support.default_config(plugin)
+		cfg.plan_effort = "high"
+		cfg.effort_scope = "plan"
+		plugin.apply(l_ctx, cfg)
+
+		command.run("on")
+		expect.eq(service.active(), true)
+		expect.eq(service.effort().scope, "plan")
+		expect.eq(service.effort().configured_effort, "high")
+		expect.eq(mock_llm:active_scope(), "plan")
+		expect.eq(mock_llm:effort(), "high")
+
+		-- Live update to plan_effort while active updates effort, state, and /plan status.
+		cfg.plan_effort = "low"
+		emit_option("plugins.plan-mode.plan_effort", "low")
+		expect.eq(service.effort().configured_effort, "low")
+		expect.eq(service.effort().scoped_effort, "low")
+		expect.eq(mock_llm:effort(), "low")
+		command.run("status")
+		expect.truthy(notices[#notices]:find("effort: low (plan)", 1, true))
+
+		-- Clearing plan_effort at runtime clears the config-applied plan scope.
+		cfg.plan_effort = nil
+		emit_option("plugins.plan-mode.plan_effort", nil)
+		expect.eq(service.effort().configured_effort, nil)
+		expect.eq(service.effort().scoped_effort, nil)
+		expect.eq(mock_llm:active_scope(), nil)
+		expect.eq(mock_llm:effort(), "medium")
+
+		-- Setting plan_effort and switching effort_scope to global applies globally.
+		cfg.plan_effort = "high"
+		emit_option("plugins.plan-mode.plan_effort", "high")
+		expect.eq(mock_llm:active_scope(), "plan")
+		expect.eq(mock_llm:effort(), "high")
+
+		cfg.effort_scope = "global"
+		emit_option("plugins.plan-mode.effort_scope", "global")
+		expect.eq(service.effort().scope, "global")
+		expect.eq(mock_llm:active_scope(), nil)
+		expect.eq(mock_llm:effort(), "high")
+		command.run("off")
+		expect.eq(mock_llm:effort(), "high")
+
+		-- Switching effort_scope back to plan applies plan scope on next activation.
+		cfg.effort_scope = "plan"
+		emit_option("plugins.plan-mode.effort_scope", "plan")
+		expect.eq(service.effort().scope, "plan")
+		command.run("on")
+		expect.eq(mock_llm:active_scope(), "plan")
+		expect.eq(mock_llm:effort(), "high")
+
+		-- Explicit /plan effort and /plan effort scope overrides are preserved across live cfg updates.
+		expect.eq(command.run("effort low"), nil)
+		expect.eq(command.run("effort scope global"), nil)
+		expect.eq(service.effort().scope, "global")
+		expect.eq(mock_llm:effort(), "low")
+
+		cfg.plan_effort = "high"
+		emit_option("plugins.plan-mode.plan_effort", "high")
+		cfg.effort_scope = "plan"
+		emit_option("plugins.plan-mode.effort_scope", "plan")
+		expect.eq(service.effort().scope, "global")
+		expect.eq(mock_llm:effort(), "low")
+	end)
 end)

@@ -214,7 +214,7 @@ return {
 			end
 		end)
 		local runtime = require("goal.runtime")(ctx, store, serial, policy, cfg)
-		require("goal.interface")(ctx, store, runtime, policy)
+		require("goal.interface")(ctx, store, runtime, policy, cfg)
 		runtime.restore()
 		require("goal.service")(ctx, store, runtime)
 		require("goal.activity")(ctx, runtime)

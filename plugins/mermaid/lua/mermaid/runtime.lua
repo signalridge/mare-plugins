@@ -9,6 +9,8 @@ return function(ctx, cfg)
 	local metadata = {}
 	local automatic_enabled = cfg.automatic
 	local presenter_removers = {}
+	local registered_preview = nil
+	local registered_timeout_ms = nil
 	local disposed = false
 	local queue = Queue.new({ max_concurrent = 2, max_waiters = 16 })
 	local viewer
@@ -453,14 +455,18 @@ return function(ctx, cfg)
 		if disposed or #presenter_removers > 0 then
 			return
 		end
+		local preview = cfg.streaming_preview
+		local timeout_ms = cfg.timeout_ms + 10000
 		for _, language in ipairs({ "mermaid", "mmd" }) do
 			presenter_removers[#presenter_removers + 1] = ctx.ui:markdown_presenter(language, {
 				render = present,
-				preview = cfg.streaming_preview,
-				timeout_ms = cfg.timeout_ms + 10000,
+				preview = preview,
+				timeout_ms = timeout_ms,
 				requires_artifact_images = true,
 			})
 		end
+		registered_preview = preview
+		registered_timeout_ms = timeout_ms
 	end
 
 	local function unregister_presenters()
@@ -470,6 +476,25 @@ return function(ctx, cfg)
 			end
 		end
 		presenter_removers = {}
+		registered_preview = nil
+		registered_timeout_ms = nil
+	end
+
+	local function sync_presenters()
+		if disposed or not automatic_enabled then
+			return
+		end
+		local wanted_preview = cfg.streaming_preview
+		local wanted_timeout_ms = cfg.timeout_ms + 10000
+		if
+			#presenter_removers > 0
+			and registered_preview == wanted_preview
+			and registered_timeout_ms == wanted_timeout_ms
+		then
+			return
+		end
+		unregister_presenters()
+		register_presenters()
 	end
 
 	local function set_automatic(enabled, quiet)
@@ -539,6 +564,16 @@ return function(ctx, cfg)
 		metadata_order, metadata = {}, {}
 		viewer:reset_session()
 		queue:cancel_all()
+	end)
+	ctx:on("option/changed", function(ev)
+		if disposed or type(ev) ~= "table" or type(ev.name) ~= "string" then
+			return
+		end
+		if ev.name == "plugins.mermaid.automatic" then
+			set_automatic(cfg.automatic == true, true)
+		elseif ev.name == "plugins.mermaid.streaming_preview" or ev.name == "plugins.mermaid.timeout_ms" then
+			sync_presenters()
+		end
 	end)
 	ctx:effect(function()
 		return function()

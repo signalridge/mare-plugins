@@ -1,12 +1,27 @@
 -- Plan-mode scoped reasoning effort management.
 return function(ctx, cfg, is_active, current_view)
 	local M = {}
-	local scope_mode = cfg.effort_scope == "global" and "global" or "plan"
-	local configured_effort = type(cfg.plan_effort) == "string" and cfg.plan_effort:match("^%s*(.-)%s*$"):lower() or nil
+	local scope_override = nil
 	local override_efforts = {}
 	local cleared_models = {}
+	local applied_config_effort = {}
 	local global_applied = false
 	local last_owner = nil
+
+	local function current_scope()
+		if scope_override ~= nil then
+			return scope_override
+		end
+		return cfg.effort_scope == "global" and "global" or "plan"
+	end
+
+	local function configured_effort_value()
+		if type(cfg.plan_effort) ~= "string" then
+			return nil
+		end
+		local trimmed = cfg.plan_effort:match("^%s*(.-)%s*$")
+		return trimmed ~= "" and trimmed:lower() or nil
+	end
 
 	local function get_llm()
 		return ctx.llm -- A required dependency keeps the service available for this plugin.
@@ -50,7 +65,7 @@ return function(ctx, cfg, is_active, current_view)
 			return override_efforts[ref]
 		end
 		if not (ref and cleared_models[ref]) then
-			return configured_effort
+			return configured_effort_value()
 		end
 		return nil
 	end
@@ -80,17 +95,37 @@ return function(ctx, cfg, is_active, current_view)
 		local model = require("mare_lib").callable(llm.current) and llm:current() or nil
 		local has_effort_param = model_supports_effort(llm, model)
 		local target = wanted_effort(model)
-		if scope_mode == "plan" then
+		local scope = current_scope()
+		if scope == "plan" then
 			if not supports_scoped(llm) then
 				return
 			end
+			local ref = model and model.ref or nil
+			local has_override = ref ~= nil and override_efforts[ref] ~= nil
+			local is_cleared = ref ~= nil and cleared_models[ref] == true
+			local applied_cfg = ref ~= nil and applied_config_effort[ref] or nil
 			local scoped = has_effort_param and llm:scoped_effort("plan", model) or nil
+			if not has_override and not is_cleared and applied_cfg ~= nil and scoped == applied_cfg then
+				local desired = target ~= nil and has_effort_param and clamp(llm, model, target) or nil
+				if desired ~= applied_cfg then
+					if desired == nil then
+						pcall(llm.clear_scope, llm, "plan", model, { save = false })
+						applied_config_effort[ref] = nil
+						scoped = nil
+					else
+						scoped = nil
+					end
+				end
+			end
 			if scoped == nil and target ~= nil and has_effort_param then
 				local clamped = clamp(llm, model, target)
 				if clamped ~= nil then
 					local ok = pcall(llm.set_effort, llm, clamped, { scope_name = "plan", save = false })
 					if ok then
 						scoped = llm:scoped_effort("plan", model) or clamped
+						if not has_override and not is_cleared and ref ~= nil then
+							applied_config_effort[ref] = clamped
+						end
 					end
 				end
 			end
@@ -133,8 +168,8 @@ return function(ctx, cfg, is_active, current_view)
 		local current = llm and require("mare_lib").callable(llm.effort) and llm:effort() or nil
 		local active_scope = llm and require("mare_lib").callable(llm.active_scope) and llm:active_scope() or nil
 		return {
-			scope = scope_mode,
-			configured_effort = configured_effort,
+			scope = current_scope(),
+			configured_effort = configured_effort_value(),
 			scoped_effort = scoped,
 			current_effort = current,
 			active_scope = active_scope,
@@ -199,8 +234,8 @@ return function(ctx, cfg, is_active, current_view)
 			if next_scope == "plan" and llm and not supports_scoped(llm) then
 				return { status = "rejected", reason = "Plan-scoped effort is not supported by this runtime" }
 			end
-			local previous = scope_mode
-			scope_mode = next_scope
+			local previous = current_scope()
+			scope_override = next_scope
 			if next_scope == "global" and previous == "plan" and is_active() then
 				local model = llm and require("mare_lib").callable(llm.current) and llm:current() or nil
 				local scoped = supports_scoped(llm) and model and llm:scoped_effort("plan", model) or nil
@@ -210,7 +245,7 @@ return function(ctx, cfg, is_active, current_view)
 				end
 			end
 			M.sync(is_active())
-			mare.ui.notify("Plan effort scope: " .. scope_mode)
+			mare.ui.notify("Plan effort scope: " .. current_scope())
 			return nil
 		end
 		if tokens[1] == "clear" or tokens[1] == "off" or tokens[1] == "reset" then
@@ -223,6 +258,7 @@ return function(ctx, cfg, is_active, current_view)
 			if ref then
 				cleared_models[ref] = true
 				override_efforts[ref] = nil
+				applied_config_effort[ref] = nil
 			end
 			global_applied = false
 			if supports_scoped(llm) then
@@ -253,7 +289,7 @@ return function(ctx, cfg, is_active, current_view)
 				return { status = "rejected", reason = "Plan effort scope must be 'plan' or 'global'" }
 			end
 		end
-		local target_scope = explicit_scope or scope_mode
+		local target_scope = explicit_scope or current_scope()
 		if not llm or not require("mare_lib").callable(llm.set_effort) then
 			return { status = "rejected", reason = "LLM effort control is unavailable" }
 		end
@@ -274,18 +310,56 @@ return function(ctx, cfg, is_active, current_view)
 		if not ok then
 			return { status = "rejected", reason = tostring(err) }
 		end
-		scope_mode = target_scope
+		if explicit_scope ~= nil then
+			scope_override = explicit_scope
+		end
 		if model.ref then
 			cleared_models[model.ref] = nil
 			override_efforts[model.ref] = level
+			applied_config_effort[model.ref] = nil
 		end
 		global_applied = target_scope == "global"
 		M.sync(is_active())
 		mare.ui.notify(
-			("Plan effort set to %s (scope: %s%s)"):format(level, scope_mode, temporary and ", this session" or "")
+			("Plan effort set to %s (scope: %s%s)"):format(level, current_scope(), temporary and ", this session" or "")
 		)
 		return nil
 	end
+
+	ctx:on("option/changed", function(ev)
+		if type(ev) ~= "table" or type(ev.name) ~= "string" then
+			return
+		end
+		if ev.name == "plugins.plan-mode.plan_effort" then
+			local llm = get_llm()
+			local model = llm and require("mare_lib").callable(llm.current) and llm:current() or nil
+			local ref = model and model.ref or nil
+			local has_override = ref ~= nil and override_efforts[ref] ~= nil
+			local is_cleared = ref ~= nil and cleared_models[ref] == true
+			if not has_override then
+				global_applied = false
+				if not is_cleared and ref ~= nil and applied_config_effort[ref] ~= nil and supports_scoped(llm) then
+					local cur_scoped = llm:scoped_effort("plan", model)
+					if cur_scoped == applied_config_effort[ref] then
+						pcall(llm.clear_scope, llm, "plan", model, { save = false })
+					end
+					applied_config_effort[ref] = nil
+				end
+			end
+			if is_active() then
+				M.sync(true)
+			end
+		elseif ev.name == "plugins.plan-mode.effort_scope" then
+			if scope_override == nil then
+				if current_scope() == "global" then
+					global_applied = false
+				end
+				if is_active() then
+					M.sync(true)
+				end
+			end
+		end
+	end)
 
 	ctx:on("model/changed", function()
 		local lib = require("mare_lib")

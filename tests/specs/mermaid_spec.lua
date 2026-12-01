@@ -428,4 +428,49 @@ describe("mermaid", function()
 			expect.eq(tool_res2.for_program, nil)
 		end
 	)
+
+	it("synchronizes automatic, streaming_preview, and presenter timeout_ms on live config updates", function()
+		env = H.make_env()
+		local _, cfg = H.apply_plugin(env)
+		expect.truthy(env.presenters.mermaid and env.presenters.mmd)
+		expect.eq(env.presenters.mermaid.preview, true)
+		expect.eq(env.presenters.mermaid.timeout_ms, 25000)
+		expect.eq(env.presenters.mmd.preview, true)
+		expect.eq(env.presenters.mmd.timeout_ms, 25000)
+
+		-- Live streaming_preview update re-registers presenters with preview = false.
+		cfg.streaming_preview = false
+		env.emit_event("option/changed", { name = "plugins.mermaid.streaming_preview", value = false })
+		expect.eq(env.presenters.mermaid.preview, false)
+		expect.eq(env.presenters.mmd.preview, false)
+		expect.eq(env.presenters.mermaid.timeout_ms, 25000)
+
+		-- Next-op timeout_ms update updates both presenter deadline (timeout_ms + 10000) and subprocess timeout.
+		cfg.timeout_ms = 45000
+		env.emit_event("option/changed", { name = "plugins.mermaid.timeout_ms", value = 45000 })
+		expect.eq(env.presenters.mermaid.timeout_ms, 55000)
+		expect.eq(env.presenters.mmd.timeout_ms, 55000)
+		expect.eq(env.presenters.mermaid.preview, false)
+
+		local tool_res = env.tools.mermaid.execute({ source = "graph TD\nT1-->T2" }, { cancel = mare.task.token() })
+		expect.truthy(tool_res.details and tool_res.details.artifact)
+		expect.eq(env.proc_runs[#env.proc_runs].timeout_ms, 45000)
+
+		-- Live automatic = false unregisters presenters and flips status to off.
+		cfg.automatic = false
+		env.emit_event("option/changed", { name = "plugins.mermaid.automatic", value = false })
+		expect.eq(env.presenters.mermaid, nil)
+		expect.eq(env.presenters.mmd, nil)
+		env.commands.mermaid.run("status")
+		expect.truthy(env.notifications[#env.notifications].msg:find("auto=off", 1, true))
+
+		-- Live automatic = true re-registers presenters with latest streaming_preview and timeout_ms.
+		cfg.automatic = true
+		env.emit_event("option/changed", { name = "plugins.mermaid.automatic", value = true })
+		expect.truthy(env.presenters.mermaid and env.presenters.mmd)
+		expect.eq(env.presenters.mermaid.preview, false)
+		expect.eq(env.presenters.mermaid.timeout_ms, 55000)
+		expect.eq(env.presenters.mmd.preview, false)
+		expect.eq(env.presenters.mmd.timeout_ms, 55000)
+	end)
 end)
