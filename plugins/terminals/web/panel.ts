@@ -33,6 +33,7 @@ interface TerminalsSnapshot {
   sessions: TerminalSession[];
   backends: string[];
   max_sessions: number;
+  truncated?: boolean;
 }
 
 interface TerminalInspectPage {
@@ -215,6 +216,15 @@ export async function mountTerminalsPanel(ctx: MarePanelContext) {
       }
       if (notice) {
         bodyChildren.push(el("div", { key: "notice", className: "card muted", text: notice }));
+      }
+      if (snapshot?.truncated) {
+        bodyChildren.push(
+          el("div", {
+            key: "truncated-notice",
+            className: "card muted",
+            text: "Terminals snapshot truncated to fit panel payload budget.",
+          }),
+        );
       }
 
       if (sessions.length === 0) {

@@ -83,6 +83,7 @@ local MEMBER_VIEW_SCHEMA = {
 	additionalProperties = false,
 	required = { "owner", "active_count", "stale_count", "completed_count", "task_ids" },
 	properties = {
+		key = { type = "string" },
 		owner = { type = "string" },
 		active_count = { type = "integer" },
 		stale_count = { type = "integer" },
@@ -524,6 +525,7 @@ return {
 			snapshot = function()
 				local PANEL_MAX_PAYLOAD_BYTES = 512 * 1024
 				local PANEL_MAX_TASKS = 200
+				local PANEL_MAX_MEMBERS = 200
 				local PANEL_MAX_NOTES = 10
 				local PANEL_MAX_TEXT_BYTES = 4096
 				local PANEL_MAX_NOTE_BYTES = 2048
@@ -552,6 +554,24 @@ return {
 
 				local snap = store.list({ include_completed = true })
 				local now_ms = mare and mare.task and mare.task.now and math.floor(mare.task.now()) or 0
+				local function member_key_for(raw_owner)
+					if #raw_owner <= 128 then
+						return "o:" .. raw_owner
+					end
+					if mare and mare.crypto and type(mare.crypto.sha256) == "function" then
+						local ok_h, digest = pcall(mare.crypto.sha256, raw_owner)
+						if ok_h and type(digest) == "string" and #digest >= 64 then
+							return "h:" .. digest:sub(1, 64)
+						end
+					end
+					local h1, h2 = 2166136261, 0x9e3779b9
+					for i = 1, #raw_owner do
+						local b = string.byte(raw_owner, i)
+						h1 = ((h1 ~ b) * 16777619) & 0xffffffff
+						h2 = ((h2 * 131) + b + i) & 0xffffffff
+					end
+					return "h:" .. string.format("%08x%08x", h1, h2)
+				end
 				local by_owner = {}
 				local owner_names = {}
 				local truncated = false
@@ -560,6 +580,7 @@ return {
 						local m = by_owner[t.owner]
 						if not m then
 							m = {
+								key = member_key_for(t.owner),
 								owner = t.owner,
 								active_count = 0,
 								stale_count = 0,
@@ -598,6 +619,10 @@ return {
 				table.sort(owner_names)
 				local members = mare.json.array({})
 				for _, name in ipairs(owner_names) do
+					if #members >= PANEL_MAX_MEMBERS then
+						truncated = true
+						break
+					end
 					members[#members + 1] = by_owner[name]
 				end
 
@@ -768,6 +793,28 @@ return {
 				}
 				if truncated then
 					out.truncated = true
+				end
+				while encoded_size(out) > PANEL_MAX_PAYLOAD_BYTES do
+					out.truncated = true
+					if #tasks_out > 0 then
+						local next_len = math.floor(#tasks_out / 2)
+						local trimmed_tasks = mare.json.array({})
+						for i = 1, next_len do
+							trimmed_tasks[i] = tasks_out[i]
+						end
+						tasks_out = trimmed_tasks
+						out.tasks = tasks_out
+					elseif #members > 0 then
+						local next_len = math.floor(#members / 2)
+						local trimmed_members = mare.json.array({})
+						for i = 1, next_len do
+							trimmed_members[i] = members[i]
+						end
+						members = trimmed_members
+						out.members = members
+					else
+						break
+					end
 				end
 				return out
 			end,

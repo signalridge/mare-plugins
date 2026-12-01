@@ -252,6 +252,8 @@ return {
 						required = { "loop_tasks", "durable", "limits", "now_ms" },
 						properties = {
 							loop_tasks = { type = "array", items = { type = "object" } },
+							loop_total = { type = "integer" },
+							loop_truncated = { type = "boolean" },
 							durable = { type = "object" },
 							limits = { type = "object" },
 							now_ms = { type = "integer" },
@@ -461,12 +463,15 @@ return {
 				local limits = domain.delivery_limits()
 				local now_ms = mare and mare.task and mare.task.now and math.floor(mare.task.now()) or 0
 				local durable_total = type(durable.total) == "number" and durable.total or #durable.items
+				local loop_total = #loop_tasks
 				local durable_truncated = durable_total > #durable.items
 				local loops_truncated = false
 				durable.truncated = durable_truncated
 
 				local payload = {
 					loop_tasks = loop_tasks,
+					loop_total = loop_total,
+					loop_truncated = false,
 					durable = durable,
 					limits = limits,
 					now_ms = now_ms,
@@ -514,6 +519,7 @@ return {
 						end
 					end
 					durable.truncated = durable_truncated
+					payload.loop_truncated = loops_truncated
 					if durable_truncated or loops_truncated then
 						payload.truncated = true
 					end
@@ -525,7 +531,9 @@ return {
 						durable.shown = 999
 						durable.truncated = true
 						payload.loop_tasks = mare.json.array({})
-						payload.truncated = true
+						payload.loop_total = loop_total
+						payload.loop_truncated = false
+						payload.truncated = false
 						local base_bytes = encoded_size(payload)
 						local budget = PANEL_MAX_PAYLOAD_BYTES - base_bytes
 
@@ -555,7 +563,11 @@ return {
 						end
 						durable.items = kept_durable
 						durable.shown = #kept_durable
-						durable.truncated = durable_truncated or (durable_total > #kept_durable)
+						durable_truncated = durable_truncated or (durable_total > #kept_durable)
+						loops_truncated = loops_truncated or (#kept_loops < loop_total)
+						durable.truncated = durable_truncated
+						payload.loop_truncated = loops_truncated
+						payload.truncated = durable_truncated or loops_truncated
 					end
 				end
 

@@ -61,6 +61,8 @@ interface DeliveryHistoryRecord {
 
 interface ScheduleSnapshot {
   loop_tasks: LoopTask[];
+  loop_total?: number;
+  loop_truncated?: boolean;
   durable: {
     items: DurableSchedule[];
     total: number;
@@ -197,25 +199,31 @@ export async function mountSchedulePanel(ctx: MarePanelContext) {
       typeof snapshot.durable?.total === "number" ? snapshot.durable.total : durableItems.length;
     const isDurableTruncated =
       snapshot.durable?.truncated === true || durableTotal > durableItems.length;
-    return { durableItems, durableTotal, isDurableTruncated };
+    const loopItems = snapshot.loop_tasks ?? [];
+    const loopTotal =
+      typeof snapshot.loop_total === "number" ? snapshot.loop_total : loopItems.length;
+    const isLoopTruncated =
+      snapshot.loop_truncated === true || loopTotal > loopItems.length;
+    return { durableItems, durableTotal, isDurableTruncated, loopItems, loopTotal, isLoopTruncated };
   };
 
   const renderHeader = (): void => {
-    const { durableItems, durableTotal, isDurableTruncated } = durableStats();
-    const loopItems = snapshot.loop_tasks ?? [];
+    const { durableItems, durableTotal, isDurableTruncated, loopItems, loopTotal, isLoopTruncated } =
+      durableStats();
     const durableLabel = isDurableTruncated
       ? `${durableItems.length}/${durableTotal} durable (truncated)`
       : `${durableTotal} durable`;
-    const subtitle = `${durableLabel} · ${loopItems.length} session loop${
-      loopItems.length === 1 ? "" : "s"
-    }`;
+    const loopLabel = isLoopTruncated
+      ? `${loopItems.length}/${loopTotal} session loops (truncated)`
+      : `${loopTotal} session loop${loopTotal === 1 ? "" : "s"}`;
+    const subtitle = `${durableLabel} · ${loopLabel}`;
     shell.setHeader(subtitle, loading);
   };
 
   const render = (): void => {
     renderHeader();
-    const { durableItems, durableTotal, isDurableTruncated } = durableStats();
-    const loopItems = snapshot.loop_tasks ?? [];
+    const { durableItems, durableTotal, isDurableTruncated, loopItems, loopTotal, isLoopTruncated } =
+      durableStats();
     const loopDueLabels = loopItems.map((t) =>
       t.next_due != null ? formatRelativeTimeMs(t.next_due, snapshot.now_ms) : null,
     );
@@ -228,6 +236,8 @@ export async function mountSchedulePanel(ctx: MarePanelContext) {
       mutating,
       durableTotal,
       isDurableTruncated,
+      loopTotal,
+      isLoopTruncated,
       truncated: snapshot.truncated === true,
       durableItems,
       loopTasks: loopItems.map((t, i) => ({
@@ -240,9 +250,12 @@ export async function mountSchedulePanel(ctx: MarePanelContext) {
       const tabs = el("div", { key: "tabs", className: "tabs" }, [
         ...(
           [
-            ["all", `All (${durableTotal + loopItems.length})`],
+            ["all", `All (${durableTotal + loopTotal})`],
             ["durable", `Durable (${durableTotal})`],
-            ["loops", `Loops (${loopItems.length})`],
+            [
+              "loops",
+              isLoopTruncated ? `Loops (${loopItems.length}/${loopTotal})` : `Loops (${loopTotal})`,
+            ],
           ] as Array<[ScheduleTab, string]>
         ).map(([key, label]) =>
           el("button", {
@@ -281,7 +294,7 @@ export async function mountSchedulePanel(ctx: MarePanelContext) {
       if (refreshError) {
         bodyChildren.push(el("div", { key: "refresh-error", className: "error-banner", text: refreshError }));
       }
-      if (snapshot.truncated === true && (!showDurable || !isDurableTruncated)) {
+      if (snapshot.truncated === true && !(showDurable && isDurableTruncated) && !(showLoops && isLoopTruncated)) {
         bodyChildren.push(
           el("div", {
             key: "snapshot-truncated",
@@ -375,6 +388,18 @@ export async function mountSchedulePanel(ctx: MarePanelContext) {
 
       if (showLoops) {
         bodyChildren.push(el("div", { key: "loops-label", className: "section-label", text: "Session Loop Timers" }));
+        if (isLoopTruncated) {
+          bodyChildren.push(
+            el("div", {
+              key: "loops-truncated",
+              className: "card muted",
+              text:
+                loopTotal > loopItems.length
+                  ? `Showing first ${loopItems.length} of ${loopTotal} session loop timers (truncated).`
+                  : "Session loop timers truncated to fit panel budget.",
+            }),
+          );
+        }
         if (loopItems.length === 0) {
           bodyChildren.push(
             el("div", { key: "empty-loops", className: "empty-state", text: "No active /loop timers in this session." }),

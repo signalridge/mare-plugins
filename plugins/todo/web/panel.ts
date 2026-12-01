@@ -17,6 +17,8 @@ interface TodoItem {
 interface TodoSnapshot {
   todos: TodoItem[] | null;
   explanation?: string | null;
+  total?: number;
+  truncated?: boolean;
 }
 
 function statusBadge(status: TodoItem["status"]): { text: string; cls: string; mark: string } {
@@ -44,13 +46,19 @@ export async function mountTodoPanel(ctx: MarePanelContext) {
 
   const renderHeader = (): void => {
     const items = snapshot.todos ?? [];
-    const total = items.length;
+    const shown = items.length;
+    const total = typeof snapshot.total === "number" ? snapshot.total : shown;
+    const isTruncated = snapshot.truncated === true || total > shown;
     const completed = items.filter((t) => t.status === "completed").length;
-    const pct = total > 0 ? Math.round((completed / total) * 100) : 0;
+    const pct = shown > 0 ? Math.round((completed / shown) * 100) : 0;
     const subtitle =
       snapshot.todos === null
         ? "No active checklist"
-        : `${completed}/${total} completed (${pct}%)`;
+        : isTruncated && total > shown
+          ? `${shown}/${total} items (truncated)`
+          : isTruncated
+            ? `${completed}/${shown} completed (truncated)`
+            : `${completed}/${shown} completed (${pct}%)`;
     shell.setHeader(subtitle, loading);
   };
 
@@ -60,6 +68,8 @@ export async function mountTodoPanel(ctx: MarePanelContext) {
     shell.renderBody(bodyKey, () => {
       const items = snapshot.todos ?? [];
       const total = items.length;
+      const totalCount = typeof snapshot.total === "number" ? snapshot.total : total;
+      const isTruncated = snapshot.truncated === true || totalCount > total;
       const completed = items.filter((t) => t.status === "completed").length;
       const inProgress = items.filter((t) => t.status === "in_progress").length;
       const pending = total - completed - inProgress;
@@ -68,6 +78,18 @@ export async function mountTodoPanel(ctx: MarePanelContext) {
       const bodyChildren: Array<Node | null> = [];
       if (errorMsg) {
         bodyChildren.push(el("div", { key: "error-banner", className: "error-banner", text: errorMsg }));
+      }
+      if (isTruncated) {
+        bodyChildren.push(
+          el("div", {
+            key: "truncated-notice",
+            className: "card muted",
+            text:
+              totalCount > total
+                ? `Showing first ${total} of ${totalCount} checklist items (truncated to fit panel budget).`
+                : "Checklist snapshot truncated to fit panel budget.",
+          }),
+        );
       }
 
       if (snapshot.todos === null) {
@@ -155,6 +177,8 @@ export async function mountTodoPanel(ctx: MarePanelContext) {
       snapshot = {
         todos: Array.isArray(next?.todos) ? next.todos : null,
         explanation: typeof next?.explanation === "string" ? next.explanation : null,
+        total: typeof next?.total === "number" ? next.total : undefined,
+        truncated: next?.truncated === true,
       };
       errorMsg = null;
     } catch (err) {

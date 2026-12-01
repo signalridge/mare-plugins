@@ -42,6 +42,7 @@ function Terminals:list() end
 ---@field sessions mare.TerminalSessionSnapshot[]
 ---@field backends string[]
 ---@field max_sessions integer
+---@field truncated? boolean
 
 ---@return mare.TerminalsSnapshot
 function Terminals:snapshot() end

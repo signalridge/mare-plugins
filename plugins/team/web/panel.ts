@@ -39,6 +39,7 @@ interface TeamTask {
 }
 
 interface TeamMember {
+  key?: string;
   owner: string;
   active_count: number;
   stale_count: number;
@@ -226,10 +227,16 @@ export async function mountTeamPanel(ctx: MarePanelContext) {
             el("div", { key: "empty-members", className: "empty-state", text: "No claimed or assigned team members yet." }),
           );
         } else {
+          const seenMemberKeys = new Set<string>();
           snapshot.members.forEach((m, idx) => {
             const leaseLabel = memberLeaseLabels[idx];
+            let memberKey = m.key ?? m.owner;
+            while (seenMemberKeys.has(memberKey)) {
+              memberKey = `${memberKey}#${idx}`;
+            }
+            seenMemberKeys.add(memberKey);
             bodyChildren.push(
-              el("div", { key: `member:${m.owner}`, className: "card" }, [
+              el("div", { key: `member:${memberKey}`, className: "card" }, [
                 el("div", { className: "row" }, [
                   el("strong", { className: "mono", text: `@${m.owner}` }),
                   el("div", { className: "row-wrap" }, [

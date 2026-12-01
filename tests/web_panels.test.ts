@@ -1585,6 +1585,223 @@ describe("@mare-web/panel-sdk and official web panels", () => {
       dom.restore();
     }
   });
+
+  test("todo, team, and schedule panels surface todo truncation, distinct member keys, and independent loop truncation", async () => {
+    const dom = installMockDom();
+    const controller = new AbortController();
+
+    const todoCtx: MarePanelContext = {
+      binding: {
+        scope: "session",
+        plugin: "todo",
+        panel_id: "checklist",
+        instance_id: "inst-todo-trunc",
+        mount_generation: "gen-1",
+        session_id: "sess-1",
+        session_epoch: "epoch-1",
+      },
+      methods: ["todo.snapshot"],
+      theme: null,
+      signal: controller.signal,
+      releaseFocus() {},
+      call: async <T>() =>
+        ({
+          todos: [{ content: "step 1", status: "in_progress" }],
+          explanation: "trimmed plan",
+          total: 240,
+          truncated: true,
+        }) as T,
+      onThemeChange: () => () => {},
+    };
+
+    let phase = 0;
+    const stableKey = "h:" + "a".repeat(64);
+    const longOwner = "worker-with-shared-128-byte-prefix-0001-" + "x".repeat(200);
+    const clippedOwner = "worker-with-shared-128-byte-prefix";
+    const teamCtx: MarePanelContext = {
+      binding: {
+        scope: "session",
+        plugin: "team",
+        panel_id: "team",
+        instance_id: "inst-team-keys",
+        mount_generation: "gen-1",
+        session_id: "sess-1",
+        session_epoch: "epoch-1",
+      },
+      methods: ["team.snapshot"],
+      theme: null,
+      signal: controller.signal,
+      releaseFocus() {},
+      call: async <T>() => {
+        if (phase === 1) {
+          return {
+            now_ms: 10_000,
+            truncated: true,
+            counts: { pending: 0, in_progress: 2, completed: 0, failed: 0, total: 2 },
+            members: [
+              {
+                key: stableKey,
+                owner: clippedOwner,
+                active_count: 1,
+                stale_count: 0,
+                completed_count: 0,
+                task_ids: [],
+              },
+              {
+                key: "h:" + "b".repeat(64),
+                owner: clippedOwner,
+                active_count: 1,
+                stale_count: 0,
+                completed_count: 0,
+                task_ids: [],
+              },
+            ],
+            tasks: [],
+          } as T;
+        }
+        return {
+          now_ms: 10_000,
+          counts: { pending: 0, in_progress: 1, completed: 0, failed: 0, total: 1 },
+          members: [
+            {
+              key: stableKey,
+              owner: longOwner,
+              active_count: 1,
+              stale_count: 0,
+              completed_count: 0,
+              task_ids: [],
+            },
+          ],
+          tasks: [],
+        } as T;
+      },
+      onThemeChange: () => () => {},
+    };
+
+    const schedCtx: MarePanelContext = {
+      binding: {
+        scope: "session",
+        plugin: "schedule",
+        panel_id: "schedule",
+        instance_id: "inst-sched-both-trunc",
+        mount_generation: "gen-1",
+        session_id: "sess-1",
+        session_epoch: "epoch-1",
+      },
+      methods: ["schedule.snapshot"],
+      theme: null,
+      signal: controller.signal,
+      releaseFocus() {},
+      call: async <T>() =>
+        ({
+          now_ms: 1000,
+          truncated: true,
+          durable: { supported: true, truncated: true, total: 10, shown: 2, items: [] },
+          loop_total: 20,
+          loop_truncated: true,
+          loop_tasks: [
+            {
+              id: "1",
+              revision: 1,
+              prompt: "poll",
+              mode: "fixed",
+              status: "active",
+              effective_delay: 5000,
+              delay_reason: "configured",
+              pending: false,
+              next_due: 6000,
+            },
+          ],
+          limits: {},
+        }) as T,
+      onThemeChange: () => () => {},
+    };
+
+    try {
+      const cleanupTodo = await mountTodoPanel(todoCtx);
+      await new Promise((r) => setTimeout(r, 20));
+      const todoText = dom.walkNodes().map(dom.textOf).join("\n");
+      expect(todoText).toContain("1/240 items (truncated)");
+      expect(todoText).toContain("Showing first 1 of 240 checklist items (truncated to fit panel budget).");
+      cleanupTodo();
+
+      const cleanupTeam = await mountTeamPanel(teamCtx);
+      await new Promise((r) => setTimeout(r, 20));
+      const membersTab = dom.walkNodes().find((n) => n.tagName === "button" && n.textContent.startsWith("Members"))!;
+      membersTab.click();
+      await new Promise((r) => setTimeout(r, 20));
+      const cards1 = dom
+        .walkNodes()
+        .filter((n) => n.tagName === "div" && n.className === "card" && n.dataset.panelKey?.startsWith("member:"));
+      expect(cards1).toHaveLength(1);
+      expect(cards1[0]!.dataset.panelKey).toBe(`member:${stableKey}`);
+      expect(dom.textOf(cards1[0]!)).toContain(`@${longOwner}`);
+
+      phase = 1;
+      const refreshBtn = dom.walkNodes().find((n) => n.tagName === "button" && n.textContent === "Refresh")!;
+      refreshBtn.click();
+      await new Promise((r) => setTimeout(r, 20));
+      const cards2 = dom
+        .walkNodes()
+        .filter((n) => n.tagName === "div" && n.className === "card" && n.dataset.panelKey?.startsWith("member:"));
+      expect(cards2).toHaveLength(2);
+      expect(cards2[0]).toBe(cards1[0]);
+      expect(cards2[0]!.dataset.panelKey).toBe(`member:${stableKey}`);
+      expect(dom.textOf(cards2[0]!)).toContain(`@${clippedOwner}`);
+
+      phase = 2;
+      refreshBtn.click();
+      await new Promise((r) => setTimeout(r, 20));
+      const cards3 = dom
+        .walkNodes()
+        .filter((n) => n.tagName === "div" && n.className === "card" && n.dataset.panelKey?.startsWith("member:"));
+      expect(cards3).toHaveLength(1);
+      expect(cards3[0]).toBe(cards1[0]);
+      expect(dom.textOf(cards3[0]!)).toContain(`@${longOwner}`);
+      cleanupTeam();
+
+      const cleanupSched = await mountSchedulePanel(schedCtx);
+      await new Promise((r) => setTimeout(r, 20));
+      const schedText = dom.walkNodes().map(dom.textOf).join("\n");
+      expect(schedText).toContain("0/10 durable (truncated) · 1/20 session loops (truncated)");
+      expect(schedText).toContain("Showing first 0 of 10 durable schedules (truncated).");
+      expect(schedText).toContain("Showing first 1 of 20 session loop timers (truncated).");
+      cleanupSched();
+
+      const terminalsCtx: MarePanelContext = {
+        binding: {
+          scope: "session",
+          plugin: "terminals",
+          panel_id: "sessions",
+          instance_id: "inst-term-trunc",
+          mount_generation: "gen-1",
+          session_id: "sess-1",
+          session_epoch: "epoch-1",
+        },
+        methods: ["terminals.snapshot"],
+        theme: null,
+        signal: controller.signal,
+        releaseFocus() {},
+        call: async <T>() =>
+          ({
+            sessions: [],
+            backends: ["pty"],
+            max_sessions: 4,
+            truncated: true,
+          }) as T,
+        onThemeChange: () => () => {},
+      };
+      const cleanupTerms = await mountTerminalsPanel(terminalsCtx);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(dom.walkNodes().map(dom.textOf).join("\n")).toContain(
+        "Terminals snapshot truncated to fit panel payload budget.",
+      );
+      cleanupTerms();
+    } finally {
+      controller.abort();
+      dom.restore();
+    }
+  });
 });
 
 interface MockNode {

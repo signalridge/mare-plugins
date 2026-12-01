@@ -34,6 +34,7 @@
 ---@field completed_at_ms? integer
 
 ---@class mare.TeamMemberSummary
+---@field key? string
 ---@field owner string
 ---@field active_count integer
 ---@field stale_count integer
