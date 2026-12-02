@@ -17,7 +17,7 @@ function Schedule:list() end
 
 ---@param action "pause"|"resume"|"stop"
 ---@param target? string
----@return { ok: boolean, note: string } Raises structured error (`schedule.invalid_schedule`, `schedule.not_found`, `schedule.schedule_unavailable`).
+---@return { id: string, action: "pause"|"resume"|"stop", status: "paused"|"active"|"stopped", note: string } Raises structured error (`schedule.invalid_schedule`, `schedule.not_found`, `schedule.schedule_unavailable`).
 function Schedule:control(action, target) end
 
 ---@param args table
@@ -69,5 +69,5 @@ function Schedule:snapshot() end
 ---@param id string
 ---@param active boolean
 ---@param expected_updated_at? string
----@return table Raises structured error (`schedule.invalid_schedule`, `schedule.not_found`, `schedule.schedule_unavailable`).
+---@return { id: string, status: "active"|"paused"|"ended", revision: integer, updated_at: string, scheduled_at: string } Raises structured error (`schedule.invalid_schedule`, `schedule.not_found`, `schedule.conflict`, `schedule.schedule_unavailable`).
 function Schedule:toggle_durable(id, active, expected_updated_at) end

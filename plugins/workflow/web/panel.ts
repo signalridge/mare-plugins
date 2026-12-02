@@ -54,6 +54,7 @@ interface WorkflowRun {
   current_phase?: string | null;
   duration_ms?: number | null;
   error?: string | null;
+  stop_unconfirmed?: boolean;
   counts: {
     total: number;
     running: number;
@@ -251,6 +252,8 @@ export async function mountWorkflowPanel(ctx: MarePanelContext) {
                   el("strong", { text: activeRun.name }),
                   activeRun.background &&
                     el("span", { className: "badge badge-info", text: "background" }),
+                  activeRun.stop_unconfirmed &&
+                    el("span", { className: "badge badge-danger", text: "stop unconfirmed" }),
                 ]),
                 el("span", {
                   className: `badge ${statusBadgeClass(activeRun.status)}`,
@@ -290,6 +293,12 @@ export async function mountWorkflowPanel(ctx: MarePanelContext) {
                     text: `phase: ${activeRun.current_phase}`,
                   }),
               ]),
+              activeRun.stop_unconfirmed
+                ? el("div", {
+                    className: "error-banner",
+                    text: "Stop unconfirmed: one or more workflow tasks could not be confirmed stopped.",
+                  })
+                : null,
               activeRun.error
                 ? el("div", { className: "error-banner", text: activeRun.error })
                 : null,

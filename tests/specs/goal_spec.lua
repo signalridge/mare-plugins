@@ -97,14 +97,32 @@ describe("goal", function()
 				info = function()
 					return info
 				end,
+				identity = function()
+					return "owner:" .. tostring(info.session_id) .. ":" .. tostring(info.session_epoch)
+				end,
 				available = function()
 					return not info.readonly, "readonly"
 				end,
-				list_records = function()
+				list_records = function(self, _, opts)
+					assert(
+						not (opts and (opts.session_id ~= nil or opts.session_epoch ~= nil)),
+						"legacy session_id/session_epoch forbidden on list_records"
+					)
+					if opts and opts.owner ~= nil and opts.owner ~= self:identity() then
+						return nil, "stale_session"
+					end
 					return { data = records }
 				end,
-				add_record = function(_, _, value, opts)
+				add_record = function(self, _, value, opts)
 					expect.truthy(opts.sync)
+					assert(
+						not (opts and (opts.session_id ~= nil or opts.session_epoch ~= nil)),
+						"legacy session_id/session_epoch forbidden on add_record"
+					)
+					assert(opts and type(opts.owner) == "string" and opts.owner ~= "", "owner required on add_record")
+					if opts.owner ~= self:identity() then
+						return nil, "stale_session"
+					end
 					if fail then
 						error("disk full", 0)
 					end

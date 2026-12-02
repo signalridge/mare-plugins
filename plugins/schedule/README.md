@@ -61,4 +61,4 @@ The provider-owned coroutine wakes on a single next-due `mare.task.sleep` timer 
 ## Service (`schedule`) and Web Panel
 
 - **`expose = "lua"`**: `create`, `submit`, `create_durable`, `edit`, `delete_inactive`, and `run`.
-- **`expose = "both"`**: `list`, `list_durable`, `view`, `history`, `delivery_limits`, and `snapshot` (`access = "peer"`), plus `control` and `toggle_durable` (`access = "primary"`) used by the co-located Web Panel (`panel_id = "overview"`, `slot = "inspector"`, `scope = "session"`).
+- **`expose = "both"`**: `list`, `control`, `snapshot`, and `toggle_durable` (`scope = "session"`, with `control`/`toggle_durable` at `access = "primary"`), plus host-scoped read queries `list_durable`, `view`, `history`, and `delivery_limits` (`access = "peer"`), used by the co-located Web Panel (`panel_id = "overview"`, `slot = "inspector"`, `scope = "session"`).

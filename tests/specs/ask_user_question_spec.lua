@@ -127,31 +127,51 @@ describe("ask_user_question", function()
 				info = function()
 					return session_info
 				end,
-				list_records = function(_, kind, opts)
+				identity = function()
+					return session_info.identity
+						or (
+							"owner:"
+							.. tostring(session_info.session_id)
+							.. ":"
+							.. tostring(session_info.session_epoch)
+						)
+				end,
+				list_records = function(self, kind, opts)
 					expect.eq(kind, "ask-user/draft")
+					assert(
+						not (opts and (opts.session_id ~= nil or opts.session_epoch ~= nil)),
+						"legacy session_id/session_epoch forbidden on list_records"
+					)
+					if opts and opts.owner ~= nil and opts.owner ~= self:identity() then
+						return nil, "stale_session"
+					end
 					if record_should_nil then
 						return nil
 					end
 					local out = {}
 					for _, rec in ipairs(stored_records) do
-						if
-							(not opts or not opts.session_id or rec.session_id == opts.session_id)
-							and (not opts or not opts.session_epoch or rec.session_epoch == opts.session_epoch)
-						then
+						if not opts or not opts.owner or rec.owner == opts.owner then
 							out[#out + 1] = rec.data
 						end
 					end
 					return { data = out }
 				end,
-				add_record = function(_, kind, data, opts)
+				add_record = function(self, kind, data, opts)
 					expect.eq(kind, "ask-user/draft")
 					expect.truthy(opts and opts.persist)
+					assert(
+						not (opts and (opts.session_id ~= nil or opts.session_epoch ~= nil)),
+						"legacy session_id/session_epoch forbidden on add_record"
+					)
+					assert(opts and type(opts.owner) == "string" and opts.owner ~= "", "owner token required")
+					if opts.owner ~= self:identity() then
+						return nil, "stale_session"
+					end
 					if save_should_fail then
 						error("disk write failed", 0)
 					end
 					stored_records[#stored_records + 1] = {
-						session_id = opts.session_id,
-						session_epoch = opts.session_epoch,
+						owner = opts.owner,
 						data = data,
 					}
 					return { durable = true }
@@ -386,8 +406,7 @@ describe("ask_user_question", function()
 
 		stored_records = {
 			{
-				session_id = "s1",
-				session_epoch = "g1",
+				owner = "owner:s1:g1",
 				data = {
 					version = 2,
 					execution_id = "exec-bad",
@@ -406,8 +425,7 @@ describe("ask_user_question", function()
 
 		stored_records = {
 			{
-				session_id = "s1",
-				session_epoch = "g1",
+				owner = "owner:s1:g1",
 				data = {
 					version = 2,
 					execution_id = "exec-resume",
@@ -451,8 +469,7 @@ describe("ask_user_question", function()
 		stored_records = {
 			"corrupted-non-table-record",
 			{
-				session_id = "s1",
-				session_epoch = "g1",
+				owner = "owner:s1:g1",
 				data = {
 					version = 2,
 					execution_id = "exec-crashed",
@@ -479,8 +496,7 @@ describe("ask_user_question", function()
 
 		stored_records = {
 			{
-				session_id = "s1",
-				session_epoch = "g1",
+				owner = "owner:s1:g1",
 				data = {
 					version = 2,
 					execution_id = "exec-changed-qs",
@@ -505,8 +521,7 @@ describe("ask_user_question", function()
 
 		stored_records = {
 			{
-				session_id = "s1",
-				session_epoch = "g1",
+				owner = "owner:s1:g1",
 				data = {
 					version = 2,
 					execution_id = "",
@@ -589,8 +604,7 @@ describe("ask_user_question", function()
 			-- Oldest draft has option 1; newer matching draft has option 2; newest matching is closed.
 			stored_records = {
 				{
-					session_id = "s1",
-					session_epoch = "g1",
+					owner = "owner:s1:g1",
 					data = {
 						version = 2,
 						execution_id = "exec-back",
@@ -600,8 +614,7 @@ describe("ask_user_question", function()
 					},
 				},
 				{
-					session_id = "s1",
-					session_epoch = "g1",
+					owner = "owner:s1:g1",
 					data = {
 						version = 2,
 						execution_id = "exec-back",
@@ -611,8 +624,7 @@ describe("ask_user_question", function()
 					},
 				},
 				{
-					session_id = "s1",
-					session_epoch = "g1",
+					owner = "owner:s1:g1",
 					data = {
 						version = 2,
 						execution_id = "other-exec",
@@ -622,8 +634,7 @@ describe("ask_user_question", function()
 					},
 				},
 				{
-					session_id = "s1",
-					session_epoch = "g1",
+					owner = "owner:s1:g1",
 					data = {
 						version = 1,
 						execution_id = "exec-back",
@@ -643,8 +654,7 @@ describe("ask_user_question", function()
 
 			-- Appending a closed record for the same execution_id must return nil (never fall back to older open draft).
 			stored_records[#stored_records + 1] = {
-				session_id = "s1",
-				session_epoch = "g1",
+				owner = "owner:s1:g1",
 				data = {
 					version = 2,
 					execution_id = "exec-back",
@@ -779,6 +789,7 @@ describe("ask_user_question", function()
 						end
 						return orig_info()
 					end,
+					identity = ctx.session.identity,
 					list_records = ctx.session.list_records,
 					add_record = ctx.session.add_record,
 				},
@@ -791,6 +802,17 @@ describe("ask_user_question", function()
 			end, "session info exploded")
 			local recovered <close> = rt_err:enter()
 			expect.truthy(recovered)
+
+			-- Stale-owner save after session switch does not overwrite new session and cancels old lease.
+			local rt_stale = runtime_mod.new(ctx)
+			local stale_lease <close> = rt_stale:enter()
+			expect.truthy(stale_lease)
+			local q_stale = base_q()
+			local before_stale = #stored_records
+			session_info = { session_id = "s2", session_epoch = "g2", ephemeral = false, readonly = false }
+			rt_stale:save(stale_lease, "exec-stale", { q_stale }, { position = 1, drafts = {} }, false)
+			expect.eq(#stored_records, before_stale)
+			expect.truthy(stale_lease.token:is_cancelled())
 		end
 	)
 end)

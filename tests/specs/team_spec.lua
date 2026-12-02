@@ -61,7 +61,17 @@ describe("team", function()
 				info = function()
 					return session_info
 				end,
-				list_records = function(_, kind)
+				identity = function()
+					return "owner:" .. tostring(session_info.session_id) .. ":" .. tostring(session_info.session_epoch)
+				end,
+				list_records = function(self, kind, opts)
+					assert(
+						not (opts and (opts.session_id ~= nil or opts.session_epoch ~= nil)),
+						"legacy session_id/session_epoch forbidden on list_records"
+					)
+					if opts and opts.owner ~= nil and opts.owner ~= self:identity() then
+						return nil, "stale_session"
+					end
 					local out = {}
 					for _, r in ipairs(records) do
 						if r.kind == kind then
@@ -70,7 +80,15 @@ describe("team", function()
 					end
 					return { data = out }
 				end,
-				add_record = function(_, kind, data)
+				add_record = function(self, kind, data, opts)
+					assert(
+						not (opts and (opts.session_id ~= nil or opts.session_epoch ~= nil)),
+						"legacy session_id/session_epoch forbidden on add_record"
+					)
+					assert(opts and type(opts.owner) == "string" and opts.owner ~= "", "owner required on add_record")
+					if opts.owner ~= self:identity() then
+						return nil, "stale_session"
+					end
 					if fail_persist then
 						error("disk error", 0)
 					end
@@ -1454,11 +1472,29 @@ describe("team", function()
 				info = function()
 					return sess_info
 				end,
-				add_record = function(_, _, rec)
+				identity = function()
+					return "owner:" .. tostring(sess_info.session_id) .. ":" .. tostring(sess_info.session_epoch)
+				end,
+				add_record = function(self, _, rec, opts)
+					assert(
+						not (opts and (opts.session_id ~= nil or opts.session_epoch ~= nil)),
+						"legacy session_id/session_epoch forbidden"
+					)
+					assert(opts and type(opts.owner) == "string" and opts.owner ~= "", "owner required")
+					if opts.owner ~= self:identity() then
+						return nil, "stale_session"
+					end
 					journal_records[#journal_records + 1] = mare.json.decode(mare.json.encode(rec))
 					return { durable = true }
 				end,
-				list_records = function()
+				list_records = function(self, _, opts)
+					assert(
+						not (opts and (opts.session_id ~= nil or opts.session_epoch ~= nil)),
+						"legacy session_id/session_epoch forbidden"
+					)
+					if opts and opts.owner ~= nil and opts.owner ~= self:identity() then
+						return nil, "stale_session"
+					end
 					if fail_list_records then
 						return nil, "journal read unavailable"
 					end

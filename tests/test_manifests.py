@@ -605,6 +605,33 @@ class ManifestCheckerTests(unittest.TestCase):
         )
         self.assert_rejected("invalid methods identifier")
 
+        # 5b. Valid optional_methods passes, while wildcards/duplicates/overlap reject
+        valid_with_optional = valid_web.replace(
+            'methods = ["snapshot"]',
+            'methods = ["snapshot"], optional_methods = ["inspect", "signal"]',
+        )
+        self.write_manifest(beta, "beta", valid_with_optional)
+        self.assertEqual(self.check().returncode, 0)
+        self.write_manifest(
+            beta,
+            "beta",
+            valid_web.replace(
+                'methods = ["snapshot"]',
+                'methods = ["snapshot"], optional_methods = ["*"]',
+            ),
+        )
+        self.assert_rejected("invalid optional_methods identifier")
+        self.write_manifest(
+            beta,
+            "beta",
+            valid_web.replace(
+                'methods = ["snapshot"]',
+                'methods = ["snapshot"], optional_methods = ["snapshot"]',
+            ),
+        )
+        self.assert_rejected("must not overlap")
+        self.write_manifest(beta, "beta", valid_web)
+
         # 6. Reject non-html entry or traversal
         for bad_entry in ("app.js", "../index.html", "/index.html"):
             with self.subTest(bad_entry=bad_entry):

@@ -37,5 +37,5 @@ icon = "terminal"
 slot = "inspector"
 entry = "index.html"
 scope = "session"
-requires_services = [{ service = "terminals", methods = ["snapshot", "inspect", "signal"] }]
+requires_services = [{ service = "terminals", methods = ["snapshot"], optional_methods = ["inspect", "signal"] }]
 order = 30

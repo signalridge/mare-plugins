@@ -141,6 +141,36 @@ return {
 		end, function()
 			return state and state.view() or nil
 		end)
+		local notified_fault_key = nil
+		local function view_writes_blocked(view)
+			return cfg.enforce ~= false and (view.active or view.writes_blocked == true)
+		end
+		local function sync_fault_notice(view)
+			if not view or view.fault == nil then
+				notified_fault_key = nil
+				return
+			end
+			local key = tostring(view.id or "")
+				.. "\0"
+				.. tostring(view.generation or "")
+				.. "\0"
+				.. tostring(view.fault_kind or "")
+				.. "\0"
+				.. tostring(view.fault)
+			if notified_fault_key == key then
+				return
+			end
+			notified_fault_key = key
+			if mare and mare.ui and type(mare.ui.notify) == "function" then
+				local gate_desc = view_writes_blocked(view) and "writes blocked; /plan off to recover"
+					or "writes unblocked"
+				pcall(
+					mare.ui.notify,
+					("Plan mode history fault (%s): %s"):format(gate_desc, tostring(view.fault)),
+					"warning"
+				)
+			end
+		end
 		local function changed(reason)
 			if reason == "waiting" then
 				return -- a caller started waiting; no state changed
@@ -148,6 +178,7 @@ return {
 			ctx.ui:invalidate("plan-mode")
 			local view = state.view()
 			view.reason = reason
+			sync_fault_notice(view)
 			effort.sync(view.active)
 			ctx.bus:emit("plan-mode/changed", view)
 		end
@@ -178,14 +209,26 @@ return {
 			slot = "above-editor",
 			render = function(_, height)
 				local view = state.view()
-				return mare.ui.Lines(height > 0 and (view.active or view.pending ~= nil) and {
-					mare.ui.Line(
-						"PLAN — "
-							.. mode_tag()
-							.. (view.unconfirmed and "; save pending" or view.pending ~= nil and "; change queued" or "")
-							.. "; /plan off to leave"
-					),
-				} or {})
+				if height <= 0 or (not view.active and view.pending == nil and view.fault == nil) then
+					return mare.ui.Lines({})
+				end
+				if view.active or view.pending ~= nil then
+					return mare.ui.Lines({
+						mare.ui.Line(
+							"PLAN — "
+								.. mode_tag()
+								.. (view.unconfirmed and "; save pending" or view.pending ~= nil and "; change queued" or "")
+								.. (view.fault and ("; restore fault: " .. tostring(view.fault)) or "")
+								.. "; /plan off to leave"
+						),
+					})
+				end
+				local gate_desc = view_writes_blocked(view)
+						and ("writes blocked (" .. mode_tag() .. "); /plan off to recover")
+					or "writes unblocked"
+				return mare.ui.Lines({
+					mare.ui.Line("PLAN WARNING — " .. gate_desc .. "; " .. tostring(view.fault)),
+				})
 			end,
 		})
 		ctx.tools:register("exit_plan_mode", {
@@ -266,11 +309,17 @@ return {
 					end
 					local view = state.view()
 					local summary = effort.summary()
+					local fault_suffix = view.fault
+							and ("; fault (" .. (view_writes_blocked(view) and "writes blocked" or "writes unblocked") .. "): " .. tostring(
+								view.fault
+							))
+						or ""
 					mare.ui.notify(
 						"Plan mode "
 							.. (view.active and "on" or "off")
 							.. (" (%s)"):format(mode_tag())
 							.. (view.unconfirmed and "; save pending" or view.pending ~= nil and "; change queued" or "")
+							.. fault_suffix
 							.. (summary and ("; " .. summary) or "")
 					)
 					return

@@ -154,7 +154,10 @@ return function(cfg, state, options_of, ctx, workflow_of)
 
 	--- Policy vote for `tool/before` following the plan-mode precedence order.
 	local function vote(call, info)
-		if cfg.enforce == false or not state.current().active then
+		if
+			cfg.enforce == false
+			or (not state.current().active and not (state.writes_blocked and state.writes_blocked()))
+		then
 			return nil
 		end
 		local name = call and call.name

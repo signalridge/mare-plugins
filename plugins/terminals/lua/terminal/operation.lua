@@ -197,12 +197,18 @@ return function(ctx, cfg, registry, caps)
 				end
 				return self:status()
 			end
+			local PROGRESS_INTERVAL_MS = 200
 			local deadline = wait_opts.timeout_ms and mare.task.clock() + wait_opts.timeout_ms
 			local updated = self.initial_cursor
+			local last_update_clock = nil
 			while not self.done do
 				if wait_opts.update and r.buffer.finish ~= updated then
-					wait_opts.update()
-					updated = r.buffer.finish
+					local now_clock = mare.task.clock()
+					if not last_update_clock or now_clock - last_update_clock >= PROGRESS_INTERVAL_MS then
+						wait_opts.update()
+						updated = r.buffer.finish
+						last_update_clock = now_clock
+					end
 				end
 				if wait_opts.cancel and wait_opts.cancel:is_cancelled() then
 					local interrupt_deadline = mare.task.clock() + math.max(cfg.poll_interval_ms * 2, 100)

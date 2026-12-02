@@ -23,5 +23,5 @@ icon = "layers"
 slot = "inspector"
 entry = "index.html"
 scope = "session"
-requires_services = [{ service = "team", methods = ["snapshot", "list", "release_lease"] }]
+requires_services = [{ service = "team", methods = ["snapshot"], optional_methods = ["list", "release_lease"] }]
 order = 40

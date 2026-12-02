@@ -204,18 +204,37 @@ describe("workflow", function()
 	it("enforces monotonic prefix invariant in session records and reconstructs interrupted runs", function()
 		local stored = {}
 		local fail_next = false
+		local cur_sess_id, cur_sess_epoch = "sess-1", "gen-1"
 		local session_mock = {
 			info = function()
-				return { session_id = "sess-1", session_epoch = "gen-1", ephemeral = false, readonly = false }
+				return { session_id = cur_sess_id, session_epoch = cur_sess_epoch, ephemeral = false, readonly = false }
 			end,
-			add_record = function(_, kind, data)
+			identity = function()
+				return "owner:" .. tostring(cur_sess_id) .. ":" .. tostring(cur_sess_epoch)
+			end,
+			add_record = function(self, kind, data, opts)
+				assert(
+					not (opts and (opts.session_id ~= nil or opts.session_epoch ~= nil)),
+					"legacy session_id/session_epoch forbidden on add_record"
+				)
+				assert(opts and type(opts.owner) == "string" and opts.owner ~= "", "owner required on add_record")
+				if opts.owner ~= self:identity() then
+					return nil, "stale_session"
+				end
 				if fail_next then
 					error("disk full", 0)
 				end
 				stored[#stored + 1] = { kind = kind, data = data }
 				return { durable = true }
 			end,
-			list_records = function(_, kind)
+			list_records = function(self, kind, opts)
+				assert(
+					not (opts and (opts.session_id ~= nil or opts.session_epoch ~= nil)),
+					"legacy session_id/session_epoch forbidden on list_records"
+				)
+				if opts and opts.owner ~= nil and opts.owner ~= self:identity() then
+					return nil, "stale_session"
+				end
 				local out = {}
 				for _, r in ipairs(stored) do
 					if r.kind == kind then
@@ -253,6 +272,17 @@ describe("workflow", function()
 		expect.eq(#reconstructed, 2)
 		expect.eq(reconstructed[1].status, "completed")
 		expect.eq(reconstructed[2].status, "interrupted")
+
+		-- Stale writer after session switch refuses write without touching B
+		local before_stale = #stored
+		local w_stale = records.new_writer(function()
+			return session_mock
+		end)
+		expect.truthy(w_stale.run_start({ run_id = "r-stale", name = "s", description = "d", started_at_ms = 30 }))
+		cur_sess_id, cur_sess_epoch = "sess-2", "gen-1"
+		expect.falsy(w_stale.agent_start(1, { run_id = "r-stale", seq = 1, label = "a", started_at_ms = 31 }))
+		expect.eq(#stored, before_stale + 1)
+		cur_sess_id, cur_sess_epoch = "sess-1", "gen-1"
 		expect.eq(reconstructed[2].agents[1].status, "interrupted")
 	end)
 
@@ -966,7 +996,18 @@ describe("workflow", function()
 						info = function()
 							return pre_sess
 						end,
-						add_record = function(_, k, d)
+						identity = function()
+							return "owner:" .. tostring(pre_sess.session_id) .. ":" .. tostring(pre_sess.session_epoch)
+						end,
+						add_record = function(self, k, d, opts)
+							assert(
+								not (opts and (opts.session_id ~= nil or opts.session_epoch ~= nil)),
+								"legacy session_id/session_epoch forbidden"
+							)
+							assert(opts and type(opts.owner) == "string" and opts.owner ~= "", "owner required")
+							if opts.owner ~= self:identity() then
+								return nil, "stale_session"
+							end
 							pre_recs[#pre_recs + 1] = { k = k, d = d }
 							return { durable = true }
 						end,

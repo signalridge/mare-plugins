@@ -82,6 +82,9 @@ describe("session-title", function()
 						ephemeral = state.ephemeral,
 					}
 				end,
+				identity = function()
+					return "owner:" .. tostring(state.id) .. ":" .. tostring(state.generation)
+				end,
 				available = function()
 					return true
 				end,
@@ -99,12 +102,27 @@ describe("session-title", function()
 				path_to = function()
 					return entries
 				end,
-				add_record = function(_, kind, data)
+				add_record = function(self, kind, data, opts)
+					assert(
+						not (opts and (opts.session_id ~= nil or opts.session_epoch ~= nil)),
+						"legacy session_id/session_epoch forbidden on add_record"
+					)
+					assert(opts and type(opts.owner) == "string" and opts.owner ~= "", "owner required on add_record")
+					if opts.owner ~= self:identity() then
+						return nil, "stale_session"
+					end
 					records_store[#records_store + 1] =
-						{ session_id = state.id, kind = kind, data = support.shallow_copy(data) }
+						{ session_id = state.id, owner = opts.owner, kind = kind, data = support.shallow_copy(data) }
 					return { durable = true }
 				end,
-				list_records = function(_, kind)
+				list_records = function(self, kind, opts)
+					assert(
+						not (opts and (opts.session_id ~= nil or opts.session_epoch ~= nil)),
+						"legacy session_id/session_epoch forbidden on list_records"
+					)
+					if opts and opts.owner ~= nil and opts.owner ~= self:identity() then
+						return nil, "stale_session"
+					end
 					local out = {}
 					for _, r in ipairs(records_store) do
 						if r.session_id == state.id and r.kind == kind then

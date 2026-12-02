@@ -664,11 +664,20 @@ function M.new(deps)
 		local cancel = exec_opts.cancel and exec_opts.cancel:child() or mare.task.token()
 		local run_id = "wf-" .. mare.crypto.random_hex(6)
 		local sess_info = current_session_info()
+		local sess_owner = (svc.session and require("mare_lib").callable(svc.session.identity))
+				and select(
+					2,
+					pcall(function()
+						return svc.session:identity()
+					end)
+				)
+			or nil
 		local origin_session = exec_opts.origin_session
 			or {
 				id = sess_info.session_id,
 				generation = sess_info.session_epoch,
 				ephemeral = sess_info.ephemeral == true,
+				owner = type(sess_owner) == "string" and sess_owner or nil,
 			}
 		local run_state = { cancel = cancel, origin = origin_session, session_switched = false }
 		active_runs[run_id] = run_state
@@ -1324,10 +1333,19 @@ function M.new(deps)
 			end
 
 			local origin_info = current_session_info()
+			local origin_owner = (svc.session and require("mare_lib").callable(svc.session.identity))
+					and select(
+						2,
+						pcall(function()
+							return svc.session:identity()
+						end)
+					)
+				or nil
 			local origin_session = {
 				id = origin_info.session_id,
 				generation = origin_info.session_epoch,
 				ephemeral = origin_info.ephemeral == true,
+				owner = type(origin_owner) == "string" and origin_owner or nil,
 			}
 			local buf = make_job_buffer()
 			local bg_cancel = mare.task.token()

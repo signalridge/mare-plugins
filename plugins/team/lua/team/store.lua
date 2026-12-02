@@ -181,11 +181,24 @@ function M.create(ctx, cfg, svc, on_change)
 
 	local function session_info()
 		local sess = svc.session
-		if not sess or type(sess.info) ~= "function" then
-			return {}
+		if not sess then
+			return {}, nil
 		end
-		local ok, info = pcall(sess.info, sess)
-		return ok and type(info) == "table" and info or {}
+		local info = {}
+		if type(sess.info) == "function" then
+			local ok, res = pcall(sess.info, sess)
+			if ok and type(res) == "table" then
+				info = res
+			end
+		end
+		local owner_token = nil
+		if require("mare_lib").callable(sess.identity) then
+			local ok_id, tok = pcall(sess.identity, sess)
+			if ok_id and type(tok) == "string" and tok ~= "" then
+				owner_token = tok
+			end
+		end
+		return info, owner_token
 	end
 
 	function S.session_info()
@@ -363,24 +376,27 @@ function M.create(ctx, cfg, svc, on_change)
 		return true, sess
 	end
 
-	local function append_session_record(info, rec)
+	local function append_session_record(info, rec, owner_token)
 		local ok_can, sess = can_record_session(info)
 		if not ok_can or not sess then
 			return true
 		end
-		local ok, saved, err = pcall(sess.add_record, sess, "team/task", rec, {
-			persist = true,
-			sync = true,
-			session_id = info.session_id,
-			session_epoch = info.session_epoch,
-		})
+		local rec_opts = { persist = true, sync = true }
+		if owner_token then
+			rec_opts.owner = owner_token
+		end
+		local ok, saved, err = pcall(sess.add_record, sess, "team/task", rec, rec_opts)
 		if not ok or not saved then
 			local detail = not ok and (require("mare_lib").error_message(saved) or saved)
 				or (require("mare_lib").error_message(err) or err)
 			return false, "failed to persist team record: " .. tostring(detail), "persist_failed"
 		end
-		local after = session_info()
-		if after.session_id ~= info.session_id or after.session_epoch ~= info.session_epoch then
+		local after, after_token = session_info()
+		if
+			(owner_token and after_token ~= owner_token)
+			or after.session_id ~= info.session_id
+			or after.session_epoch ~= info.session_epoch
+		then
 			return false, "session changed while saving team record", "stale_session"
 		end
 		if type(rec.seq) == "number" and rec.seq > S.journal_flushed_seq then
@@ -435,7 +451,7 @@ function M.create(ctx, cfg, svc, on_change)
 		return board, ops, nil, nil
 	end
 
-	local function reconcile_locked(path, session_id, info, base_board, base_flushed)
+	local function reconcile_locked(path, session_id, info, base_board, base_flushed, owner_token)
 		local starting_board = base_board or S.board
 		local flushed = base_flushed or S.journal_flushed_seq
 		local doc, r_err, r_code = read_disk_locked(path, session_id)
@@ -455,7 +471,7 @@ function M.create(ctx, cfg, svc, on_change)
 		if can_record_session(info) then
 			for _, op in ipairs(ops) do
 				if type(op) == "table" and (op.seq or 0) > flushed then
-					local ok_p, p_err, p_code = append_session_record(info, op)
+					local ok_p, p_err, p_code = append_session_record(info, op, owner_token)
 					if not ok_p then
 						return ops, false, p_err, p_code, true, disk_seq, doc_flushed, working, flushed
 					end
@@ -520,7 +536,7 @@ function M.create(ctx, cfg, svc, on_change)
 			if S.fault then
 				return nil, S.fault, "persist_failed"
 			end
-			local info = session_info()
+			local info, owner_token = session_info()
 			if info.readonly then
 				return nil, "team board cannot be modified in a read-only session", "read_only"
 			end
@@ -535,7 +551,7 @@ function M.create(ctx, cfg, svc, on_change)
 					true, nil, nil, false, 0, S.board, S.journal_flushed_seq
 				if mirror_path then
 					existing_ops, ok_rec, r_err, r_code, had_doc, _, doc_flushed, working_board, flushed_after =
-						reconcile_locked(mirror_path, mirror_sid, info, S.board, S.journal_flushed_seq)
+						reconcile_locked(mirror_path, mirror_sid, info, S.board, S.journal_flushed_seq, owner_token)
 					if type(flushed_after) == "number" and flushed_after > S.journal_flushed_seq then
 						S.journal_flushed_seq = flushed_after
 					end
@@ -566,7 +582,7 @@ function M.create(ctx, cfg, svc, on_change)
 				end
 
 				if can_record_session(info) then
-					local ok_p, p_err, p_code = append_session_record(info, rec)
+					local ok_p, p_err, p_code = append_session_record(info, rec, owner_token)
 					if not ok_p then
 						if mirror_path then
 							if had_doc then
@@ -708,7 +724,7 @@ function M.create(ctx, cfg, svc, on_change)
 		S.fault = nil
 
 		in_host(function()
-			local info = session_info()
+			local info, owner_token = session_info()
 			local same_session = S._has_owner
 				and S.owner_session_id == info.session_id
 				and S.owner_session_epoch == info.session_epoch
@@ -719,7 +735,8 @@ function M.create(ctx, cfg, svc, on_change)
 			local candidate_flushed_seq = 0
 			local stage1_err = nil
 			if not (mare and mare.mode == "child") and sess and require("mare_lib").callable(sess.list_records) then
-				local ok_r, recs, j_err = pcall(require("mare_lib").all_records, sess, "team/task")
+				local list_opts = owner_token and { owner = owner_token } or nil
+				local ok_r, recs, j_err = pcall(require("mare_lib").all_records, sess, "team/task", list_opts)
 				if not ok_r or type(recs) ~= "table" then
 					local raw_err = not ok_r and recs or j_err
 					local detail = (raw_err ~= nil and require("mare_lib").error_message(raw_err))
@@ -793,7 +810,14 @@ function M.create(ctx, cfg, svc, on_change)
 					local stage2_flushed = candidate_flushed_seq
 					local lock_ok, lerr = with_file_lock(mirror_path, nil, function()
 						local ops, ok_rec, r_err, _, had_doc, disk_seq, doc_flushed, working, flushed =
-							reconcile_locked(mirror_path, mirror_sid, info, candidate_board, candidate_flushed_seq)
+							reconcile_locked(
+								mirror_path,
+								mirror_sid,
+								info,
+								candidate_board,
+								candidate_flushed_seq,
+								owner_token
+							)
 						if type(flushed) == "number" and flushed > stage2_flushed then
 							stage2_flushed = flushed
 						end

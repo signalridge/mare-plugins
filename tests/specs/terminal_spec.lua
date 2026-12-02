@@ -2806,4 +2806,161 @@ describe("terminal", function()
 		expect.eq(rec.name, "dev")
 		reg:close(rec, 0)
 	end)
+
+	it("fences pending open across workspace/changed cleanup without leaking orphaned terminal", function()
+		local cfg = copy_cfg()
+		local listeners = {}
+		local ctx = {
+			agent = {
+				id = function()
+					return "agent-open-fence"
+				end,
+			},
+			on = function(_, ev, fn)
+				listeners[ev] = fn
+			end,
+			effect = function() end,
+			spawn = function(_, fn)
+				return mare.task.spawn(fn)
+			end,
+		}
+		local entered_tx, entered_rx = mare.task.channel()
+		local gate_tx, gate_rx = mare.task.channel()
+		local block_open = true
+		local stopped_calls = 0
+		local reg = Registry(ctx, cfg, {
+			get = function()
+				return {
+					name = "bash",
+					active = true,
+					removed = mare.task.token(),
+					open = function()
+						if block_open then
+							entered_tx:send(true)
+							gate_rx:recv()
+						end
+						return {
+							write = function() end,
+							view = function()
+								return { prompt_generation = 1, screen = "" }
+							end,
+							exit_status = function()
+								return nil
+							end,
+							try_wait = function()
+								return nil
+							end,
+							read_text = function()
+								return nil
+							end,
+							kill = function()
+								stopped_calls = stopped_calls + 1
+							end,
+							stop = function()
+								stopped_calls = stopped_calls + 1
+								return { stopped = true, stop_unconfirmed = false }
+							end,
+						}
+					end,
+				}
+			end,
+			on_remove = function() end,
+		})
+
+		local open_res_tx, open_res_rx = mare.task.channel()
+		mare.task.spawn(function()
+			local ok_open, err_or_rec = pcall(function()
+				return reg:open("fenced", "/tmp", { cancel = mare.task.token() }, "bash")
+			end)
+			open_res_tx:send({ ok = ok_open, val = err_or_rec })
+		end)
+
+		expect.eq(entered_rx:recv(), true)
+		listeners["workspace/changed"]()
+		gate_tx:send(true)
+		local outcome = open_res_rx:recv()
+		expect.falsy(outcome.ok)
+		expect.truthy(tostring(outcome.val):find("closed while opening", 1, true))
+		expect.eq(stopped_calls, 1)
+		expect.eq(#reg:list(), 0)
+
+		block_open = false
+		local fresh = reg:open("fenced", "/tmp", { cancel = mare.task.token() }, "bash")
+		expect.truthy(fresh)
+		expect.eq(fresh.generation, 1)
+		expect.eq(reg:get(fresh.id), fresh)
+		reg:close(fresh, 0)
+	end)
+
+	it(
+		"throttles partial progress updates to ~200 ms across 50 ms streaming output without delaying completion",
+		function()
+			local orig_clock, orig_sleep = mare.task.clock, mare.task.sleep
+			local fake_clock = 0
+			local _restore <close> = setmetatable({}, {
+				__close = function()
+					mare.task.clock = orig_clock
+					mare.task.sleep = orig_sleep
+				end,
+			})
+			local ocfg = copy_cfg()
+			ocfg.poll_interval_ms = 50
+			ocfg.read_max_bytes = 256 * 1024
+			local op_ctx = {
+				spawn = function(_, fn)
+					return {
+						fn = fn,
+					}
+				end,
+			}
+			local ops = Operation(op_ctx, ocfg, {}, { foreground = false, foreground_signals = false })
+			local fake_rec = {
+				busy = false,
+				closing = false,
+				eof = false,
+				last_output = 0,
+				buffer = Buffer.new(1024 * 1024, 10000),
+				pty = {
+					view = function()
+						return { prompt_generation = 1, tail = "" }
+					end,
+					foreground = function()
+						return nil
+					end,
+					write = function() end,
+				},
+			}
+			local tok = mare.task.token()
+			mare.task.clock = function()
+				return fake_clock
+			end
+			local op = ops:start(fake_rec, "seq 1 20\r", 5000, tok)
+			local chunk = string.rep("A", 16 * 1024)
+			mare.task.sleep = function(ms, sleep_tok)
+				if sleep_tok and sleep_tok:is_cancelled() then
+					return
+				end
+				fake_clock = fake_clock + ms
+				fake_rec.buffer:append(chunk)
+				op.buffer:append(chunk)
+			end
+
+			local update_calls = 0
+			local total_delta_bytes = 0
+			local res = op:wait({
+				timeout_ms = 1000,
+				cancel = tok,
+				update = function()
+					update_calls = update_calls + 1
+					local out = fake_rec.buffer:delta(op.initial_cursor, ocfg.read_max_bytes)
+					total_delta_bytes = total_delta_bytes + #out
+				end,
+			})
+			expect.eq(update_calls, 5)
+			expect.truthy(total_delta_bytes < 1000000)
+			local final_delta = fake_rec.buffer:delta(op.initial_cursor, 1024 * 1024)
+			expect.eq(#final_delta, 20 * 16 * 1024)
+			expect.truthy(res)
+		end
+	)
 end)

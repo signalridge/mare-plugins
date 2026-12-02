@@ -803,7 +803,7 @@ function M.create(ctx, svc)
 			run_out.description = ""
 			run_out.status = safe_status
 			run_out.background = false
-			run_out.stop_unconfirmed = false
+			run_out.stop_unconfirmed = run.stop_unconfirmed == true
 			run_out.counts = safe_counts
 			run_out.phases = json_array({})
 			run_out.agents = json_array({})

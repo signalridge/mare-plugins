@@ -63,16 +63,22 @@ return function(ctx, commands, turn, state)
 		end
 	end
 
-	local function owner_key(id, gen)
+	local function owner_key(id, gen, token)
+		if token ~= nil then
+			return "token:" .. tostring(token)
+		end
 		return tostring(id or "") .. "\0" .. tostring(gen or "")
 	end
 
-	local function same_owner(expected_id, expected_gen)
+	local function same_owner(expected_id, expected_gen, expected_token)
 		if disposed then
 			return false
 		end
-		local cur_id, cur_gen = session_owner(ctx)
-		return cur_id == expected_id and cur_gen == expected_gen
+		local cur_id, cur_gen, cur_token = session_owner(ctx)
+		if expected_token ~= nil and cur_token ~= nil then
+			return cur_token == expected_token
+		end
+		return cur_id == expected_id and cur_gen == expected_gen and cur_token == expected_token
 	end
 
 	local function refresh_working()
@@ -113,8 +119,8 @@ return function(ctx, commands, turn, state)
 	end
 
 	local function rotate_session_token()
-		local cur_id, cur_gen = session_owner(ctx)
-		local key = owner_key(cur_id, cur_gen)
+		local cur_id, cur_gen, cur_token = session_owner(ctx)
+		local key = owner_key(cur_id, cur_gen, cur_token)
 		if current_session_key == nil then
 			current_session_key = key
 			return
@@ -123,15 +129,21 @@ return function(ctx, commands, turn, state)
 			return
 		end
 		current_session_key = key
+		recent_runs = {}
+		replayed_runs = {}
 		if session_token then
 			pcall(session_token.cancel, session_token)
 			session_token = lifetime and lifetime:child() or nil
 		end
 		rebuild_async_queue(function(job)
-			return job.owner_id == cur_id and job.owner_gen == cur_gen and active_command_set[job.command]
+			local job_same = (job.owner_token ~= nil and cur_token ~= nil) and (job.owner_token == cur_token)
+				or (job.owner_id == cur_id and job.owner_gen == cur_gen and job.owner_token == cur_token)
+			return job_same and active_command_set[job.command]
 		end)
 		for run_id, item in pairs(active_runs) do
-			if item.async and (item.owner_id ~= cur_id or item.owner_gen ~= cur_gen) then
+			local item_same = (item.owner_token ~= nil and cur_token ~= nil) and (item.owner_token == cur_token)
+				or (item.owner_id == cur_id and item.owner_gen == cur_gen and item.owner_token == cur_token)
+			if not item_same then
 				active_runs[run_id] = nil
 			end
 		end
@@ -148,6 +160,7 @@ return function(ctx, commands, turn, state)
 
 	if ctx.agent and require("mare_lib").callable(ctx.agent.register_activity) then
 		ctx.agent:register_activity("hooks", function()
+			rotate_session_token()
 			local active = mare.json and type(mare.json.array) == "function" and mare.json.array({}) or {}
 			for _, item in pairs(active_runs) do
 				active[#active + 1] = {
@@ -176,7 +189,9 @@ return function(ctx, commands, turn, state)
 		if not (ctx.session and require("mare_lib").callable(ctx.session.list_records)) then
 			return
 		end
-		local ok, recs = pcall(require("mare_lib").all_records, ctx.session, "hooks/audit")
+		local _, _, owner_token = session_owner(ctx)
+		local list_opts = owner_token and { owner = owner_token } or nil
+		local ok, recs = pcall(require("mare_lib").all_records, ctx.session, "hooks/audit", list_opts)
 		if not ok or type(recs) ~= "table" or #recs == 0 then
 			return
 		end
@@ -364,7 +379,13 @@ return function(ctx, commands, turn, state)
 		end
 	end)
 
-	local function record_audit(command, event, vote, started_at, ended_at, owner_id, owner_gen)
+	local function record_audit(command, event, vote, started_at, ended_at, owner_id, owner_gen, owner_token)
+		rotate_session_token()
+		if owner_id ~= nil or owner_gen ~= nil or owner_token ~= nil then
+			if not same_owner(owner_id, owner_gen, owner_token) then
+				return
+			end
+		end
 		local outcome = vote.failed and "failed"
 			or ((vote.decision == "deny" or vote.decision == "ask") and "blocked")
 			or "completed"
@@ -384,9 +405,7 @@ return function(ctx, commands, turn, state)
 			table.remove(recent_runs, 1)
 		end
 		if mare.mode ~= "child" and ctx.session and require("mare_lib").callable(ctx.session.add_record) then
-			local rec_opts = (type(owner_id) == "string" and type(owner_gen) == "string")
-					and { session_id = owner_id, session_epoch = owner_gen }
-				or nil
+			local rec_opts = owner_token and { owner = owner_token } or nil
 			pcall(ctx.session.add_record, ctx.session, "hooks/audit", entry, rec_opts)
 		end
 	end
@@ -450,7 +469,7 @@ return function(ctx, commands, turn, state)
 			disposed
 			or not active_command_set[job.command]
 			or (job.cancel_token and job.cancel_token:is_cancelled())
-			or not same_owner(job.owner_id, job.owner_gen)
+			or not same_owner(job.owner_id, job.owner_gen, job.owner_token)
 		then
 			return
 		end
@@ -464,6 +483,7 @@ return function(ctx, commands, turn, state)
 			async = true,
 			owner_id = job.owner_id,
 			owner_gen = job.owner_gen,
+			owner_token = job.owner_token,
 			status_message = job.command.status_message,
 			started_at = started_at,
 		}
@@ -496,7 +516,7 @@ return function(ctx, commands, turn, state)
 		if
 			disposed
 			or (job.cancel_token and job.cancel_token:is_cancelled())
-			or not same_owner(job.owner_id, job.owner_gen)
+			or not same_owner(job.owner_id, job.owner_gen, job.owner_token)
 		then
 			return
 		end
@@ -511,7 +531,8 @@ return function(ctx, commands, turn, state)
 				started_at,
 				now_ms(),
 				job.owner_id,
-				job.owner_gen
+				job.owner_gen,
+				job.owner_token
 			)
 			return
 		end
@@ -536,7 +557,8 @@ return function(ctx, commands, turn, state)
 				started_at,
 				now_ms(),
 				job.owner_id,
-				job.owner_gen
+				job.owner_gen,
+				job.owner_token
 			)
 			ui_notify(job.command.label .. ": " .. failed_reason, "warning")
 		else
@@ -547,7 +569,8 @@ return function(ctx, commands, turn, state)
 				started_at,
 				now_ms(),
 				job.owner_id,
-				job.owner_gen
+				job.owner_gen,
+				job.owner_token
 			)
 			if outcome.system_message and outcome.system_message ~= "" and not outcome.suppress_output then
 				ui_notify(outcome.system_message, "warning")
@@ -727,10 +750,20 @@ return function(ctx, commands, turn, state)
 		end
 
 		for _, command in ipairs(async_commands) do
+			local owner_id, owner_gen, owner_token = session_owner(ctx)
 			if not (mare.task and type(mare.task.spawn) == "function") then
 				local reason = "async hook requires mare.task.spawn"
 				mare.log("warn", command.label .. ": " .. reason)
-				record_audit(command, event, { decision = "allow", reason = reason, failed = true }, now_ms(), now_ms())
+				record_audit(
+					command,
+					event,
+					{ decision = "allow", reason = reason, failed = true },
+					now_ms(),
+					now_ms(),
+					owner_id,
+					owner_gen,
+					owner_token
+				)
 			else
 				local trusted, trust_err, expected_hash = true, nil, nil
 				if state then
@@ -745,13 +778,15 @@ return function(ctx, commands, turn, state)
 						event,
 						{ decision = "allow", reason = reason, failed = true },
 						now_ms(),
-						now_ms()
+						now_ms(),
+						owner_id,
+						owner_gen,
+						owner_token
 					)
-				else
+				elseif same_owner(owner_id, owner_gen, owner_token) then
 					if not expected_hash and state and state.current_hash then
 						expected_hash = state.current_hash(command)
 					end
-					local owner_id, owner_gen = session_owner(ctx)
 					local payload, env = build_invocation(command, event, fields)
 					local queued_ok, queue_err = schedule_async({
 						command = command,
@@ -761,6 +796,7 @@ return function(ctx, commands, turn, state)
 						expected_hash = expected_hash,
 						owner_id = owner_id,
 						owner_gen = owner_gen,
+						owner_token = owner_token,
 						cancel_token = session_token or lifetime,
 					})
 					if not queued_ok then
@@ -774,7 +810,8 @@ return function(ctx, commands, turn, state)
 							now_ms(),
 							now_ms(),
 							owner_id,
-							owner_gen
+							owner_gen,
+							owner_token
 						)
 					end
 				end
@@ -782,6 +819,7 @@ return function(ctx, commands, turn, state)
 		end
 
 		local function run_one(command)
+			local owner_id, owner_gen, owner_token = session_owner(ctx)
 			next_run_id = next_run_id + 1
 			local run_id = next_run_id
 			local started_at = now_ms()
@@ -789,6 +827,9 @@ return function(ctx, commands, turn, state)
 				id = command.id,
 				label = command.label,
 				event = event,
+				owner_id = owner_id,
+				owner_gen = owner_gen,
+				owner_token = owner_token,
 				status_message = command.status_message,
 				started_at = started_at,
 			}
@@ -823,7 +864,7 @@ return function(ctx, commands, turn, state)
 				end
 				vote = { decision = observer and "allow" or "deny", reason = reason, failed = true }
 			end
-			record_audit(command, event, vote, started_at, now_ms())
+			record_audit(command, event, vote, started_at, now_ms(), owner_id, owner_gen, owner_token)
 			return vote
 		end
 

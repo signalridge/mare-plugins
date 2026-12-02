@@ -19,13 +19,23 @@ return function(ctx, cfg)
 	local viewer
 
 	local function info()
-		return ctx.session:info()
+		local current = ctx.session:info()
+		local owner = ctx.session:identity()
+		return {
+			session_id = current.session_id,
+			session_epoch = current.session_epoch,
+			ephemeral = current.ephemeral,
+			readonly = current.readonly,
+			unstable = current.unstable,
+			owner = owner,
+		}
 	end
 
 	local function same(owner, cancel)
 		local current = info()
 		return not disposed
 			and not (cancel and cancel:is_cancelled())
+			and current.owner == owner.owner
 			and current.session_id == owner.session_id
 			and current.session_epoch == owner.session_epoch
 	end
@@ -41,7 +51,7 @@ return function(ctx, cfg)
 		end
 		local opts = { persist = not owner.ephemeral, sync = not owner.ephemeral }
 		if not owner.ephemeral then
-			opts.session_id, opts.session_epoch = owner.session_id, owner.session_epoch
+			opts.owner = owner.owner
 		end
 		local ok, saved, err = pcall(ctx.session.add_record, ctx.session, kind, data, opts)
 		if not ok or not saved or not same(owner, cancel) then
@@ -81,12 +91,8 @@ return function(ctx, cfg)
 			return artifact
 		end
 		if not owner.ephemeral then
-			local ok, entries = pcall(
-				require("mare_lib").all_records,
-				ctx.session,
-				"mermaid/artifact",
-				{ session_id = owner.session_id, session_epoch = owner.session_epoch }
-			)
+			local ok, entries =
+				pcall(require("mare_lib").all_records, ctx.session, "mermaid/artifact", { owner = owner.owner })
 			if ok and type(entries) == "table" then
 				for index = #entries, 1, -1 do
 					local entry = entries[index]
@@ -323,8 +329,7 @@ return function(ctx, cfg)
 					idempotent = definition.idempotent,
 					durable = phase ~= "completed",
 					cancel = phase ~= "completed" and job_cancel or nil,
-					session_id = owner.session_id,
-					session_epoch = owner.session_epoch,
+					owner = owner.owner,
 				})
 				if not ok or not saved then
 					local detail = not ok and (require("mare_lib").error_message(saved) or saved)

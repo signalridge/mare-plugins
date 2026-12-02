@@ -642,4 +642,52 @@ describe("schedule durable delivery", function()
 		local c_view = assert(domain.view(nil, nil, { id = t3.record.id }))
 		expect.eq(c_view.reservation, nil)
 	end)
+
+	it("preserves rearmed scheduled_at and active status when old pre-edit reservation ACK arrives", function()
+		local t = assert(domain.create(nil, nil, {
+			title = "Rearm before ack",
+			prompt = "Ping rearm",
+			timing = { kind = "after", after_seconds = 60 },
+			target = { kind = "session", session_id = "sess-1" },
+		}))
+		local entered_tx, entered_rx = mare.task.channel()
+		local gate_tx, gate_rx = mare.task.channel()
+		env.enqueue_behavior = function()
+			entered_tx:send(true)
+			gate_rx:recv()
+			return { status = "queued", durable = true, input_id = "in-rearm", session_id = "sess-1" }
+		end
+
+		env.now = env.now + 60000
+		local run_done_tx, run_done_rx = mare.task.channel()
+		mare.task.spawn(function()
+			local res, err = drive()
+			run_done_tx:send({ res = res, err = err })
+		end)
+
+		expect.eq(entered_rx:recv(), true)
+		env.now = env.now + 10000
+		local mid_view = assert(domain.view(nil, nil, { id = t.record.id }))
+		local edited = assert(domain.edit(nil, nil, {
+			id = t.record.id,
+			action = "update",
+			expected_updated_at = mid_view.updated_at,
+			patch = { timing = { kind = "after", after_seconds = 60 } },
+		}))
+		local rearmed_at = edited.record.scheduled_at
+		expect.truthy(rearmed_at > t.record.scheduled_at)
+		expect.eq(edited.status, "active")
+
+		gate_tx:send(true)
+		local finished = run_done_rx:recv()
+		expect.eq(finished.err, nil)
+		env.enqueue_behavior = nil
+
+		local after_view = assert(domain.view(nil, nil, { id = t.record.id }))
+		expect.eq(after_view.status, "active")
+		expect.eq(after_view.record.scheduled_at, rearmed_at)
+		expect.eq(after_view.reservation, nil)
+		expect.eq(#after_view.delivery_history.records, 1)
+		expect.eq(after_view.delivery_history.records[1].message_id, "in-rearm")
+	end)
 end)

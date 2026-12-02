@@ -25,6 +25,7 @@ return {
 			errors = {
 				invalid_schedule = { doc = "invalid schedule prompt, interval, action, filter, or query" },
 				not_found = { doc = "schedule task or definition was not found" },
+				conflict = { doc = "schedule definition changed concurrently; reread before retrying" },
 				schedule_unavailable = { doc = "schedule state or storage is unavailable in this session" },
 			},
 			methods = {
@@ -76,10 +77,12 @@ return {
 					result = {
 						type = "object",
 						properties = {
-							ok = { type = "boolean" },
+							id = { type = "string" },
+							action = { type = "string", enum = { "pause", "resume", "stop" } },
+							status = { type = "string", enum = { "paused", "active", "stopped" } },
 							note = { type = "string" },
 						},
-						required = { "ok", "note" },
+						required = { "id", "action", "status", "note" },
 						additionalProperties = false,
 					},
 					errors = { "invalid_schedule", "not_found", "schedule_unavailable" },
@@ -165,7 +168,7 @@ return {
 					order = { "request", "options" },
 					lua = { options = "table?" },
 					result = { type = "object" },
-					errors = { "invalid_schedule", "not_found", "schedule_unavailable" },
+					errors = { "invalid_schedule", "not_found", "conflict", "schedule_unavailable" },
 				},
 				history = {
 					doc = "Query delivery history for durable schedules.",
@@ -236,7 +239,7 @@ return {
 					result = { type = "object" },
 				},
 				snapshot = {
-					doc = "Return a detached read-only snapshot of durable schedules, session loop timers, and delivery limits (session-scoped; host-scoped durable mutations use view/history/toggle_durable).",
+					doc = "Return a detached read-only snapshot of durable schedules, session loop timers, and delivery limits (session-scoped; host-scoped durable reads use view/history, session-scoped toggle uses toggle_durable).",
 					expose = "both",
 					access = "peer",
 					scope = "session",
@@ -263,10 +266,10 @@ return {
 					errors = { "schedule_unavailable" },
 				},
 				toggle_durable = {
-					doc = "Pause or resume a durable scheduled definition.",
+					doc = "Pause or resume a durable scheduled definition for the current session.",
 					expose = "both",
 					access = "primary",
-					scope = "host",
+					scope = "session",
 					params = {
 						type = "object",
 						properties = {
@@ -278,8 +281,19 @@ return {
 						additionalProperties = false,
 					},
 					order = { "id", "active", "expected_updated_at" },
-					result = { type = "object" },
-					errors = { "invalid_schedule", "not_found", "schedule_unavailable" },
+					result = {
+						type = "object",
+						properties = {
+							id = { type = "string" },
+							status = { type = "string", enum = { "active", "paused", "ended" } },
+							revision = { type = "integer" },
+							updated_at = { type = "string" },
+							scheduled_at = { type = "string" },
+						},
+						required = { "id", "status", "revision", "updated_at", "scheduled_at" },
+						additionalProperties = false,
+					},
+					errors = { "invalid_schedule", "not_found", "conflict", "schedule_unavailable" },
 				},
 			},
 		},
@@ -350,6 +364,8 @@ return {
 				or lower:find("at least", 1, true)
 			then
 				code = "invalid_schedule"
+			elseif raw_code == "schedule_conflict" or raw_code == "conflict" then
+				code = "conflict"
 			elseif
 				raw_code == "not_found"
 				or raw_code == "schedule_not_found"
@@ -375,13 +391,23 @@ return {
 				return res
 			end
 		end
+		local CONTROL_STATUS = {
+			stop = "stopped",
+			pause = "paused",
+			resume = "active",
+		}
 		local function wrap_control(fn)
-			return function(...)
-				local res, note = fn(...)
+			return function(self, caller, action, target)
+				local res, note = fn(self, caller, action, target)
 				if res == nil and note ~= nil then
 					raise_schedule_error(note, "schedule_unavailable")
 				end
-				return { ok = res == true, note = tostring(note or "") }
+				return {
+					id = tostring(target),
+					action = action,
+					status = CONTROL_STATUS[action] or "stopped",
+					note = tostring(note or ""),
+				}
 			end
 		end
 		local function normalize_null(v)
@@ -574,12 +600,23 @@ return {
 				return payload
 			end,
 			toggle_durable = function(_, _, id, active, expected_updated_at)
-				return edit_durable(nil, nil, {
+				local updated = edit_durable(nil, nil, {
 					id = id,
 					action = "update",
 					expected_updated_at = normalize_null(expected_updated_at),
 					patch = { active = active == true },
 				})
+				if type(updated) ~= "table" or type(updated.record) ~= "table" then
+					raise_schedule_error("schedule update failed", "schedule_unavailable")
+					return error("schedule update failed")
+				end
+				return {
+					id = updated.record.id,
+					status = updated.status,
+					revision = updated.revision,
+					updated_at = updated.updated_at,
+					scheduled_at = updated.record.scheduled_at,
+				}
 			end,
 		}
 		require("mare_lib").service(ctx, "schedule", facade)

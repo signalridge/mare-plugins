@@ -265,7 +265,12 @@ def validate_web_panels(
             for ridx, req in enumerate(reqs):
                 rctx = f"{ctx}.requires_services[{ridx}]"
                 assert isinstance(req, dict), f"{rctx}: requirement must be a table"
-                unknown_req = set(req.keys()) - {"service", "methods", "capabilities"}
+                unknown_req = set(req.keys()) - {
+                    "service",
+                    "methods",
+                    "optional_methods",
+                    "capabilities",
+                }
                 assert not unknown_req, (
                     f"{rctx}: unsupported fields {sorted(unknown_req)}"
                 )
@@ -280,7 +285,7 @@ def validate_web_panels(
                     f"{ctx}: duplicate service {service!r}"
                 )
                 seen_services.add(service)
-                for field in ("methods", "capabilities"):
+                for field in ("methods", "optional_methods", "capabilities"):
                     if field not in req:
                         continue
                     vals = req[field]
@@ -300,6 +305,13 @@ def validate_web_panels(
                             f"{rctx}: duplicate {field} identifier {item!r}"
                         )
                         seen_vals.add(item)
+                overlap = sorted(
+                    set(req.get("methods", []) or [])
+                    & set(req.get("optional_methods", []) or [])
+                )
+                assert not overlap, (
+                    f"{rctx}: methods and optional_methods must not overlap: {overlap}"
+                )
     return entries
 
 

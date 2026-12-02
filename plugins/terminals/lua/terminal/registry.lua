@@ -1,7 +1,7 @@
 local Buffer = require("terminal.buffer")
 local Config = require("terminal.config")
 return function(ctx, cfg, backends)
-	local records, count, generation = {}, 0, 0
+	local records, count, generation, disposed = {}, 0, 0, false
 	local pending, reserved = 0, {}
 	local R = {}
 	local closed, closed_order = {}, {}
@@ -204,6 +204,10 @@ return function(ctx, cfg, backends)
 	end
 	function R:open(name, cwd, tool, backend_type, expected_launch)
 		Config.validate(cfg)
+		if disposed then
+			error("Terminals plugin disposed", 0)
+		end
+		local open_gen = generation
 		if count + pending >= cfg.max_sessions then
 			error("Terminal session limit reached; close one first", 0)
 		end
@@ -286,6 +290,17 @@ return function(ctx, cfg, backends)
 		end)
 		if not opened then
 			error(pty, 0)
+		end
+		if disposed or generation ~= open_gen then
+			if type(pty.stop) == "function" then
+				local ok_stop = pcall(pty.stop, pty, { grace_ms = 0 })
+				if not ok_stop and type(pty.kill) == "function" then
+					pcall(pty.kill, pty)
+				end
+			elseif type(pty.kill) == "function" then
+				pcall(pty.kill, pty)
+			end
+			error("Terminal closed while opening", 0)
 		end
 		local r = {
 			id = mare.crypto.random_hex(16),
@@ -381,6 +396,7 @@ return function(ctx, cfg, backends)
 	-- stop_handle via jobs:cancel (closing the prune window) or settle immediately if untracked.
 	ctx:effect(function()
 		return function()
+			disposed = true
 			for _, r in pairs(records) do
 				local op = r.operation
 				begin_operation_close(r)

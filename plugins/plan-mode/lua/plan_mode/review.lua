@@ -126,6 +126,7 @@ return function(ctx, state, usage_of)
 			}
 		end
 		local info = ctx.session:info()
+		local reviewed_owner = require("mare_lib").callable(ctx.session.identity) and ctx.session:identity() or nil
 		local generation, revision = info.session_epoch, state.selection_revision()
 		local agent_state = ctx.agent:get() or {}
 		local turn = agent_state.turn_id
@@ -202,10 +203,12 @@ return function(ctx, state, usage_of)
 				error_code = "plan_review_interrupted",
 			}
 		end
+		local current_owner = require("mare_lib").callable(ctx.session.identity) and ctx.session:identity() or nil
 		if
 			steering ~= steer_revision
 			or ((ctx.agent:get() or {}).queued or 0) > 0
 			or ctx.session:info().session_epoch ~= generation
+			or current_owner ~= reviewed_owner
 			or state.selection_revision() ~= revision
 		then
 			return {
@@ -228,6 +231,7 @@ return function(ctx, state, usage_of)
 		local action = actions[index]
 		if action == "clean" then
 			local latest = ctx.session:info()
+			local latest_owner = require("mare_lib").callable(ctx.session.identity) and ctx.session:identity() or nil
 			if latest.readonly then
 				return {
 					content = "Cannot start a clean session in read-only mode",
@@ -235,7 +239,7 @@ return function(ctx, state, usage_of)
 					error_code = "readonly_session",
 				}
 			end
-			if latest.session_epoch ~= generation then
+			if latest.session_epoch ~= generation or latest_owner ~= reviewed_owner then
 				return {
 					content = "The session changed during review; present a fresh plan",
 					is_error = true,
@@ -258,6 +262,12 @@ return function(ctx, state, usage_of)
 			if handoff_cancel and handoff_cancel:is_cancelled() then
 				return { content = "Plan review cancelled", cancelled = true, is_error = true }
 			end
+			local transition_opts = {
+				owner = assert(reviewed_owner, "transition owner is required"),
+				-- Turn-scoped token covers the whole turn until agent/settled (never per-call tctx.cancel).
+				cancel = handoff_cancel,
+				defer = true,
+			}
 			local res, terr = ctx.session:transition({
 				mode = "new",
 				records = {
@@ -279,13 +289,7 @@ return function(ctx, state, usage_of)
 					content = "Implement the following approved plan, including its validation:\n\n" .. plan,
 					source = "plan-mode",
 				},
-			}, {
-				session_id = latest.session_id,
-				session_epoch = latest.session_epoch,
-				-- Turn-scoped token covers the whole turn until agent/settled (never per-call tctx.cancel).
-				cancel = handoff_cancel,
-				defer = true,
-			})
+			}, transition_opts)
 			if not res then
 				return {
 					content = terr or "Failed to schedule clean-context transition",

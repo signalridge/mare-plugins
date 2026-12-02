@@ -1802,6 +1802,453 @@ describe("@mare-web/panel-sdk and official web panels", () => {
       dom.restore();
     }
   });
+
+  test("#66 panels render schedule last_error & history pagination, terminals read_error & foreground_signals, workflow stop_unconfirmed, and honest truncated todo progress", async () => {
+    const dom = installMockDom();
+    const controller = new AbortController();
+    const historyCalls: Array<{ id: string; limit: number; before?: string }> = [];
+
+    try {
+      // 1. Schedule: last_error + byte-truncated history + Load older pagination
+      const schedCtx: MarePanelContext = {
+        binding: {
+          scope: "session",
+          plugin: "schedule",
+          panel_id: "overview",
+          instance_id: "inst-sched-66",
+          mount_generation: "gen-1",
+          session_id: "sess-1",
+          session_epoch: "epoch-1",
+        },
+        methods: ["schedule.snapshot", "schedule.history", "schedule.toggle_durable", "schedule.control"],
+        theme: null,
+        signal: controller.signal,
+        releaseFocus() {},
+        call: async <T>(method: string, params?: unknown) => {
+          if (method === "schedule.snapshot") {
+            return {
+              now_ms: 1000,
+              limits: {},
+              loop_tasks: [],
+              durable: {
+                total: 1,
+                items: [
+                  {
+                    revision: 2,
+                    status: "paused",
+                    updated_at: "2026-12-02T00:00:00Z",
+                    record: {
+                      id: "d-err-1",
+                      title: "Nightly check",
+                      prompt: "run checks",
+                      kind: "every",
+                      scheduled_at: "2026-12-02T01:00:00Z",
+                    },
+                    last_error: {
+                      code: "delivery_unavailable",
+                      message: "Inbox adapter offline",
+                      at: "2026-12-02T00:05:00Z",
+                    },
+                  },
+                ],
+              },
+            } as T;
+          }
+          if (method === "schedule.history") {
+            const req = (params as { request: { id: string; limit: number; before?: string } }).request;
+            historyCalls.push(req);
+            if (!req.before) {
+              return {
+                id: req.id,
+                records: [{ message_id: "m-2", input_id: "m-2", delivered_at: "2026-12-02T00:04:00Z" }],
+                truncated: true,
+                next_before: "m-2",
+              } as T;
+            }
+            return {
+              id: req.id,
+              records: [{ message_id: "m-1", input_id: "m-1", delivered_at: "2026-12-02T00:02:00Z" }],
+              truncated: false,
+              next_before: null,
+            } as T;
+          }
+          throw new Error("unexpected " + method);
+        },
+        onThemeChange: () => () => {},
+      };
+      const cleanSched = await mountSchedulePanel(schedCtx);
+      await new Promise((r) => setTimeout(r, 20));
+      let text = dom.walkNodes().map(dom.textOf).join("\n");
+      expect(text).toContain("[delivery_unavailable] Inbox adapter offline (2026-12-02T00:05:00Z)");
+      const histBtn = dom.walkNodes().find((n) => n.tagName === "button" && n.textContent === "History");
+      expect(histBtn).toBeDefined();
+      histBtn!.click();
+      await new Promise((r) => setTimeout(r, 20));
+      text = dom.walkNodes().map(dom.textOf).join("\n");
+      expect(text).toContain("m-2");
+      expect(text).toContain("History page truncated to fit panel payload budget.");
+      const olderBtn = dom.walkNodes().find((n) => n.tagName === "button" && n.textContent === "Load older");
+      expect(olderBtn).toBeDefined();
+      olderBtn!.click();
+      await new Promise((r) => setTimeout(r, 20));
+      text = dom.walkNodes().map(dom.textOf).join("\n");
+      expect(text).toContain("m-1");
+      expect(historyCalls).toEqual([
+        { id: "d-err-1", limit: 15 },
+        { id: "d-err-1", limit: 15, before: "m-2" },
+      ]);
+      expect(dom.walkNodes().find((n) => n.tagName === "button" && n.textContent === "Load older")).toBeUndefined();
+      cleanSched();
+
+      // 2. Terminals: foreground_signals === false hides buttons + renders inspected.read_error
+      const termCtx: MarePanelContext = {
+        binding: {
+          scope: "session",
+          plugin: "terminals",
+          panel_id: "sessions",
+          instance_id: "inst-term-66",
+          mount_generation: "gen-1",
+          session_id: "sess-1",
+          session_epoch: "epoch-1",
+        },
+        methods: ["terminals.snapshot", "terminals.inspect", "terminals.signal"],
+        theme: null,
+        signal: controller.signal,
+        releaseFocus() {},
+        call: async <T>(method: string) => {
+          if (method === "terminals.snapshot") {
+            return {
+              backends: ["bash"],
+              max_sessions: 4,
+              foreground_signals: false,
+              sessions: [{ session_id: "t-win", name: "win", type: "bash", status: "running", stop_unconfirmed: false }],
+            } as T;
+          }
+          return {
+            session_id: "t-win",
+            status: "running",
+            text: "partial output",
+            total_lines: 1,
+            line_begin: 1,
+            line_end: 1,
+            truncated: false,
+            read_error: "PTY reader failed: EIO",
+          } as T;
+        },
+        onThemeChange: () => () => {},
+      };
+      const cleanTermFalse = await mountTerminalsPanel(termCtx);
+      await new Promise((r) => setTimeout(r, 20));
+      text = dom.walkNodes().map(dom.textOf).join("\n");
+      expect(text).toContain("PTY reader failed: EIO");
+      expect(text).toContain("Foreground signals are unsupported on this platform.");
+      expect(dom.walkNodes().some((n) => n.tagName === "button" && n.textContent === "SIGINT (^C)")).toBe(false);
+      cleanTermFalse();
+
+      // Terminals with foreground_signals === true renders signal buttons
+      const cleanTermTrue = await mountTerminalsPanel({
+        ...termCtx,
+        call: async <T>(method: string) => {
+          if (method === "terminals.snapshot") {
+            return {
+              backends: ["bash"],
+              max_sessions: 4,
+              foreground_signals: true,
+              sessions: [{ session_id: "t-unix", name: "unix", type: "bash", status: "running", stop_unconfirmed: false }],
+            } as T;
+          }
+          return {
+            session_id: "t-unix",
+            status: "running",
+            text: "ok",
+            total_lines: 1,
+            line_begin: 1,
+            line_end: 1,
+            truncated: false,
+          } as T;
+        },
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(dom.walkNodes().some((n) => n.tagName === "button" && n.textContent === "SIGINT (^C)")).toBe(true);
+      cleanTermTrue();
+
+      // 3. Workflow: stop_unconfirmed renders badge and error banner
+      const wfCtx: MarePanelContext = {
+        binding: {
+          scope: "session",
+          plugin: "workflow",
+          panel_id: "runs",
+          instance_id: "inst-wf-66",
+          mount_generation: "gen-1",
+          session_id: "sess-1",
+          session_epoch: "epoch-1",
+        },
+        methods: ["workflows.snapshot", "workflows.inspect"],
+        theme: null,
+        signal: controller.signal,
+        releaseFocus() {},
+        call: async <T>(method: string) => {
+          if (method === "workflows.snapshot") {
+            return {
+              enabled: true,
+              tool_name: "workflow",
+              runs: [
+                {
+                  run_id: "wf-stop",
+                  name: "Deploy",
+                  description: "",
+                  status: "cancelled",
+                  background: false,
+                  stop_unconfirmed: true,
+                  counts: { total: 1, running: 0, queued: 0, completed: 0, failed: 0, cancelled: 1, interrupted: 0 },
+                  phases: [],
+                  agents: [],
+                  logs: [],
+                },
+              ],
+            } as T;
+          }
+          return {
+            run_id: "wf-stop",
+            name: "Deploy",
+            description: "",
+            status: "cancelled",
+            background: false,
+            stop_unconfirmed: true,
+            counts: { total: 1, running: 0, queued: 0, completed: 0, failed: 0, cancelled: 1, interrupted: 0 },
+            phases: [],
+            agents: [],
+            logs: [],
+          } as T;
+        },
+        onThemeChange: () => () => {},
+      };
+      const cleanWf = await mountWorkflowPanel(wfCtx);
+      await new Promise((r) => setTimeout(r, 20));
+      text = dom.walkNodes().map(dom.textOf).join("\n");
+      expect(text).toContain("stop unconfirmed");
+      expect(text).toContain("Stop unconfirmed:");
+      cleanWf();
+
+      // 4. Todo: truncated completed visible items must never render 100% or full progress bar
+      const cleanTodoTrunc = await mountTodoPanel({
+        binding: {
+          scope: "session",
+          plugin: "todo",
+          panel_id: "checklist",
+          instance_id: "inst-todo-66",
+          mount_generation: "gen-1",
+          session_id: "sess-1",
+          session_epoch: "epoch-1",
+        },
+        methods: ["todo.snapshot"],
+        theme: null,
+        signal: controller.signal,
+        releaseFocus() {},
+        call: async <T>() =>
+          ({
+            todos: Array.from({ length: 125 }, (_, i) => ({ content: `done-${i}`, status: "completed" })),
+            explanation: null,
+            total: 240,
+            truncated: true,
+          }) as T,
+        onThemeChange: () => () => {},
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      text = dom.walkNodes().map(dom.textOf).join("\n");
+      expect(text).not.toContain("100%");
+      expect(text).toContain("Visible Prefix");
+      expect(text).toContain("125/125 visible done");
+      expect(dom.walkNodes().some((n) => n.className === "progress-track")).toBe(false);
+      cleanTodoTrunc();
+    } finally {
+      controller.abort();
+      dom.restore();
+    }
+  });
+
+  test("#70 manifests split snapshot vs optional_methods and panels enforce read-only peer, unavailable, owner, and capability revocation states", async () => {
+    const parseReq = (plugin: string) => {
+      const toml = readFileSync(join(REPO_ROOT, "plugins", plugin, "mare-plugin.toml"), "utf8");
+      const parsed = Bun.TOML.parse(toml) as {
+        web?: { panels?: Array<{ requires_services?: Array<{ service: string; methods?: string[]; optional_methods?: string[] }> }> };
+      };
+      const req = parsed.web?.panels?.[0]?.requires_services?.[0];
+      expect(req).toBeDefined();
+      return {
+        service: req!.service,
+        methods: req!.methods ?? [],
+        optional_methods: req!.optional_methods ?? [],
+      };
+    };
+
+    const termReq = parseReq("terminals");
+    expect(termReq.methods).toEqual(["snapshot"]);
+    expect(termReq.optional_methods).toEqual(["inspect", "signal"]);
+    const teamReq = parseReq("team");
+    expect(teamReq.methods).toEqual(["snapshot"]);
+    expect(teamReq.optional_methods).toEqual(["list", "release_lease"]);
+    const schedReq = parseReq("schedule");
+    expect(schedReq.methods).toEqual(["snapshot"]);
+    expect(schedReq.optional_methods).toEqual(["view", "history", "control", "toggle_durable"]);
+
+    const isPanelAvailable = (req: ReturnType<typeof parseReq>, grantedMethods: string[]) =>
+      req.methods.every((m) => grantedMethods.includes(`${req.service}.${m}`));
+
+    // (2) Peer without *.snapshot remains unavailable
+    expect(isPanelAvailable(termReq, ["terminals.inspect", "terminals.signal"])).toBe(false);
+    expect(isPanelAvailable(teamReq, ["team.list", "team.release_lease"])).toBe(false);
+    expect(isPanelAvailable(schedReq, ["schedule.view", "schedule.control"])).toBe(false);
+    // Peer with *.snapshot is mount-ready cleanly
+    expect(isPanelAvailable(termReq, ["terminals.snapshot"])).toBe(true);
+    expect(isPanelAvailable(teamReq, ["team.snapshot"])).toBe(true);
+    expect(isPanelAvailable(schedReq, ["schedule.snapshot"])).toBe(true);
+
+    const dom = installMockDom();
+    const controller = new AbortController();
+    const calls: string[] = [];
+
+    const makeCall = () => async <T>(method: string): Promise<T> => {
+      calls.push(method);
+      if (method === "terminals.snapshot") {
+        return {
+          backends: ["bash"],
+          max_sessions: 4,
+          foreground_signals: true,
+          sessions: [{ session_id: "t-1", name: "dev", type: "bash", status: "running", screen: "hello", stop_unconfirmed: false }],
+        } as T;
+      }
+      if (method === "terminals.inspect") {
+        return { session_id: "t-1", status: "running", text: "inspected", total_lines: 1, line_begin: 1, line_end: 1, truncated: false } as T;
+      }
+      if (method === "team.snapshot") {
+        return {
+          now_ms: 1000,
+          counts: { total: 1, pending: 0, ready: 0, blocked: 0, in_progress: 1, completed: 0, cancelled: 0 },
+          members: [{ owner: "worker-1", active_count: 1, stale_count: 0, completed_count: 0, task_ids: ["task-1"] }],
+          tasks: [
+            {
+              id: "task-1",
+              seq: 1,
+              title: "In flight task",
+              status: "in_progress",
+              priority: "high",
+              blocked_by: [],
+              blocks: [],
+              unresolved_blockers: [],
+              ready: false,
+              blocked: false,
+              owner: "worker-1",
+              lease_active: true,
+              lease_stale: false,
+              revision: 1,
+              notes: [],
+              created_at_ms: 1000,
+              updated_at_ms: 1000,
+            },
+          ],
+        } as T;
+      }
+      if (method === "team.release_lease") {
+        return { id: "task-1", status: "pending", revision: 2, updated_at_ms: 2000 } as T;
+      }
+      if (method === "schedule.snapshot") {
+        return {
+          now_ms: 1000,
+          limits: {},
+          loop_tasks: [{ id: "1", revision: 1, mode: "fixed", prompt: "loop", status: "active", effective_delay: 60000, delay_reason: "fixed", pending: false }],
+          durable: {
+            total: 1,
+            items: [
+              {
+                revision: 1,
+                status: "active",
+                updated_at: "2026-12-02T00:00:00Z",
+                record: { id: "d-1", title: "Job", prompt: "ping", kind: "every", scheduled_at: "2026-12-02T01:00:00Z" },
+              },
+            ],
+          },
+        } as T;
+      }
+      throw new Error("forbidden: " + method);
+    };
+
+    try {
+      // (1) Peer with snapshot only hides inspect/write controls across terminals, team, schedule
+      const roTerm = await mountTerminalsPanel({
+        binding: { scope: "session", plugin: "terminals", panel_id: "sessions", instance_id: "ro-t", mount_generation: "1" },
+        methods: ["terminals.snapshot"],
+        theme: null,
+        signal: controller.signal,
+        releaseFocus() {},
+        call: makeCall(),
+        onThemeChange: () => () => {},
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(calls).toEqual(["terminals.snapshot"]);
+      expect(dom.walkNodes().some((n) => n.tagName === "button" && (n.textContent === "Inspect" || n.textContent === "SIGINT (^C)"))).toBe(false);
+      roTerm();
+
+      const roTeam = await mountTeamPanel({
+        binding: { scope: "session", plugin: "team", panel_id: "board", instance_id: "ro-team", mount_generation: "1" },
+        methods: ["team.snapshot"],
+        theme: null,
+        signal: controller.signal,
+        releaseFocus() {},
+        call: makeCall(),
+        onThemeChange: () => () => {},
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(dom.walkNodes().map(dom.textOf).join("\n")).toContain("In flight task");
+      expect(dom.walkNodes().some((n) => n.tagName === "button" && n.textContent === "Release lease")).toBe(false);
+      roTeam();
+
+      const roSched = await mountSchedulePanel({
+        binding: { scope: "session", plugin: "schedule", panel_id: "overview", instance_id: "ro-sched", mount_generation: "1" },
+        methods: ["schedule.snapshot"],
+        theme: null,
+        signal: controller.signal,
+        releaseFocus() {},
+        call: makeCall(),
+        onThemeChange: () => () => {},
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(dom.walkNodes().map(dom.textOf).join("\n")).toContain("Job");
+      expect(dom.walkNodes().some((n) => n.tagName === "button" && ["History", "Pause", "Resume", "Stop"].includes(n.textContent))).toBe(false);
+      roSched();
+
+      // (3) Owner retains full controls + (4) revocation remount clears action buttons cleanly
+      const ownerClean = await mountTeamPanel({
+        binding: { scope: "session", plugin: "team", panel_id: "board", instance_id: "owner-team", mount_generation: "1" },
+        methods: ["team.snapshot", "team.list", "team.release_lease"],
+        theme: null,
+        signal: controller.signal,
+        releaseFocus() {},
+        call: makeCall(),
+        onThemeChange: () => () => {},
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(dom.walkNodes().some((n) => n.tagName === "button" && n.textContent === "Release lease")).toBe(true);
+      ownerClean();
+
+      const revokedClean = await mountTeamPanel({
+        binding: { scope: "session", plugin: "team", panel_id: "board", instance_id: "owner-team", mount_generation: "2" },
+        methods: ["team.snapshot"],
+        theme: null,
+        signal: controller.signal,
+        releaseFocus() {},
+        call: makeCall(),
+        onThemeChange: () => () => {},
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(dom.walkNodes().map(dom.textOf).join("\n")).toContain("In flight task");
+      expect(dom.walkNodes().some((n) => n.tagName === "button" && n.textContent === "Release lease")).toBe(false);
+      revokedClean();
+    } finally {
+      controller.abort();
+      dom.restore();
+    }
+  });
 });
 
 interface MockNode {

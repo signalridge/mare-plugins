@@ -119,14 +119,14 @@ return {
             local list = ctx:get("schedule"):list()
             assert(type(list) == "table" and #list >= 1, "unexpected schedule.list")
             local paused = ctx:get("schedule"):control("pause", id)
-            assert(type(paused) == "table" and paused.ok == true and paused.note == "Task paused", "unexpected schedule.control pause: " .. mare.json.encode(paused))
+            assert(type(paused) == "table" and paused.id == id and paused.action == "pause" and paused.status == "paused" and paused.ok == nil and paused.note == "Task paused", "unexpected schedule.control pause: " .. mare.json.encode(paused))
             local extra_ok, extra_err = pcall(ctx:get("schedule").control, ctx:get("schedule"), "pause", id, "unexpected_extra_arg")
             assert(not extra_ok and tostring(extra_err):find("invalid_arguments", 1, true), "extra arg on schedule.control must reject with invalid_arguments, got: " .. tostring(extra_err))
             local miss_ok, merr = pcall(ctx:get("schedule").control, ctx:get("schedule"), "pause", "missing-id")
             assert(not miss_ok and merr and merr.code == "schedule.not_found", "schedule.control(missing) must raise schedule.not_found")
             assert(ctx:get("schedule"):list()[1].status == "paused", "task status must remain paused after invalid/missing control")
             local stopped = ctx:get("schedule"):control("stop", id)
-            assert(type(stopped) == "table" and stopped.ok == true and stopped.note == "Task stopped", "unexpected schedule.control stop")
+            assert(type(stopped) == "table" and stopped.id == id and stopped.action == "stop" and stopped.status == "stopped" and stopped.ok == nil and stopped.note == "Task stopped", "unexpected schedule.control stop")
             local sub_ok, sub_err = pcall(ctx:get("schedule").submit, ctx:get("schedule"), {
                 task_id = id,
                 revision = 1,
@@ -399,7 +399,7 @@ def main() -> None:
             "schedule.view": "host",
             "schedule.history": "host",
             "schedule.delivery_limits": "host",
-            "schedule.toggle_durable": "host",
+            "schedule.toggle_durable": "session",
         }
         for full_name, want_scope in expected_scopes.items():
             assert svc_scopes.get(full_name) == want_scope, (

@@ -79,8 +79,16 @@ describe("hooks async", function()
 			end
 			return function() end
 		end
-		ctx.session.add_record = function(_, kind, entry, opts)
+		ctx.session.add_record = function(self, kind, entry, opts)
 			if kind == "hooks/audit" then
+				assert(
+					not (opts and (opts.session_id ~= nil or opts.session_epoch ~= nil)),
+					"legacy session_id/session_epoch forbidden on add_record"
+				)
+				assert(opts and type(opts.owner) == "string" and opts.owner ~= "", "owner token required on add_record")
+				if opts.owner ~= self:identity() then
+					return nil, "stale session"
+				end
 				recorded[#recorded + 1] = { entry = entry, opts = opts }
 			end
 			return { durable = true }
@@ -1392,6 +1400,69 @@ describe("hooks async", function()
 			expect.eq(spilled[spill_path], nil)
 			expect.eq(next(spilled), nil)
 			expect.eq(#S.diagnostics, 0)
+
+			-- #69/#63: clear recent_runs on real owner change AND guard sync run_one audit/activity against A->B switch while yielding.
+			H.reset()
+			make_async_env()
+			S.skip_proc_assert = true
+			S.session_info = { session_id = "sess-sync-a", session_epoch = "ep-1", path = "/a.jsonl" }
+			local sync_tx, sync_rx = mare.task.channel()
+			local phase = 1
+			local add_calls = {}
+			local orig_add = ctx.session.add_record
+			ctx.session.add_record = function(self, kind, entry, opts)
+				add_calls[#add_calls + 1] = { kind = kind, entry = entry, opts = opts, active = self:identity() }
+				return orig_add(self, kind, entry, opts)
+			end
+			mare.proc.run = function()
+				if phase == 2 then
+					S.session_info = { session_id = "sess-sync-b", session_epoch = "ep-1", path = "/b.jsonl" }
+				end
+				return json_ok({
+					hookSpecificOutput = {
+						hookEventName = "PreToolUse",
+						permissionDecision = "deny",
+						permissionDecisionReason = "blocked",
+					},
+				})
+			end
+			S.config = {
+				sources = {
+					{
+						dialect = "claude-code",
+						hooks = {
+							PreToolUse = {
+								{
+									matcher = "probe",
+									hooks = { { command = "sync-probe", timeout = 5 } },
+								},
+							},
+						},
+					},
+				},
+			}
+			plugin.apply(ctx, S.config)
+			local vote_a = emit_all("tool/before", { id = "sync-1", name = "probe", cwd = "/actual", arguments = {} })
+			expect.eq(vote_a.decision, "deny")
+			expect.eq(#recorded, 1)
+			expect.eq(add_calls[1].opts.owner, "owner:sess-sync-a:ep-1")
+			local act_a = activity_fn()
+			expect.eq(#act_a.recent, 1)
+
+			-- Switch to C clears A's recent_runs immediately even before dispatch/session/loaded.
+			S.session_info = { session_id = "sess-sync-c", session_epoch = "ep-1", path = "/c.jsonl" }
+			expect.eq(activity_fn(), nil)
+
+			-- Switch back to A, start sync run_one which switches to B mid-execution.
+			S.session_info = { session_id = "sess-sync-a", session_epoch = "ep-2", path = "/a.jsonl" }
+			phase = 2
+			local vote_drift =
+				emit_all("tool/before", { id = "sync-2", name = "probe", cwd = "/actual", arguments = {} })
+			expect.eq(vote_drift.decision, "deny")
+			expect.eq(activity_fn(), nil)
+			expect.eq(#recorded, 1)
+			expect.eq(#add_calls, 1)
+			local _ = sync_tx, sync_rx
 		end
 	)
 end)

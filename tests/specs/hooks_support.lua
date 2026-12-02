@@ -122,6 +122,10 @@ local function reset_ctx()
 		info = function()
 			return S.session_info
 		end,
+		identity = function()
+			local info = S.session_info or {}
+			return info.identity or ("owner:" .. tostring(info.session_id) .. ":" .. tostring(info.session_epoch))
+		end,
 	}
 	H.ctx.llm = {
 		current = function()

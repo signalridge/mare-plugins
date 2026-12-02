@@ -68,11 +68,12 @@ return {
 					result = {
 						type = "object",
 						additionalProperties = false,
-						required = { "sessions", "backends", "max_sessions" },
+						required = { "sessions", "backends", "max_sessions", "foreground_signals" },
 						properties = {
 							sessions = { type = "array", items = { type = "object" } },
 							backends = { type = "array", items = { type = "string" } },
 							max_sessions = { type = "integer" },
+							foreground_signals = { type = "boolean" },
 							truncated = { type = "boolean" },
 						},
 					},
@@ -368,6 +369,7 @@ return {
 					sessions = sessions,
 					backends = backends.names(),
 					max_sessions = cfg.max_sessions,
+					foreground_signals = caps.foreground_signals == true,
 				}
 				if encoded_size(payload) > PANEL_MAX_PAYLOAD_BYTES and #sessions > 0 then
 					local per_cap = math.max(1024, math.floor((PANEL_MAX_PAYLOAD_BYTES - 16384) / #sessions))
@@ -411,6 +413,7 @@ return {
 							sessions = mare.json.array({}),
 							backends = payload.backends,
 							max_sessions = payload.max_sessions,
+							foreground_signals = payload.foreground_signals,
 							truncated = true,
 						})
 						if base_bytes > PANEL_MAX_PAYLOAD_BYTES - 1024 then
@@ -419,6 +422,7 @@ return {
 								sessions = mare.json.array({}),
 								backends = payload.backends,
 								max_sessions = payload.max_sessions,
+								foreground_signals = payload.foreground_signals,
 								truncated = true,
 							})
 						end

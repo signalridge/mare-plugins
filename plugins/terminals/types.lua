@@ -38,6 +38,7 @@ function terminals:list() end
 ---@field sessions mare.TerminalSessionSnapshot[]
 ---@field backends string[]
 ---@field max_sessions integer
+---@field foreground_signals boolean
 ---@field truncated? boolean
 
 ---@return mare.TerminalsSnapshot

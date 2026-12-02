@@ -71,11 +71,21 @@ local function harness(opts)
 						ephemeral = false,
 					}
 				end,
+				identity = function()
+					return ("owner:%s:%s"):format(tostring(h.cur.id), tostring(h.cur.generation))
+				end,
 				entries = function()
 					return {}
 				end,
-				list_records = function(_, kind)
+				list_records = function(self, kind, o)
 					assert(kind == "plan-mode/state")
+					assert(
+						not (o and (o.session_id ~= nil or o.session_epoch ~= nil)),
+						"legacy session_id/session_epoch forbidden"
+					)
+					if o and o.owner ~= nil and o.owner ~= self:identity() then
+						error("stale session identity", 0)
+					end
 					local out = {}
 					for i, v in ipairs(h.logs[h.cur.id]) do
 						out[i] = v
@@ -84,12 +94,19 @@ local function harness(opts)
 				end,
 				-- Like the core (session/recorder.lua:46-51, store.lua:379-384): a stale identity is
 				-- refused before anything is written. Serial use is asserted on every call.
-				add_record = function(_, kind, value, o)
+				add_record = function(self, kind, value, o)
 					assert(kind == "plan-mode/state")
+					assert(
+						not (o and (o.session_id ~= nil or o.session_epoch ~= nil)),
+						"legacy session_id/session_epoch forbidden"
+					)
+					assert(o and type(o.owner) == "string" and o.owner ~= "", "owner required")
 					if h.inflight then
 						h.overlap = true
 					end
-					if o.session_id ~= h.cur.id or o.session_epoch ~= h.cur.generation then
+					local sid, gen = o.owner:match("^owner:([^:]+):(.+)$")
+					gen = tonumber(gen) or gen
+					if o.owner ~= self:identity() then
 						h.stale = h.stale + 1
 						error("stale session identity", 0)
 					end
@@ -98,9 +115,9 @@ local function harness(opts)
 					local w = {
 						n = #h.attempts + 1,
 						value = value,
-						sid = o.session_id,
-						generation = o.session_epoch,
-						log_max = max_rev(h.logs[o.session_id]),
+						sid = sid,
+						generation = gen,
+						log_max = max_rev(h.logs[sid]),
 						tx = tx,
 					}
 					h.attempts[#h.attempts + 1] = w
@@ -109,7 +126,7 @@ local function harness(opts)
 					h.inflight = false
 					w.outcome = how
 					if how == "ok" or how == "fail_landed" or how == "throw_landed" then
-						table.insert(h.logs[o.session_id], value)
+						table.insert(h.logs[sid], value)
 					end
 					ret_tx:send(w)
 					if how == "ok" then

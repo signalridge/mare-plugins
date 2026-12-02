@@ -10,14 +10,30 @@ return function(ctx)
 	---@type { revision: integer, value: mare.GoalSnapshot?, seen: table, rounds: table }
 	local folded = { revision = 0, value = nil, seen = {}, rounds = {} }
 	local owner_ref = nil
+	local owner_tokens = setmetatable({}, { __mode = "k" })
+	local function read_identity()
+		if require("mare_lib").callable(ctx.session.identity) then
+			local ok, tok = pcall(ctx.session.identity, ctx.session)
+			if ok and type(tok) == "string" and tok ~= "" then
+				return tok
+			end
+		end
+		return nil
+	end
 	local function copy(v)
 		return v and mare.json.decode(mare.json.encode(v)) or nil
 	end
 	function M.owner()
 		local i = ctx.session:info()
-		return { id = i.session_id, generation = i.session_epoch }
+		local ref = { id = i.session_id, generation = i.session_epoch }
+		owner_tokens[ref] = read_identity()
+		return ref
 	end
 	function M.same(a, b)
+		local ta, tb = owner_tokens[a], owner_tokens[b]
+		if ta and tb then
+			return ta == tb
+		end
 		return a.id == b.id and a.generation == b.generation
 	end
 	function M.writable()
@@ -35,8 +51,14 @@ return function(ctx)
 	end
 	function M.restore()
 		local cur_owner = M.owner()
+		local cur_token = owner_tokens[cur_owner]
 		local same_session = owner_ref ~= nil and M.same(owner_ref, cur_owner)
-		local ok_r, recs, r_err = pcall(require("mare_lib").all_records, ctx.session, "goal/state")
+		local ok_r, recs, r_err = pcall(
+			require("mare_lib").all_records,
+			ctx.session,
+			"goal/state",
+			cur_token and { owner = cur_token } or nil
+		)
 		if not ok_r or type(recs) ~= "table" then
 			local raw_err = not ok_r and recs or r_err
 			local detail = (raw_err ~= nil and require("mare_lib").error_message(raw_err))
@@ -134,13 +156,12 @@ return function(ctx)
 			return nil, failure
 		end
 		local saved
-		ok, saved, err = pcall(
-			ctx.session.add_record,
-			ctx.session,
-			"goal/state",
-			r,
-			{ sync = true, session_id = owner.id, session_epoch = owner.generation }
-		)
+		local owner_token = owner_tokens[owner] or read_identity()
+		local rec_opts = { sync = true }
+		if owner_token then
+			rec_opts.owner = owner_token
+		end
+		ok, saved, err = pcall(ctx.session.add_record, ctx.session, "goal/state", r, rec_opts)
 		if not ok or not saved then
 			local detail = not ok and (require("mare_lib").error_message(saved) or saved)
 				or (require("mare_lib").error_message(err) or err)

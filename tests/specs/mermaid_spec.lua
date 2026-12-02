@@ -791,5 +791,87 @@ function runCase(renderer, entry) {
 		expect.eq(out.defaultMmdc.args[1], cli_js)
 		expect.eq(out.explicitEntry.exe, "/fake/node.exe")
 		expect.eq(out.explicitEntry.args[1], "C:\\custom\\cli.js")
+
+		-- #69: SIGTERM/SIGINT while active cleans up mkdtempSync cfgDir before exiting.
+		local sig_probe_js = [=[
+const vm = require('node:vm');
+const fs = require('node:fs');
+const path = require('node:path');
+const { EventEmitter } = require('node:events');
+const code = process.env.MARE_ADAPTER_SRC;
+const tmpRoot = process.env.MARE_SIG_TMP;
+const stdin = new EventEmitter();
+const fakeProcess = new EventEmitter();
+Object.assign(fakeProcess, {
+  platform: 'linux',
+  execPath: '/usr/bin/node',
+  argv: ['node', 'mmdc', ''],
+  env: { PATH: '' },
+  stdin,
+  stdout: { write: () => {} },
+  stderr: { write: () => {} },
+  exitCode: 0,
+  exit: (c) => { fakeProcess.exitedCode = c; },
+});
+let childCount = 0;
+let killedSignal = null;
+const fakeChild = () => {
+  childCount += 1;
+  const idx = childCount;
+  const c = new EventEmitter();
+  c.stdout = new EventEmitter();
+  c.stderr = new EventEmitter();
+  c.kill = (sig) => { killedSignal = sig; };
+  c.stdin = {
+    on: () => {},
+    end: () => {
+      if (idx === 1) {
+        c.stdout.emit('data', Buffer.from('12.0.0\n'));
+        c.emit('close', 0, null);
+      } else {
+        setImmediate(() => fakeProcess.emit('SIGTERM'));
+      }
+    },
+  };
+  return c;
+};
+vm.runInNewContext(code, {
+  require: (id) => {
+    if (id === 'node:child_process') return { spawn: fakeChild };
+    if (id === 'node:os') return { tmpdir: () => tmpRoot };
+    return require(id);
+  },
+  process: fakeProcess,
+  Buffer,
+  setTimeout,
+  clearTimeout,
+});
+stdin.emit('data', Buffer.from(JSON.stringify({
+  source: 'graph TD\nA-->B',
+  profile: { size_px: 256, scale: 1, theme: 'dark', background: '#000000' },
+  timeout_ms: 5000,
+  max_heap_mb: 512,
+})));
+stdin.emit('end');
+setTimeout(() => {
+  const remaining = fs.readdirSync(tmpRoot);
+  process.stdout.write(JSON.stringify({ killedSignal, exitedCode: fakeProcess.exitedCode, remaining }));
+  process.exit(0);
+}, 50);
+]=]
+		local sig_tmp = mare.paths.state .. "/mermaid-sig-tmp-" .. mare.crypto.random_hex(4)
+		mare.fs.mkdir(sig_tmp)
+		local sig_res = mare.proc.run({
+			cmd = "node",
+			args = { "-e", sig_probe_js },
+			env = { MARE_ADAPTER_SRC = Adapter, MARE_SIG_TMP = sig_tmp },
+			timeout_ms = 5000,
+		})
+		mare.fs.remove(sig_tmp, true)
+		expect.truthy(sig_res and sig_res.success, sig_res and sig_res.stderr or "sig node failed")
+		local sig_out = mare.json.decode(sig_res.stdout)
+		expect.eq(sig_out.killedSignal, "SIGTERM")
+		expect.eq(sig_out.exitedCode, 143)
+		expect.eq(#sig_out.remaining, 0)
 	end)
 end)

@@ -256,15 +256,33 @@ describe("hooks parity", function()
 			activity_fn = fn
 			return function() end
 		end
-		ctx.session.add_record = function(_, kind, data)
+		ctx.session.add_record = function(self, kind, data, opts)
 			expect.eq(kind, "hooks/audit")
+			assert(
+				not (opts and (opts.session_id ~= nil or opts.session_epoch ~= nil)),
+				"legacy owner fields forbidden"
+			)
+			assert(opts and opts.owner == self:identity(), "owner token must match current session")
 			recorded[#recorded + 1] = data
-			stored_records[#stored_records + 1] = data
+			stored_records[#stored_records + 1] = { owner = opts.owner, data = data }
 			return { durable = true }
 		end
-		ctx.session.list_records = function(_, kind)
+		ctx.session.list_records = function(self, kind, opts)
 			expect.eq(kind, "hooks/audit")
-			return { data = stored_records }
+			assert(
+				not (opts and (opts.session_id ~= nil or opts.session_epoch ~= nil)),
+				"legacy owner fields forbidden"
+			)
+			if opts and opts.owner ~= nil and opts.owner ~= self:identity() then
+				return nil, "stale session"
+			end
+			local out = {}
+			for _, rec in ipairs(stored_records) do
+				if not opts or not opts.owner or rec.owner == opts.owner then
+					out[#out + 1] = rec.data
+				end
+			end
+			return { data = out }
 		end
 
 		S.config = {
@@ -740,9 +758,6 @@ describe("hooks parity", function()
 				stat = function()
 					return { kind = "dir" }
 				end,
-				lstat = function()
-					return { kind = "dir" }
-				end,
 				list = function(_path, opts)
 					if opts and opts.no_follow then
 						seen_no_follow = true
@@ -1027,5 +1042,60 @@ describe("hooks parity", function()
 			local decoded = mare.json.decode(r.stdout)
 			expect.eq(decoded.last_assistant_message, tricky)
 		end
+
+		local original_fs = mare.fs
+		mare.trusted = true
+		local read_caps = {}
+		local orig_paths, orig_env, orig_ws, orig_plugins, orig_no_user, orig_trusted =
+			mare.paths, mare.env, mare.workspace, mare.plugins, mare.no_user_plugins, mare.trusted
+		local cfg_loader = require("hooks.config")
+		local ok_cap, err_cap = pcall(function()
+			mare.paths = { config = "/cfg-cap", state = "/state" }
+			mare.env = { home = "/home-cap" }
+			mare.no_user_plugins = true
+			mare.workspace = {
+				dirs = function()
+					return { "/work-cap" }
+				end,
+			}
+			mare.plugins = {
+				dirs = function()
+					return {}
+				end,
+			}
+			mare.fs = {
+				exists = function(p)
+					return p == "/work-cap/.mare/hooks.json" or p == "/explicit-oversized.json"
+				end,
+				realpath = function(p)
+					return p
+				end,
+				read = function(p, opts)
+					read_caps[p] = opts and opts.max_bytes or nil
+					if p == "/work-cap/.mare/hooks.json" or p == "/explicit-oversized.json" then
+						return nil,
+							"cannot read " .. p .. ": 1048577 bytes exceeds the 1048576-byte limit (too_large)",
+							"too_large"
+					end
+					return nil, "no such file", "not_found"
+				end,
+			}
+			local ok_disc, err_disc = pcall(cfg_loader, { discover = true })
+			expect.falsy(ok_disc)
+			expect.truthy(tostring(err_disc):find("exceeds 1MiB", 1, true))
+			expect.eq(read_caps["/work-cap/.mare/hooks.json"], 1024 * 1024)
+
+			local ok_src, err_src = pcall(cfg_loader, {
+				discover = false,
+				sources = { { dialect = "codex", path = "/explicit-oversized.json" } },
+			})
+			expect.falsy(ok_src)
+			expect.truthy(tostring(err_src):find("exceeds 1MiB", 1, true))
+			expect.eq(read_caps["/explicit-oversized.json"], 1024 * 1024)
+		end)
+		mare.fs = original_fs
+		mare.paths, mare.env, mare.workspace, mare.plugins, mare.no_user_plugins, mare.trusted =
+			orig_paths, orig_env, orig_ws, orig_plugins, orig_no_user, orig_trusted
+		assert(ok_cap, err_cap)
 	end)
 end)

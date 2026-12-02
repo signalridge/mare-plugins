@@ -48,6 +48,17 @@ function M.make_env(opts)
 	local presenter_hooks = {}
 	local registered_tools = {}
 	local session_records = {}
+	local session_state = {
+		session_id = "s1",
+		session_epoch = "epoch-1",
+		readonly = false,
+		unstable = false,
+		ephemeral = false,
+	}
+	local function current_identity()
+		return session_state.identity
+			or ("owner:" .. tostring(session_state.session_id) .. ":" .. tostring(session_state.session_epoch))
+	end
 	local outputs = {}
 	local proc_runs = {}
 	local proc_gate_factory = opts.proc_gate_factory
@@ -336,30 +347,59 @@ function M.make_env(opts)
 		session = {
 			info = function()
 				return {
-					session_id = "s1",
-					session_epoch = "epoch-1",
-					readonly = false,
-					unstable = false,
-					ephemeral = false,
+					session_id = session_state.session_id,
+					session_epoch = session_state.session_epoch,
+					readonly = session_state.readonly,
+					unstable = session_state.unstable,
+					ephemeral = session_state.ephemeral,
 				}
+			end,
+			identity = function()
+				return current_identity()
 			end,
 			switching = function()
 				return false
 			end,
-			add_record = function(_, kind, data)
-				session_records[#session_records + 1] = { kind = kind, data = data }
+			add_record = function(_, kind, data, sopts)
+				assert(
+					not (sopts and (sopts.session_id ~= nil or sopts.session_epoch ~= nil)),
+					"legacy session_id/session_epoch forbidden on add_record"
+				)
+				if sopts and sopts.owner ~= nil and sopts.owner ~= current_identity() then
+					return nil, "stale_session"
+				end
+				session_records[#session_records + 1] = {
+					kind = kind,
+					data = data,
+					owner = sopts and sopts.owner or current_identity(),
+				}
 				return { durable = true }
 			end,
-			list_records = function(_, kind)
+			list_records = function(_, kind, lopts)
+				assert(
+					not (lopts and (lopts.session_id ~= nil or lopts.session_epoch ~= nil)),
+					"legacy session_id/session_epoch forbidden on list_records"
+				)
+				if lopts and lopts.owner ~= nil and lopts.owner ~= current_identity() then
+					return nil, "stale_session"
+				end
+				local target_owner = lopts and lopts.owner or current_identity()
 				local out = {}
 				for _, r in ipairs(session_records) do
-					if r.kind == kind then
+					if r.kind == kind and r.owner == target_owner then
 						out[#out + 1] = r.data
 					end
 				end
 				return { data = out }
 			end,
-			record_tool_state = function()
+			record_tool_state = function(_, rec_opts)
+				assert(
+					not (rec_opts and (rec_opts.session_id ~= nil or rec_opts.session_epoch ~= nil)),
+					"legacy session_id/session_epoch forbidden on record_tool_state"
+				)
+				if rec_opts and rec_opts.owner ~= nil and rec_opts.owner ~= current_identity() then
+					return nil, "stale_session"
+				end
 				return "entry-1"
 			end,
 		},

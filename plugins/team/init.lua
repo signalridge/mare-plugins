@@ -68,6 +68,18 @@ local TASK_VIEW_SCHEMA = {
 	},
 }
 
+local RELEASE_LEASE_RECEIPT_SCHEMA = {
+	type = "object",
+	additionalProperties = false,
+	required = { "id", "status", "revision", "updated_at_ms" },
+	properties = {
+		id = { type = "string" },
+		status = { type = "string", enum = { "pending", "in_progress", "completed", "cancelled" } },
+		revision = { type = "integer" },
+		updated_at_ms = { type = "integer" },
+	},
+}
+
 local LIST_RESULT_SCHEMA = {
 	type = "object",
 	additionalProperties = false,
@@ -359,7 +371,7 @@ return {
 						additionalProperties = false,
 					},
 					order = { "id", "expected_revision" },
-					result = TASK_VIEW_SCHEMA,
+					result = RELEASE_LEASE_RECEIPT_SCHEMA,
 					errors = { "unknown_task", "invalid_state", "conflict", "invalid_task" },
 				},
 				claim = {
@@ -839,7 +851,7 @@ return {
 				if found.status ~= "in_progress" then
 					return lib.fail("team.invalid_state", "task is not in_progress")
 				end
-				return unwrap_or_fail(store.update({
+				local updated = unwrap_or_fail(store.update({
 					id = id,
 					status = "pending",
 					expected_revision = expected_revision or found.revision,
@@ -849,6 +861,12 @@ return {
 					note = "lease released from web panel",
 					note_author = "web_panel",
 				}))
+				return {
+					id = updated.id,
+					status = updated.status,
+					revision = updated.revision,
+					updated_at_ms = updated.updated_at_ms,
+				}
 			end,
 			claim = function(_, _, args, options)
 				return unwrap_or_fail(store.claim(args, options and options.cancel))

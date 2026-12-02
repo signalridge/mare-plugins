@@ -300,18 +300,85 @@ return function(ctx, cfg)
 				return V.fail("delivery_cursor_not_found", "Unknown saved receipt cursor")
 			end
 		end
-		local page = mare.json.array({})
-		for i = index, math.max(1, index - request.limit + 1), -1 do
-			page[#page + 1] = records[i]
+		local HISTORY_MAX_PAYLOAD_BYTES = 512 * 1024
+		local function encode_history_bytes(payload)
+			local ok_enc, encoded = pcall(mare.json.encode_strict, payload)
+			if ok_enc and type(encoded) == "string" then
+				return #encoded
+			end
+			return HISTORY_MAX_PAYLOAD_BYTES + 1
 		end
-		return {
-			id = request.id,
-			records = page,
-			earlier_records_unavailable = task.delivery_history.earlier_records_unavailable,
-			earlier_records_pruned = task.delivery_history.earlier_records_pruned,
-			retention = { days = cfg.delivery_history_days, records = cfg.delivery_history_records },
-			next_before = index > #page and page[#page].message_id or nil,
-		}
+		local function clip_field(s, max_bytes)
+			if type(s) ~= "string" then
+				return s, false
+			end
+			local lib = require("mare_lib")
+			if type(lib.truncate_utf8) == "function" then
+				return lib.truncate_utf8(s, { max_bytes = max_bytes, keep = "head" })
+			end
+			if #s <= max_bytes then
+				return s, false
+			end
+			return s:sub(1, max_bytes), true
+		end
+		local function shrink_oversized_record(rec, build_payload)
+			for _, field in ipairs({ "prompt", "reason", "error" }) do
+				if
+					type(rec[field]) == "string"
+					and encode_history_bytes(build_payload()) > HISTORY_MAX_PAYLOAD_BYTES
+				then
+					local saved = rec[field]
+					rec[field] = ""
+					local base_bytes = encode_history_bytes(build_payload())
+					local budget = math.max(0, HISTORY_MAX_PAYLOAD_BYTES - base_bytes - 32)
+					rec[field] = clip_field(saved, budget)
+					while #rec[field] > 0 and encode_history_bytes(build_payload()) > HISTORY_MAX_PAYLOAD_BYTES do
+						local next_len = math.floor(#rec[field] / 2)
+						if next_len == #rec[field] then
+							next_len = 0
+						end
+						rec[field] = clip_field(rec[field], next_len)
+					end
+				end
+			end
+		end
+		local retention = { days = cfg.delivery_history_days, records = cfg.delivery_history_records }
+		local page = mare.json.array({})
+		local truncated = false
+		local last_included = nil
+		local stop_index = math.max(1, index - request.limit + 1)
+		local function make_response(records_page, last_idx, is_truncated)
+			return {
+				id = request.id,
+				records = records_page,
+				earlier_records_unavailable = task.delivery_history.earlier_records_unavailable,
+				earlier_records_pruned = task.delivery_history.earlier_records_pruned,
+				retention = retention,
+				truncated = is_truncated,
+				next_before = (last_idx ~= nil and last_idx > 1 and #records_page > 0)
+						and records_page[#records_page].message_id
+					or nil,
+			}
+		end
+		for i = index, stop_index, -1 do
+			local cand = V.copy(records[i])
+			page[#page + 1] = cand
+			if encode_history_bytes(make_response(page, i, truncated)) > HISTORY_MAX_PAYLOAD_BYTES then
+				if #page == 1 then
+					truncated = true
+					shrink_oversized_record(cand, function()
+						return make_response(page, i, true)
+					end)
+					last_included = i
+					break
+				end
+				page[#page] = nil
+				truncated = true
+				break
+			end
+			last_included = i
+		end
+		return make_response(page, last_included, truncated)
 	end
 
 	function service.delete_inactive(_, _, options)

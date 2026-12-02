@@ -104,18 +104,22 @@ export async function mountTodoPanel(ctx: MarePanelContext) {
         bodyChildren.push(
           el("div", { key: "summary-card", className: "card" }, [
             el("div", { className: "row" }, [
-              el("span", { className: "section-label", text: "Progress" }),
-              el("span", { className: "mono tabular", text: `${pct}%` }),
+              el("span", { className: "section-label", text: isTruncated ? "Visible Prefix" : "Progress" }),
+              el("span", {
+                className: "mono tabular",
+                text: isTruncated ? `${completed}/${total} visible done` : `${pct}%`,
+              }),
             ]),
-            el("div", { className: "progress-track" }, [
-              (() => {
-                const fill = el("div", {
-                  className: `progress-fill${pct === 100 && total > 0 ? " is-done" : ""}`,
-                });
-                fill.style.width = `${pct}%`;
-                return fill;
-              })(),
-            ]),
+            !isTruncated &&
+              el("div", { className: "progress-track" }, [
+                (() => {
+                  const fill = el("div", {
+                    className: `progress-fill${pct === 100 && total > 0 ? " is-done" : ""}`,
+                  });
+                  fill.style.width = `${pct}%`;
+                  return fill;
+                })(),
+              ]),
             el("div", { className: "row-wrap" }, [
               el("span", { className: "badge badge-accent tabular", text: `${inProgress} active` }),
               el("span", { className: "badge tabular", text: `${pending} pending` }),

@@ -284,8 +284,12 @@ assert(
 		and sched_methods.control.params
 		and sched_methods.control.order
 		and sched_methods.control.result
-		and sched_methods.control.result.type == "object",
-	"schedule.control must have typed params/order/object result"
+		and sched_methods.control.result.type == "object"
+		and sched_methods.control.result.additionalProperties == false
+		and sched_methods.control.result.properties.ok == nil
+		and sched_methods.control.result.properties.status
+		and sched_methods.control.result.properties.note,
+	"schedule.control must have typed params/order/status+note object result without ok boolean"
 )
 assert(
 	sched_methods.submit.scope == "session"
@@ -328,18 +332,24 @@ assert(
 assert(
 	sched_methods.toggle_durable.expose == "both"
 		and sched_methods.toggle_durable.access == "primary"
-		and sched_methods.toggle_durable.scope == "host"
-		and sched_methods.toggle_durable.result.type == "object",
-	"schedule.toggle_durable must be host-scoped primary RPC returning object"
+		and sched_methods.toggle_durable.scope == "session"
+		and sched_methods.toggle_durable.result.type == "object"
+		and sched_methods.toggle_durable.result.additionalProperties == false
+		and sched_methods.toggle_durable.result.properties.id
+		and sched_methods.toggle_durable.result.properties.status
+		and sched_methods.toggle_durable.result.properties.revision
+		and sched_methods.toggle_durable.result.properties.updated_at
+		and sched_methods.toggle_durable.result.properties.scheduled_at,
+	"schedule.toggle_durable must be session-scoped primary RPC returning bounded receipt object"
 )
 -- Mixed host/session schedule surface relied on by services.list-driven PanelHost routing:
-for _, m in ipairs({ "list", "control", "snapshot" }) do
+for _, m in ipairs({ "list", "control", "snapshot", "toggle_durable" }) do
 	assert(
 		sched_methods[m].expose == "both" and sched_methods[m].scope == "session",
 		"schedule." .. m .. " must be session-scoped"
 	)
 end
-for _, m in ipairs({ "list_durable", "view", "history", "delivery_limits", "toggle_durable" }) do
+for _, m in ipairs({ "list_durable", "view", "history", "delivery_limits" }) do
 	assert(
 		sched_methods[m].expose == "both" and sched_methods[m].scope == "host",
 		"schedule." .. m .. " must be host-scoped"
@@ -363,8 +373,15 @@ local team_plugin = assert(loadfile("plugins/team/init.lua"))()
 assert(
 	team_plugin.contracts.team.methods.snapshot.scope == "session"
 		and team_plugin.contracts.team.methods.release_lease.scope == "session"
-		and team_plugin.contracts.team.methods.release_lease.access == "primary",
-	"team web panel methods must be session-scoped"
+		and team_plugin.contracts.team.methods.release_lease.access == "primary"
+		and team_plugin.contracts.team.methods.release_lease.result.additionalProperties == false
+		and team_plugin.contracts.team.methods.release_lease.result.properties.id
+		and team_plugin.contracts.team.methods.release_lease.result.properties.status
+		and team_plugin.contracts.team.methods.release_lease.result.properties.revision
+		and team_plugin.contracts.team.methods.release_lease.result.properties.updated_at_ms
+		and team_plugin.contracts.team.methods.release_lease.result.properties.description == nil
+		and team_plugin.contracts.team.methods.release_lease.result.properties.notes == nil,
+	"team web panel methods must be session-scoped with bounded release_lease receipt"
 )
 
 local terminal_plugin = assert(loadfile("plugins/terminals/init.lua"))()

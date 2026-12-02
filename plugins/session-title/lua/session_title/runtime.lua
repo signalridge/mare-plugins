@@ -48,6 +48,16 @@ return function(ctx, cfg)
 	local scheduled, last_model = nil, nil
 	local recorded_meta, in_flight_commit = nil, nil
 	local active, fallback_cancels, warned_unresolved = {}, {}, {}
+	local function current_owner()
+		if not mare_lib.callable(ctx.session.identity) then
+			return nil
+		end
+		local ok, tok = pcall(ctx.session.identity, ctx.session)
+		if ok and type(tok) == "string" and tok ~= "" then
+			return tok
+		end
+		return nil
+	end
 	local function find_recorded_meta(name, name_revision)
 		if recorded_meta and recorded_meta.name == name and tonumber(recorded_meta.name_revision) == name_revision then
 			return recorded_meta.metadata
@@ -55,7 +65,8 @@ return function(ctx, cfg)
 		if not mare_lib.callable(ctx.session.list_records) then
 			return nil
 		end
-		local ok, rows = pcall(mare_lib.all_records, ctx.session, RECORD_KIND, { branch = "current" })
+		local list_opts = { branch = "current", owner = current_owner() }
+		local ok, rows = pcall(mare_lib.all_records, ctx.session, RECORD_KIND, list_opts)
 		if not ok or type(rows) ~= "table" then
 			return nil
 		end
@@ -102,16 +113,15 @@ return function(ctx, cfg)
 			ephemeral = info.ephemeral,
 		}
 	end
-	local function persist_meta(name, name_rev, metadata, owner_id, owner_gen)
+	local function persist_meta(name, name_rev, metadata, owner_id, owner_gen, owner_token)
 		local entry = { name = name, name_revision = name_rev, metadata = metadata }
 		if not mare_lib.callable(ctx.session.add_record) then
 			recorded_meta = entry
 			return true
 		end
 		local rec_opts = { sync = true }
-		if type(owner_id) == "string" and type(owner_gen) == "string" then
-			rec_opts.session_id = owner_id
-			rec_opts.session_epoch = owner_gen
+		if type(owner_token) == "string" and owner_token ~= "" then
+			rec_opts.owner = owner_token
 		end
 		local call_ok, rec_ok, rec_err = pcall(ctx.session.add_record, ctx.session, RECORD_KIND, entry, rec_opts)
 		if not call_ok or not rec_ok then
@@ -120,7 +130,11 @@ return function(ctx, cfg)
 			return false, why
 		end
 		local cur = ctx.session:info()
-		if not owner_id or (cur and cur.session_id == owner_id and cur.session_epoch == owner_gen) then
+		local cur_token = current_owner()
+		if
+			(not owner_token or cur_token == owner_token)
+			and (not owner_id or (cur and cur.session_id == owner_id and cur.session_epoch == owner_gen))
+		then
 			recorded_meta = entry
 		end
 		return true
@@ -219,10 +233,20 @@ return function(ctx, cfg)
 			return nil, "cancelled"
 		end
 		local cur_info = ctx.session:info()
+		local cur_token = current_owner()
 		if
 			expected
-			and expected.id
-			and (not cur_info or cur_info.session_id ~= expected.id or cur_info.session_epoch ~= expected.generation)
+			and (
+				(expected.owner and cur_token ~= expected.owner)
+				or (
+					expected.id
+					and (
+						not cur_info
+						or cur_info.session_id ~= expected.id
+						or cur_info.session_epoch ~= expected.generation
+					)
+				)
+			)
 		then
 			return nil, "session changed"
 		end
@@ -251,7 +275,8 @@ return function(ctx, cfg)
 			updated_rev,
 			metadata,
 			cur_info and cur_info.session_id,
-			cur_info and cur_info.session_epoch
+			cur_info and cur_info.session_epoch,
+			cur_token
 		)
 		if not meta_ok then
 			emit("user")
@@ -316,6 +341,7 @@ return function(ctx, cfg)
 		local work = {
 			id = state.id,
 			generation = state.generation,
+			owner = current_owner(),
 			expected = state,
 			revision = revision,
 			cancel = mare.task.token(),
@@ -323,6 +349,7 @@ return function(ctx, cfg)
 			model = model,
 			anchor = anchor,
 		}
+		work.expected.owner = work.owner
 		pending = work
 		active[work] = registration
 		work.task = ctx:spawn(function()
@@ -337,10 +364,12 @@ return function(ctx, cfg)
 				return
 			end
 			local current = snapshot()
+			local current_tok = current_owner()
 			local valid = not disposed
 				and pending == work
 				and not work.cancel:is_cancelled()
 				and provider == registration
+				and (not work.owner or current_tok == work.owner)
 				and current.id == work.id
 				and current.generation == work.generation
 				and current.revision == work.expected.revision
@@ -415,6 +444,7 @@ return function(ctx, cfg)
 		end
 		cancel()
 		local cur_info = ctx.session:info()
+		local cur_token = current_owner()
 		in_flight_commit = {
 			name = title,
 			id = cur_info and cur_info.session_id,
@@ -431,7 +461,8 @@ return function(ctx, cfg)
 			updated_rev,
 			{ kind = "session-title", source = "user" },
 			cur_info and cur_info.session_id,
-			cur_info and cur_info.session_epoch
+			cur_info and cur_info.session_epoch,
+			cur_token
 		)
 		emit("user")
 		if not meta_ok then

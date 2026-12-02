@@ -1,5 +1,6 @@
 local fingerprint = require("hooks.fingerprint")
 local matcher_mod = require("hooks.matcher")
+local MAX_CONFIG_BYTES = 1024 * 1024
 local EVENTS = {
 	"PreToolUse",
 	"PostToolUse",
@@ -11,6 +12,24 @@ local EVENTS = {
 	"PostCompact",
 	"PermissionRequest",
 }
+local function is_too_large_error(err, kind)
+	if kind == "too_large" then
+		return true
+	end
+	if type(err) ~= "string" then
+		return false
+	end
+	return err:find("too_large", 1, true) ~= nil
+		or err:find("1048576", 1, true) ~= nil
+		or err:find("1MiB", 1, true) ~= nil
+end
+
+local function read_bounded_config(path)
+	if mare.fs and type(mare.fs.read) == "function" then
+		return pcall(mare.fs.read, path, { max_bytes = MAX_CONFIG_BYTES })
+	end
+	return false, "mare.fs.read unavailable"
+end
 local ALLOWED_EVENTS = {}
 for _, ev in ipairs(EVENTS) do
 	ALLOWED_EVENTS[ev] = true
@@ -228,15 +247,21 @@ local function discover_sources(opts, warnings, is_trusted)
 		if seen[key] then
 			return
 		end
-		if not (mare.fs and type(mare.fs.read) == "function") then
+		local ok, raw, read_err, read_kind = read_bounded_config(path)
+		if not ok then
+			if is_too_large_error(raw, read_kind) then
+				error("hook configuration exceeds 1MiB: " .. path, 0)
+			end
 			return
 		end
-		local ok, raw = pcall(mare.fs.read, path)
-		if not ok or type(raw) ~= "string" then
+		if type(raw) ~= "string" then
+			if is_too_large_error(read_err, read_kind) then
+				error("hook configuration exceeds 1MiB: " .. path, 0)
+			end
 			return
 		end
 		seen[key] = true
-		assert(#raw <= 1024 * 1024, "hook configuration exceeds 1MiB: " .. path)
+		assert(#raw <= MAX_CONFIG_BYTES, "hook configuration exceeds 1MiB: " .. path)
 		local doc = mare.json.decode_lossless(raw)
 		if type(doc) ~= "table" or doc.disableAllHooks == true then
 			return
@@ -406,8 +431,20 @@ return function(cfg, opts)
 		local hooks = source.hooks or {}
 		if source.path then
 			assert(type(source.path) == "string", "path must be a string")
-			local raw = assert(mare.fs.read(source.path))
-			assert(#raw <= 1024 * 1024, "hook configuration exceeds 1MiB")
+			local ok_read, raw, read_err, read_kind = read_bounded_config(source.path)
+			if not ok_read then
+				if is_too_large_error(raw, read_kind) then
+					error("hook configuration exceeds 1MiB", 0)
+				end
+				error(raw, 0)
+			end
+			if type(raw) ~= "string" then
+				if is_too_large_error(read_err, read_kind) then
+					error("hook configuration exceeds 1MiB", 0)
+				end
+				error(read_err or ("failed to read hook configuration: " .. source.path), 0)
+			end
+			assert(#raw <= MAX_CONFIG_BYTES, "hook configuration exceeds 1MiB")
 			local document = mare.json.decode_lossless(raw)
 			hooks = document.hooks or document
 		end

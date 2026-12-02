@@ -38,8 +38,18 @@ return function(ctx, cfg, text)
 				seqs[#seqs + 1] = item.id
 			end
 			local rec_opts = nil
-			if type(request.id) == "string" and type(request.generation) == "string" then
-				rec_opts = { session_id = request.id, session_epoch = request.generation }
+			local owner_token = request.owner
+			if
+				(type(owner_token) ~= "string" or owner_token == "")
+				and require("mare_lib").callable(ctx.session.identity)
+			then
+				local ok_id, tok = pcall(ctx.session.identity, ctx.session)
+				if ok_id and type(tok) == "string" and tok ~= "" then
+					owner_token = tok
+				end
+			end
+			if type(owner_token) == "string" and owner_token ~= "" then
+				rec_opts = { owner = owner_token }
 			end
 			local ok, saved, err = pcall(ctx.session.add_record, ctx.session, "session-title/llm-request", {
 				model = model.ref,

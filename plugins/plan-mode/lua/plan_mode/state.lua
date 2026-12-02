@@ -76,16 +76,32 @@ return function(ctx, changed)
 		end
 	end
 
+	local function read_identity()
+		local info = ctx.session:info()
+		local owner
+		if require("mare_lib").callable(ctx.session.identity) then
+			local ok, tok = pcall(ctx.session.identity, ctx.session)
+			if ok and type(tok) == "string" and tok ~= "" then
+				owner = tok
+			end
+		end
+		return {
+			session_id = info.session_id,
+			session_epoch = info.session_epoch,
+			ephemeral = info.ephemeral,
+			readonly = info.readonly,
+			owner = owner,
+		}
+	end
+
 	local deps = {}
 	function deps.record(e, value)
 		local persistent = not e.ephemeral and mare.mode ~= "child"
-		local ok, saved, err = pcall(
-			ctx.session.add_record,
-			ctx.session,
-			"plan-mode/state",
-			value,
-			{ persist = persistent, sync = persistent, session_id = e.id, session_epoch = e.generation }
-		)
+		local rec_opts = { persist = persistent, sync = persistent }
+		if e.owner ~= nil then
+			rec_opts.owner = e.owner
+		end
+		local ok, saved, err = pcall(ctx.session.add_record, ctx.session, "plan-mode/state", value, rec_opts)
 		if not ok or not saved then
 			local detail = not ok and (require("mare_lib").error_message(saved) or saved)
 				or (require("mare_lib").error_message(err) or err)
@@ -102,11 +118,15 @@ return function(ctx, changed)
 		changed(reason)
 	end
 	function deps.alive(e)
-		local info = ctx.session:info()
-		return e.id == info.session_id and e.generation == info.session_epoch
+		local cur = read_identity()
+		if e.owner ~= nil or cur.owner ~= nil then
+			return e.owner == cur.owner
+		end
+		return e.id == cur.session_id and e.generation == cur.session_epoch
 	end
 	function deps.settled(e, written)
 		if written and e == E then
+			e.fault, e.fault_kind = nil, nil
 			maybe_narrate(e.committed.active, written.narrate)
 		end
 	end
@@ -118,31 +138,38 @@ return function(ctx, changed)
 		end
 	end
 
-	local function load_committed()
-		local ok, records, err = pcall(require("mare_lib").all_records, ctx.session, "plan-mode/state")
+	local function load_committed(owner)
+		local list_opts = owner and { owner = owner } or nil
+		local ok, records, err = pcall(require("mare_lib").all_records, ctx.session, "plan-mode/state", list_opts)
 		if not ok then
-			return nil, tostring(require("mare_lib").error_message(records) or records)
+			return nil, tostring(require("mare_lib").error_message(records) or records), "unavailable"
 		end
 		if type(records) ~= "table" then
 			local detail = (err ~= nil and require("mare_lib").error_message(err))
 				or err
 				or "plan mode session history is unavailable"
-			return nil, tostring(detail)
+			return nil, tostring(detail), "unavailable"
 		end
-		return project(records)
+		local committed, proj_err = project(records)
+		if not committed then
+			return nil, tostring(proj_err), "corrupt_current"
+		end
+		return committed, nil, nil
 	end
 
 	local function build(info)
-		local committed, err = load_committed()
+		local committed, err, fault_kind = load_committed(info.owner)
 		if not committed then
 			mare.log("warn", "Plan mode restore failed: " .. tostring(err))
 			E = Coordinator.new(info, EMPTY, 0, deps)
 			E.fault = tostring(err)
+			E.fault_kind = fault_kind
 			last_request_active = nil
 			return
 		end
 		E = Coordinator.new(info, committed, committed.revision, deps)
 		E.fault = nil
+		E.fault_kind = nil
 		local has_entries = committed.active
 			and require("mare_lib").callable(ctx.session.entries)
 			and #ctx.session:entries() > 0
@@ -159,23 +186,35 @@ return function(ctx, changed)
 
 	local M = {}
 
+	local function matches_coordinator(e, info)
+		if not e then
+			return false
+		end
+		if e.owner ~= nil or info.owner ~= nil then
+			return e.owner == info.owner and e.id == info.session_id and e.generation == info.session_epoch
+		end
+		return e.id == info.session_id and e.generation == info.session_epoch
+	end
+
 	--- Bring the coordinator in line with the session: a new identity closes the old one
 	--- (its waiters fail, its pending choice is dropped) and projects the new session's log.
 	function M.restore()
-		local info = ctx.session:info()
-		if E and E.id == info.session_id and E.generation == info.session_epoch then
+		local info = read_identity()
+		if matches_coordinator(E, info) then
 			if not E:converged() then
 				return
 			end
-			local committed, err = load_committed()
+			local committed, err, fault_kind = load_committed(info.owner)
 			if not committed then
 				mare.log("warn", "Plan mode restore failed: " .. tostring(err))
 				E.fault = tostring(err)
+				E.fault_kind = fault_kind
 				ctx.context:invalidate()
 				changed("restore")
 				return
 			end
 			E.fault = nil
+			E.fault_kind = nil
 			E.committed, E.gate = committed, committed.active
 			E.rev = math.max(E.rev, committed.revision)
 		else
@@ -187,8 +226,8 @@ return function(ctx, changed)
 	end
 
 	local function current_coordinator()
-		local info = ctx.session:info()
-		if not E or E.id ~= info.session_id or E.generation ~= info.session_epoch then
+		local info = read_identity()
+		if not matches_coordinator(E, info) then
 			M.restore()
 		end
 		return E
@@ -208,6 +247,10 @@ return function(ctx, changed)
 		return E ~= nil and E.gate
 	end
 
+	function M.writes_blocked()
+		return E ~= nil and (E.gate or E.fault_kind == "corrupt_current")
+	end
+
 	--- In-memory selection id: changes only when the user's choice changes, never on a retry.
 	function M.selection_revision()
 		return E and E.seq or 0
@@ -216,7 +259,7 @@ return function(ctx, changed)
 	function M.view()
 		local e = E
 		if not e then
-			return { active = false, revision = 0, entered = false, status = "closed" }
+			return { active = false, revision = 0, entered = false, status = "closed", writes_blocked = false }
 		end
 		return {
 			id = e.id,
@@ -229,6 +272,8 @@ return function(ctx, changed)
 			generation = e.generation,
 			plan = e.committed.plan,
 			fault = e.fault,
+			fault_kind = e.fault_kind,
+			writes_blocked = e.gate or e.fault_kind == "corrupt_current",
 		}
 	end
 
@@ -239,25 +284,37 @@ return function(ctx, changed)
 			return nil, "Plan mode cannot change in a read-only session", "rejected"
 		end
 		local e = current_coordinator()
+		local recovering_corrupt = false
 		if e.fault then
 			M.restore()
 			e = current_coordinator()
 			if e.fault then
-				return nil, "Plan mode history unavailable: " .. tostring(e.fault), "rejected"
+				if not active and e.fault_kind == "corrupt_current" then
+					recovering_corrupt = true
+				else
+					return nil, "Plan mode history unavailable: " .. tostring(e.fault), "rejected"
+				end
 			end
 		end
-		if e:converged() and active == e.committed.active and plan == nil then
+		if not recovering_corrupt and e:converged() and active == e.committed.active and plan == nil then
 			return true, "noop"
 		end
 		local busy = (ctx.agent:get() or {}).busy == true
-		if busy and not e.running and not e.dirty and active == e.committed.active and plan == nil then
+		if
+			busy
+			and not recovering_corrupt
+			and not e.running
+			and not e.dirty
+			and active == e.committed.active
+			and plan == nil
+		then
 			e.desired = nil
 			e.seq = e.seq + 1 -- the latest choice changed: an open review becomes stale.
 			ctx.context:invalidate()
 			changed("cancelled")
 			return true, "cancelled"
 		end
-		e:intend(active, narrate == true, plan)
+		e:intend(active, narrate == true, plan, recovering_corrupt)
 		if busy and not e.running then
 			ctx.context:invalidate()
 			changed("queued")
