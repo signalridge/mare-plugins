@@ -2969,4 +2969,97 @@ describe("workflow", function()
 		expect.eq(by_label2.tblfail.error, "provider 503")
 		expect.eq(by_label2.cancelling.status, "cancelled")
 	end)
+
+	it("classifies wait outcomes strictly without substring-matching cancelled", function()
+		local cur_sess = { session_id = "s-wait-cls", session_epoch = "e1", ephemeral = false, readonly = false }
+		local default_cfg = config.normalize({})
+		local orig_subagent = mare.subagent
+		local _restore_subagent <close> = setmetatable({}, {
+			__close = function()
+				mare.subagent = orig_subagent
+			end,
+		})
+
+		mare.subagent = {
+			start = function(opts)
+				local prompt = opts and opts.prompt or ""
+				return {
+					subagent_id = function()
+						return "sub-cls-" .. prompt
+					end,
+					wait = function()
+						if prompt == "upstream-cancelled-failure" then
+							error("provider request was cancelled upstream", 0)
+						elseif prompt == "table-cancelled" then
+							error({ code = "cancelled", message = "cancelled" }, 0)
+						elseif prompt == "exact-cancelled" then
+							error("cancelled", 0)
+						end
+						return { text = "ok" }
+					end,
+					cancel = function() end,
+				}
+			end,
+		}
+
+		local eng = engine_mod.new({
+			ctx = {
+				emit = function() end,
+				spawn = function(_, fn)
+					return mare.task.spawn(fn)
+				end,
+			},
+			get_cfg = function()
+				return default_cfg
+			end,
+			svc = {
+				session = {
+					info = function()
+						return cur_sess
+					end,
+					identity = function()
+						return "owner-wait-cls"
+					end,
+					add_record = function()
+						return { durable = true }
+					end,
+				},
+			},
+		})
+
+		-- (a) Provider failure containing "cancelled" classifies as "failed", not "cancelled"
+		local fail_res = eng.run({
+			meta = { name = "wait-cls-fail", description = "Provider error containing cancelled" },
+			script = [[
+				return parallel({
+					function() return agent("upstream-cancelled-failure", { label = "upstream_fail" }) end,
+				})
+			]],
+		}, { cwd = "/repo" })
+		expect.eq(fail_res.details.run.failed, 1)
+		expect.eq(fail_res.details.run.cancelled, 0)
+		expect.eq(fail_res.details.run.agents[1].status, "failed")
+		expect.eq(fail_res.details.run.agents[1].error, "provider request was cancelled upstream")
+
+		-- (b) Table { code = "cancelled", message = "cancelled" } and exact "cancelled" classify as "cancelled"
+		local cancel_res = eng.run({
+			meta = { name = "wait-cls-cancel", description = "Exact and coded cancelled errors" },
+			script = [[
+				return parallel({
+					function() return agent("table-cancelled", { label = "coded" }) end,
+					function() return agent("exact-cancelled", { label = "exact" }) end,
+				})
+			]],
+		}, { cwd = "/repo" })
+		expect.eq(cancel_res.details.run.failed, 0)
+		expect.eq(cancel_res.details.run.cancelled, 2)
+		local by_label = {}
+		for _, m in ipairs(cancel_res.details.run.agents) do
+			by_label[m.label] = m
+		end
+		expect.eq(by_label.coded.status, "cancelled")
+		expect.eq(by_label.coded.error, "cancelled")
+		expect.eq(by_label.exact.status, "cancelled")
+		expect.eq(by_label.exact.error, "cancelled")
+	end)
 end)
