@@ -2483,4 +2483,102 @@ describe("goal", function()
 		expect.falsy(human_out.notification)
 		expect.eq(human_out.display_text, nil)
 	end)
+
+	it("truncates goal turn display_text on valid UTF-8 boundaries for multibyte objectives", function()
+		local function run_summary_check(objective)
+			local listeners, svcs = {}, {}
+			local records = {}
+			local g_ctx = {
+				session = {
+					info = function()
+						return {
+							session_id = "s-utf8",
+							session_epoch = "e1",
+							ephemeral = false,
+							readonly = false,
+							unstable = false,
+						}
+					end,
+					list_records = function()
+						return { data = records }
+					end,
+					add_record = function(_, _, value)
+						records[#records + 1] = value
+						return { durable = true }
+					end,
+				},
+				agent = {
+					get = function()
+						return { busy = false, queued = 0 }
+					end,
+					list_queue = function()
+						return { data = {} }
+					end,
+					prompt = function()
+						return { status = "started", turn_id = "turn-utf8" }
+					end,
+					cancel = function() end,
+					register_activity = function() end,
+				},
+				context = { invalidate = function() end, section = function() end },
+				ui = { invalidate = function() end },
+				commands = { register = function() end },
+				tools = { register = function() end },
+				policy = { voter = function() end },
+				bus = { emit = function() end },
+				on = function(_, name, fn)
+					listeners[name] = listeners[name] or {}
+					listeners[name][#listeners[name] + 1] = fn
+				end,
+				provide = function(_, name, svc)
+					svcs[name] = svc
+				end,
+				after = function()
+					return { cancel = function() end }
+				end,
+				effect = function() end,
+				inject = function() end,
+			}
+			plugin.apply(g_ctx, { default_max_rounds = 16, blocked_after_consecutive_rounds = 3 })
+			svcs.goals:create(nil, objective)
+			local transformed = nil
+			local msg = {
+				role = "user",
+				source = "goal",
+				content = { { type = "text", text = "Goal turn 1" } },
+			}
+			for _, fn in ipairs(listeners["input/transform"]) do
+				local res = fn(msg, {
+					next = function(v)
+						transformed = v
+						return v
+					end,
+				})
+				transformed = transformed or res
+			end
+			return transformed
+		end
+
+		-- Multibyte Japanese characters straddling byte indices 75-85
+		local jp_boundary = string.rep("a", 76) .. "日本語テストの長い目標"
+		local jp_out = run_summary_check(jp_boundary)
+		expect.truthy(jp_out and type(jp_out.display_text) == "string")
+		expect.truthy(utf8.len(jp_out.display_text) ~= nil, "display_text must be valid UTF-8")
+		expect.truthy(mare.text.is_utf8(jp_out.display_text))
+		expect.truthy(jp_out.display_text:find("^Goal turn 1: a+"))
+		expect.falsy(jp_out.display_text:find("長い目標", 1, true))
+
+		-- Emoji / CJK sequence exceeding 80 display columns
+		local emoji_boundary = string.rep("漢", 37) .. "🚀🎉✨テスト"
+		local emoji_out = run_summary_check(emoji_boundary)
+		expect.truthy(emoji_out and type(emoji_out.display_text) == "string")
+		expect.truthy(utf8.len(emoji_out.display_text) ~= nil, "emoji display_text must be valid UTF-8")
+		expect.truthy(mare.text.is_utf8(emoji_out.display_text))
+		expect.falsy(emoji_out.display_text:find("テスト", 1, true))
+
+		-- Multibyte objective > 80 bytes but <= 80 display columns is preserved intact
+		local short_jp = string.rep("あ", 30)
+		local short_out = run_summary_check(short_jp)
+		expect.eq(short_out.display_text, "Goal turn 1: " .. short_jp)
+	end)
 end)

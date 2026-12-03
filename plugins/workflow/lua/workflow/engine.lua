@@ -470,6 +470,36 @@ local function parse_structured_output(res, compiled_schema, max_chars)
 	return value
 end
 
+local function classify_wait_outcome(wait_ok, res)
+	if not wait_ok then
+		local raw = require("mare_lib").error_message(res) or tostring(res)
+		local msg = vm.clean_error(raw)
+		if msg == "" then
+			msg = tostring(raw)
+		end
+		local st = msg:find("cancelled", 1, true) and "cancelled" or "failed"
+		return { ok = false, status = st, error = msg }
+	end
+	if type(res) ~= "table" then
+		return { ok = false, status = "failed", error = "unexpected subagent result" }
+	end
+	if res.error then
+		return {
+			ok = false,
+			status = res.error_kind == "cancelled" and "cancelled" or "failed",
+			error = tostring(require("mare_lib").error_message(res.error) or res.error),
+			usage = res.usage,
+		}
+	end
+	return {
+		ok = true,
+		status = "completed",
+		text = res.text or "",
+		structured = res.structured,
+		usage = res.usage,
+	}
+end
+
 local function default_spawn_runner(spawn_opts, opts)
 	local spawn_fn = mare and mare.subagent and mare.subagent.start
 	if type(spawn_fn) ~= "function" then
@@ -590,32 +620,18 @@ local function default_spawn_runner(spawn_opts, opts)
 	if done == "timed_out" then
 		return { ok = false, status = "failed", error = ("subagent timed out after %dms"):format(timeout_ms) }
 	end
+	local wait_outcome = wait_settled and classify_wait_outcome(wait_ok, res) or nil
+	if done == "settled" and wait_outcome then
+		return wait_outcome
+	end
+	if wait_outcome and wait_outcome.status == "failed" then
+		return wait_outcome
+	end
 	if done == "cancelled" or (cancel and cancel:is_cancelled()) then
-		return { ok = false, status = "cancelled", error = "cancelled" }
+		return wait_outcome and wait_outcome.status == "cancelled" and wait_outcome
+			or { ok = false, status = "cancelled", error = "cancelled" }
 	end
-	if not wait_ok then
-		local msg = tostring(res)
-		local st = msg:find("cancelled", 1, true) and "cancelled" or "failed"
-		return { ok = false, status = st, error = msg }
-	end
-	if type(res) ~= "table" then
-		return { ok = false, status = "failed", error = "unexpected subagent result" }
-	end
-	if res.error then
-		return {
-			ok = false,
-			status = res.error_kind == "cancelled" and "cancelled" or "failed",
-			error = tostring(require("mare_lib").error_message(res.error) or res.error),
-			usage = res.usage,
-		}
-	end
-	return {
-		ok = true,
-		status = "completed",
-		text = res.text or "",
-		structured = res.structured,
-		usage = res.usage,
-	}
+	return wait_outcome or { ok = false, status = "failed", error = "unexpected subagent result" }
 end
 
 function M.new(deps)
@@ -1138,6 +1154,114 @@ function M.new(deps)
 			end
 		end
 
+		local function settle_member(seq, outcome)
+			local entry = inflight_tasks[seq]
+			if not entry or entry.settled then
+				return nil, false, nil, nil
+			end
+			entry.settled = true
+			inflight_tasks[seq] = nil
+			if outcome.stop_unconfirmed then
+				sem.mark_unconfirmed()
+			else
+				active_handles[seq] = nil
+				sem.release()
+			end
+
+			local member = run.by_seq[seq]
+			if not member then
+				return nil, outcome.ok == true, outcome.error, outcome.status
+			end
+
+			local final_value = nil
+			local final_ok = outcome.ok == true
+			local final_status = outcome.status or (final_ok and "completed" or "failed")
+			---@type any
+			local final_err = outcome.error
+
+			if outcome.stop_unconfirmed then
+				final_ok = false
+				final_status = "stop_unconfirmed"
+				member.stop_unconfirmed = true
+				run.stop_unconfirmed = true
+			end
+
+			if final_ok then
+				if entry.schema ~= nil then
+					local parsed, p_err =
+						parse_structured_output(outcome, entry.schema, cfg.child_result_chars or 12000)
+					if parsed ~= nil then
+						final_value = parsed
+					else
+						final_ok = false
+						final_status = "failed"
+						final_err = p_err
+					end
+				else
+					local text = tostring(outcome.text or "")
+					local capped = truncate_chars(text, cfg.child_result_chars or 12000)
+					final_value = capped
+				end
+			end
+
+			member.ended_at_ms = now_ms()
+			member.duration_ms = math.max(0, member.ended_at_ms - member.started_at_ms)
+			member.ok = final_ok
+			member.status = final_status
+			member.error = final_err
+			member.usage = outcome.usage
+			member.summary = final_ok
+					and (type(final_value) == "string" and first_nonempty_line(final_value) or "structured result")
+				or final_err
+			member.preview = member.summary or final_status
+
+			if final_ok then
+				run.completed = run.completed + 1
+			elseif final_status == "cancelled" then
+				run.cancelled = run.cancelled + 1
+			else
+				run.failed = run.failed + 1
+			end
+
+			local member_id = ("%s#%d"):format(run_id, seq)
+			writer.agent_end(seq, {
+				run_id = run_id,
+				seq = seq,
+				label = member.label,
+				phase = member.phase,
+				status = final_status,
+				ok = final_ok,
+				error = final_err,
+				duration_ms = member.duration_ms,
+				ended_at_ms = member.ended_at_ms,
+				usage = outcome.usage,
+				summary = member.summary,
+			})
+			finish_member_task(seq, member)
+			events.emit(ctx, "workflow/agent-completed", {
+				run_id = run_id,
+				member_id = member_id,
+				seq = seq,
+				label = member.label,
+				phase = member.phase,
+				total = run.total,
+				ok = final_ok,
+				status = final_status,
+				error = final_err,
+				duration_ms = member.duration_ms,
+			})
+			job_log(
+				("[#%d %s] %s%s"):format(
+					seq,
+					member.label,
+					final_status,
+					final_err and (" — " .. tostring(final_err)) or ""
+				)
+			)
+			emit_changed()
+			return final_value, final_ok, final_err, final_status
+		end
+
 		if summary then
 			summary.track_run(run)
 		end
@@ -1328,7 +1452,7 @@ function M.new(deps)
 				job_log(("[#%d %s] queued"):format(seq, label))
 				emit_changed()
 
-				local task_entry = { seq = seq, settled = false }
+				local task_entry = { seq = seq, settled = false, schema = agent_opts.schema }
 				inflight_tasks[seq] = task_entry
 				local acquired, acq_err = sem.acquire(member_cancel)
 				if not acquired or member_cancel:is_cancelled() or cancel:is_cancelled() or session_switched() then
@@ -1591,102 +1715,10 @@ function M.new(deps)
 				})
 				local outcome = r_ok and type(r_res) == "table" and r_res
 					or { ok = false, status = "failed", error = vm.clean_error(r_res) }
-				if outcome.stop_unconfirmed then
-					sem.mark_unconfirmed()
-				else
-					active_handles[seq] = nil
-					sem.release()
+				local final_value, final_ok, final_err, final_status = settle_member(seq, outcome)
+				if final_status == nil then
+					return { ok = false, error = member.error or member.status or "cancelled" }
 				end
-				local final_value = nil
-				local final_ok = outcome.ok == true
-				local final_status = outcome.status or (final_ok and "completed" or "failed")
-				---@type any
-				local final_err = outcome.error
-
-				if outcome.stop_unconfirmed then
-					final_ok = false
-					final_status = "stop_unconfirmed"
-					member.stop_unconfirmed = true
-					run.stop_unconfirmed = true
-				end
-
-				if final_ok then
-					if agent_opts.schema ~= nil then
-						local parsed, p_err =
-							parse_structured_output(outcome, agent_opts.schema, cfg.child_result_chars or 12000)
-						if parsed ~= nil then
-							final_value = parsed
-						else
-							final_ok = false
-							final_status = "failed"
-							final_err = p_err
-						end
-					else
-						local text = tostring(outcome.text or "")
-						local capped = truncate_chars(text, cfg.child_result_chars or 12000)
-						final_value = capped
-					end
-				end
-
-				member.ended_at_ms = now_ms()
-				member.duration_ms = math.max(0, member.ended_at_ms - member.started_at_ms)
-				member.ok = final_ok
-				member.status = final_status
-				member.error = final_err
-				member.usage = outcome.usage
-				member.summary = final_ok
-						and (type(final_value) == "string" and first_nonempty_line(final_value) or "structured result")
-					or final_err
-				member.preview = member.summary or final_status
-
-				if final_ok then
-					run.completed = run.completed + 1
-				elseif final_status == "cancelled" then
-					run.cancelled = run.cancelled + 1
-				else
-					run.failed = run.failed + 1
-				end
-
-				task_entry.settled = true
-				inflight_tasks[seq] = nil
-
-				writer.agent_end(seq, {
-					run_id = run_id,
-					seq = seq,
-					label = label,
-					phase = phase,
-					status = final_status,
-					ok = final_ok,
-					error = final_err,
-					duration_ms = member.duration_ms,
-					ended_at_ms = member.ended_at_ms,
-					usage = outcome.usage,
-					summary = member.summary,
-				})
-				finish_member_task(seq, member)
-				local aend = {
-					run_id = run_id,
-					member_id = member_id,
-					seq = seq,
-					label = label,
-					phase = phase,
-					total = run.total,
-					ok = final_ok,
-					status = final_status,
-					error = final_err,
-					duration_ms = member.duration_ms,
-				}
-				events.emit(ctx, "workflow/agent-completed", aend)
-				job_log(
-					("[#%d %s] %s%s"):format(
-						seq,
-						label,
-						final_status,
-						final_err and (" — " .. tostring(final_err)) or ""
-					)
-				)
-				emit_changed()
-
 				if not final_ok then
 					return { ok = false, error = final_err or final_status }
 				end
@@ -1715,7 +1747,9 @@ function M.new(deps)
 			local deadline = ensure_stop_deadline()
 			cancel:cancel()
 			local wait_helpers = {}
+			local cleanup_aborted = false
 			local function abort_wait_helpers()
+				cleanup_aborted = true
 				for k, wt in pairs(wait_helpers) do
 					pcall(wt.abort, wt)
 					wait_helpers[k] = nil
@@ -1731,45 +1765,9 @@ function M.new(deps)
 				local entry = inflight_tasks[seq]
 				if entry and not entry.settled and h and type(h.wait) == "function" then
 					wait_helpers[seq] = mare.task.spawn(function()
-						pcall(h.wait, h)
-						if not entry.settled and inflight_tasks[seq] == entry then
-							entry.settled = true
-							active_handles[seq] = nil
-							inflight_tasks[seq] = nil
-							local m = run.by_seq[seq]
-							if m then
-								m.status = "cancelled"
-								m.ok = false
-								m.error = "cancelled"
-								m.ended_at_ms = now_ms()
-								m.duration_ms = math.max(0, m.ended_at_ms - m.started_at_ms)
-								m.preview = "cancelled"
-								run.cancelled = run.cancelled + 1
-								writer.agent_end(seq, {
-									run_id = run_id,
-									seq = seq,
-									label = m.label,
-									phase = m.phase,
-									status = "cancelled",
-									ok = false,
-									error = "cancelled",
-									duration_ms = m.duration_ms,
-									ended_at_ms = m.ended_at_ms,
-								})
-								finish_member_task(seq, m)
-								events.emit(ctx, "workflow/agent-completed", {
-									run_id = run_id,
-									member_id = ("%s#%d"):format(run_id, seq),
-									seq = seq,
-									label = m.label,
-									phase = m.phase,
-									total = run.total,
-									ok = false,
-									status = "cancelled",
-									error = "cancelled",
-									duration_ms = m.duration_ms,
-								})
-							end
+						local ok, wait_res = pcall(h.wait, h)
+						if not cleanup_aborted and not entry.settled and inflight_tasks[seq] == entry then
+							settle_member(seq, classify_wait_outcome(ok, wait_res))
 						end
 					end)
 				end
@@ -1778,39 +1776,24 @@ function M.new(deps)
 				mare.task.sleep(20)
 			end
 			abort_wait_helpers()
+			local remaining_seqs = {}
 			for seq, entry in pairs(inflight_tasks) do
 				if not entry.settled then
-					entry.settled = true
-					local m = run.by_seq[seq]
-					if m then
-						local unconfirmed = active_handles[seq] ~= nil
-						m.status = unconfirmed and "stop_unconfirmed" or "cancelled"
-						m.ok = false
-						m.error = m.status
-						m.ended_at_ms = now_ms()
-						m.duration_ms = math.max(0, m.ended_at_ms - m.started_at_ms)
-						if unconfirmed then
-							m.stop_unconfirmed = true
-							run.stop_unconfirmed = true
-							run.failed = run.failed + 1
-						else
-							run.cancelled = run.cancelled + 1
-						end
-						writer.agent_end(seq, {
-							run_id = run_id,
-							seq = seq,
-							label = m.label,
-							phase = m.phase,
-							status = m.status,
-							ok = false,
-							error = m.error,
-							duration_ms = m.duration_ms,
-							ended_at_ms = m.ended_at_ms,
-						})
-						finish_member_task(seq, m)
-					end
-					inflight_tasks[seq] = nil
+					remaining_seqs[#remaining_seqs + 1] = seq
 				end
+			end
+			for _, seq in ipairs(remaining_seqs) do
+				local unconfirmed = active_handles[seq] ~= nil
+				settle_member(seq, unconfirmed and {
+					ok = false,
+					status = "stop_unconfirmed",
+					stop_unconfirmed = true,
+					error = "stop_unconfirmed",
+				} or {
+					ok = false,
+					status = "cancelled",
+					error = "cancelled",
+				})
 			end
 		end
 

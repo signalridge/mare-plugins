@@ -2753,4 +2753,220 @@ describe("workflow", function()
 			expect.eq(m_finishes[registered[1].task_id], "completed")
 		end
 	)
+
+	it("preserves genuine child failure racing foreground cancellation and settles each member once", function()
+		local persisted = {}
+		local completed_events = {}
+		local task_finishes = {}
+		local cur_sess = { session_id = "s-fg-race", session_epoch = "e1", ephemeral = false, readonly = false }
+		local default_cfg = config.normalize({})
+		local orig_subagent = mare.subagent
+		local both_started = mare.task.token()
+		local release_fail = mare.task.token()
+		local _restore_subagent <close> = setmetatable({}, {
+			__close = function()
+				release_fail:cancel()
+				mare.subagent = orig_subagent
+			end,
+		})
+
+		local started = 0
+		mare.subagent = {
+			start = function(opts)
+				started = started + 1
+				local idx = started
+				local prompt = opts and opts.prompt or ""
+				local child_tok = mare.task.token()
+				if started == 2 then
+					both_started:cancel()
+				end
+				return {
+					subagent_id = function()
+						return "sub-race-" .. tostring(idx)
+					end,
+					wait = function()
+						if prompt == "fail-on-race" then
+							-- Fail genuinely right after foreground Esc triggers cleanup wait
+							release_fail:wait()
+							error("child exploded", 0)
+						elseif prompt == "table-err-on-race" then
+							release_fail:wait()
+							return { error = "provider 503" }
+						end
+						child_tok:wait()
+						error("cancelled", 0)
+					end,
+					cancel = function()
+						if prompt == "fail-on-race" or prompt == "table-err-on-race" then
+							mare.task.spawn(function()
+								mare.task.sleep(15)
+								release_fail:cancel()
+							end)
+							return
+						end
+						mare.task.spawn(function()
+							mare.task.sleep(15)
+							child_tok:cancel()
+						end)
+					end,
+				}
+			end,
+		}
+
+		local eng = engine_mod.new({
+			ctx = {
+				emit = function(_, name, payload)
+					if name == "workflow/agent-completed" then
+						completed_events[#completed_events + 1] = payload
+					end
+				end,
+				spawn = function(_, fn)
+					return mare.task.spawn(fn)
+				end,
+			},
+			get_cfg = function()
+				return default_cfg
+			end,
+			svc = {
+				tasks = {
+					register = function()
+						return function() end
+					end,
+					update = function() end,
+					finish = function(_, task_id, status, extra)
+						task_finishes[#task_finishes + 1] = {
+							task_id = task_id,
+							status = status,
+							error = extra and extra.error,
+						}
+					end,
+				},
+				session = {
+					info = function()
+						return cur_sess
+					end,
+					identity = function()
+						return "owner-fg-race"
+					end,
+					add_record = function(_, kind, data)
+						persisted[#persisted + 1] = { kind = kind, data = data }
+						return { durable = true }
+					end,
+					list_records = function(_, kind)
+						local out = {}
+						for _, rec in ipairs(persisted) do
+							if rec.kind == kind then
+								out[#out + 1] = rec.data
+							end
+						end
+						return { data = out }
+					end,
+				},
+			},
+		})
+
+		local fg_tok = mare.task.token()
+		mare.task.spawn(function()
+			both_started:wait()
+			mare.task.sleep(20)
+			fg_tok:cancel()
+		end)
+
+		local settled_ok, fg_res = mare.task.timeout(1800, function()
+			return eng.run({
+				meta = { name = "fg-race-fail", description = "Child failure racing foreground cancel" },
+				script = [[
+					return parallel({
+						function() return agent("fail-on-race", { label = "failing" }) end,
+						function() return agent("cancel-clean", { label = "cancelling" }) end,
+					})
+				]],
+			}, { cancel = fg_tok, cwd = "/repo" })
+		end)
+		expect.truthy(settled_ok)
+		expect.truthy(fg_res and fg_res.cancelled)
+		expect.eq(fg_res.details.run.failed, 1)
+		expect.eq(fg_res.details.run.cancelled, 1)
+		expect.eq(fg_res.details.run.completed, 0)
+
+		local by_label = {}
+		for _, m in ipairs(fg_res.details.run.agents) do
+			by_label[m.label] = m
+		end
+		expect.eq(by_label.failing.status, "failed")
+		expect.eq(by_label.failing.ok, false)
+		expect.eq(by_label.failing.error, "child exploded")
+		expect.eq(by_label.cancelling.status, "cancelled")
+		expect.eq(by_label.cancelling.ok, false)
+		expect.eq(by_label.cancelling.error, "cancelled")
+
+		-- Each member was settled once (exact count of agent-completed events and agent-end records)
+		expect.eq(#completed_events, 2)
+		local agent_end_count = 0
+		for _, rec in ipairs(persisted) do
+			if rec.kind == "workflow/agent-end" then
+				agent_end_count = agent_end_count + 1
+			end
+		end
+		expect.eq(agent_end_count, 2)
+
+		local recon = assert(records.reconstruct({
+			info = function()
+				return cur_sess
+			end,
+			identity = function()
+				return "owner-fg-race"
+			end,
+			list_records = function(_, kind)
+				local out = {}
+				for _, rec in ipairs(persisted) do
+					if rec.kind == kind then
+						out[#out + 1] = rec.data
+					end
+				end
+				return { data = out }
+			end,
+		}))
+		expect.eq(#recon, 1)
+		expect.eq(recon[1].status, "cancelled")
+		expect.eq(recon[1].counts.failed, 1)
+		expect.eq(recon[1].counts.cancelled, 1)
+
+		-- Also verify table-shaped error returned by h.wait() racing foreground cancellation
+		persisted = {}
+		completed_events = {}
+		task_finishes = {}
+		started = 0
+		both_started = mare.task.token()
+		release_fail = mare.task.token()
+		local fg_tok2 = mare.task.token()
+		mare.task.spawn(function()
+			both_started:wait()
+			mare.task.sleep(20)
+			fg_tok2:cancel()
+		end)
+		local settled_ok2, fg_res2 = mare.task.timeout(1800, function()
+			return eng.run({
+				meta = { name = "fg-race-table-err", description = "Table error racing foreground cancel" },
+				script = [[
+					return parallel({
+						function() return agent("table-err-on-race", { label = "tblfail" }) end,
+						function() return agent("cancel-clean", { label = "cancelling" }) end,
+					})
+				]],
+			}, { cancel = fg_tok2, cwd = "/repo" })
+		end)
+		expect.truthy(settled_ok2)
+		expect.truthy(fg_res2 and fg_res2.cancelled)
+		expect.eq(fg_res2.details.run.failed, 1)
+		expect.eq(fg_res2.details.run.cancelled, 1)
+		expect.eq(#completed_events, 2)
+		local by_label2 = {}
+		for _, m in ipairs(fg_res2.details.run.agents) do
+			by_label2[m.label] = m
+		end
+		expect.eq(by_label2.tblfail.status, "failed")
+		expect.eq(by_label2.tblfail.error, "provider 503")
+		expect.eq(by_label2.cancelling.status, "cancelled")
+	end)
 end)

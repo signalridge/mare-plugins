@@ -44,13 +44,31 @@ return function(ctx, store, serial, policy, cfg)
 		return value, err, written
 	end
 	M.mutate = mutate
+	local function truncate_summary(text, max_width)
+		if utf8.len(text) and mare and mare.text and type(mare.text.trunc_width) == "function" then
+			return mare.text.trunc_width(text, max_width)
+		end
+		local char_len = utf8.len(text)
+		if char_len then
+			if char_len <= max_width then
+				return text
+			end
+			local cut_byte = utf8.offset(text, math.max(1, max_width - 2))
+			return (cut_byte and text:sub(1, cut_byte - 1) or "") .. "..."
+		end
+		if #text <= max_width then
+			return text
+		end
+		if mare and mare.text and type(mare.text.cut) == "function" then
+			return mare.text.cut(text, math.max(0, max_width - 3)) .. "..."
+		end
+		return text:sub(1, math.max(0, max_width - 3)) .. "..."
+	end
 	local function turn_display_summary(g)
 		local round = (g and tonumber(g.audit_rounds) or 0) + 1
 		local obj = g and type(g.objective) == "string" and (g.objective:gsub("%s+", " "):match("^%s*(.-)%s*$") or "")
 			or ""
-		if #obj > 80 then
-			obj = obj:sub(1, 77) .. "..."
-		end
+		obj = truncate_summary(obj, 80)
 		return obj ~= "" and ("Goal turn %d: %s"):format(round, obj) or ("Goal turn %d"):format(round)
 	end
 	ctx:on("input/transform", function(msg, ev)
