@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -60,7 +61,7 @@ def main():
     }
     terminal = harness.Tty(
         os.environ["MARE_BIN"],
-        ["-C", work, "--yolo", "--session-id", "web-ui-session"],
+        ["-C", work, "--permission", "auto", "--approval-policy", "never", "--session-id", "web-ui-session"],
         False,
         env,
     )
@@ -94,7 +95,7 @@ def main():
     Path(script).write_text(json.dumps([{"text": "web-ui-restored"}]), encoding="utf-8")
     terminal = harness.Tty(
         os.environ["MARE_BIN"],
-        ["-C", work, "--yolo", "--resume", "web-ui-session"],
+        ["-C", work, "--permission", "auto", "--approval-policy", "never", "--resume", "web-ui-session"],
         False,
         env,
     )
@@ -153,7 +154,7 @@ def main():
     osc8_env = {**env, "TERM_PROGRAM": "kitty"}
     terminal = harness.Tty(
         os.environ["MARE_BIN"],
-        ["-C", work, "--yolo", "--no-session"],
+        ["-C", work, "--permission", "auto", "--approval-policy", "never", "--no-session"],
         False,
         osc8_env,
     )
@@ -170,14 +171,15 @@ def main():
             and "HTTP 404" in text
             and "HTTP ?" not in text
         ), text
+        osc8_re = re.compile(rb"\x1b\]8;[^;\x1b\x07]*;" + re.escape(url.encode()))
         os.write(terminal.master, b"\x0f")
         terminal.pump(
             10,
             until=lambda raw: (
-                "Source one" in harness.plain(raw) and (b"\x1b]8;;" + url.encode()) in raw
+                "Source one" in harness.plain(raw) and osc8_re.search(raw) is not None
             ),
         )
-        assert (b"\x1b]8;;" + url.encode()) in terminal.out, terminal.out
+        assert osc8_re.search(terminal.out), terminal.out
     finally:
         save(terminal, "osc8-edge")
         terminal.quit()

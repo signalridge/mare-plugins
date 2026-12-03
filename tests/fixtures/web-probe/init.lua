@@ -32,11 +32,13 @@ return {
 				token:cancel()
 			end)
 			local ok, err = pcall(function()
-				ctx.web:fetch(mare.env("WEB_SLOW_URL"), {
-					cancel = function()
-						return token
-					end,
-				})
+				mare.exec.run({ tool = "web_fetch" }, function()
+					ctx.web:fetch(mare.env("WEB_SLOW_URL"), {
+						cancel = function()
+							return token
+						end,
+					})
+				end)
 			end)
 			checks[#checks + 1] =
 				{ name = "web cancellation", ok = not ok and token:is_cancelled(), detail = tostring(err) }
