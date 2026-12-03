@@ -2990,6 +2990,8 @@ describe("workflow", function()
 					wait = function()
 						if prompt == "upstream-cancelled-failure" then
 							error("provider request was cancelled upstream", 0)
+						elseif prompt == "coded-provider-failed-cancelled" then
+							error({ code = "provider_failed", message = "cancelled" }, 0)
 						elseif prompt == "table-cancelled" then
 							error({ code = "cancelled", message = "cancelled" }, 0)
 						elseif prompt == "exact-cancelled" then
@@ -3061,5 +3063,19 @@ describe("workflow", function()
 		expect.eq(by_label.coded.error, "cancelled")
 		expect.eq(by_label.exact.status, "cancelled")
 		expect.eq(by_label.exact.error, "cancelled")
+
+		-- (c) Explicit non-cancelled error code takes precedence over exact "cancelled" message text
+		local coded_fail_res = eng.run({
+			meta = { name = "wait-cls-coded-fail", description = "Explicit code beats cancelled message" },
+			script = [[
+				return parallel({
+					function() return agent("coded-provider-failed-cancelled", { label = "coded_fail" }) end,
+				})
+			]],
+		}, { cwd = "/repo" })
+		expect.eq(coded_fail_res.details.run.failed, 1)
+		expect.eq(coded_fail_res.details.run.cancelled, 0)
+		expect.eq(coded_fail_res.details.run.agents[1].status, "failed")
+		expect.eq(coded_fail_res.details.run.agents[1].error, "cancelled")
 	end)
 end)

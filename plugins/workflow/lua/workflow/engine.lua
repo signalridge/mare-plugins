@@ -478,8 +478,17 @@ local function classify_wait_outcome(wait_ok, res)
 		if msg == "" then
 			msg = tostring(raw)
 		end
-		local is_cancelled = (type(res) == "table" and (res.code == "cancelled" or res.error_kind == "cancelled"))
-			or msg == "cancelled"
+		local explicit_code = nil
+		if type(res) == "table" then
+			local code = res.code
+			if code == nil or code == "" then
+				code = res.error_kind
+			end
+			if code ~= nil and code ~= "" then
+				explicit_code = code
+			end
+		end
+		local is_cancelled = explicit_code == "cancelled" or (explicit_code == nil and msg == "cancelled")
 		local st = is_cancelled and "cancelled" or "failed"
 		return { ok = false, status = st, error = msg }
 	end
