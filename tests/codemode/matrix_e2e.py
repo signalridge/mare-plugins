@@ -792,7 +792,7 @@ def run_tui_pty_tests(base, work_a, env):
         assert "more lines" in t1 and "PTY_COMPACT_14" in t1 and "PTY_COMPACT_DONE" in t1, t1[-1500:]
         assert "PTY_COMPACT_01" not in t1, t1[-1500:]
 
-        # 2. User expand/collapse toggle (Ctrl+O opens expanded transcript; Ctrl+T exits back to prompt)
+        # 2. User expand/collapse toggle (Ctrl+O toggles inline expanded/collapsed output; Ctrl+T opens/Esc closes transcript)
         m_exp = len(tui.out)
         tui.send_key(
             b"\x0f",
@@ -800,8 +800,15 @@ def run_tui_pty_tests(base, work_a, env):
             and "PTY_COMPACT_14" in plain(b[m_exp:])
             and 'for i=1,14 do print(string.format("PTY_COMPACT_%02d", i))' in plain(b[m_exp:]),
         )
+        m_col = len(tui.out)
+        tui.send_key(
+            b"\x0f",
+            until=lambda b: "Tool output: collapsed" in plain(b[m_col:]) or "more lines" in plain(b[m_col:]),
+        )
+        m_tr = len(tui.out)
+        tui.send_key(b"\x14", until=lambda b: b"\x1b[?1049h" in b[m_tr:])
         m_cmp = len(tui.out)
-        tui.send_key(b"\x14", until=lambda b: b"\x1b[?1049l" in b[m_cmp:])
+        tui.send_key(b"\x1b", until=lambda b: b"\x1b[?1049l" in b[m_cmp:])
 
         # 3. Live running card -> user Ctrl+C cancel
         m_run = len(tui.out)

@@ -92,7 +92,7 @@ return {
 		end)
 		ctx.llm:register_provider({
 			provider = "pub-faux",
-			models = { { model_id = "check", context_window = 100000, max_output = 4096, images = true } },
+			models = { { model_id = "check", context_window = 100000, max_output = 4096, input = { "text", "image" } } },
 			is_configured = function()
 				return true
 			end,

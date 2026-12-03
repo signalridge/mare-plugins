@@ -46,10 +46,22 @@ return function(ctx, store, serial, policy, cfg)
 		if not (ctx.agent and require("mare_lib").callable(ctx.agent.resume_input)) then
 			return { status = "empty" }
 		end
-		local result = ctx.agent:resume_input(
+		local ok, result = pcall(
+			ctx.agent.resume_input,
+			ctx.agent,
 			{ session_id = owner.id, session_epoch = owner.generation },
 			input_id and { input_id = input_id } or nil
 		)
+		if not ok then
+			local code = type(result) == "table" and result.code or nil
+			local msg = type(result) == "table" and result.message or tostring(result)
+			if code == "busy" then
+				return { status = "busy", error = msg }
+			elseif code == "stale_session" then
+				return { status = "stale", error = msg }
+			end
+			return { status = "rejected", error = msg }
+		end
 		if result.status == "started" then
 			local g = store.get()
 			local reference = M.reference_inputs[result.input_id]

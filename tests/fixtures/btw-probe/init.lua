@@ -184,11 +184,11 @@ return {
 				assert(ctx.btw:view() == false, "view while closed must return false")
 				local early = ctx.btw:ask("before main")
 				assert(
-					early
-						and type(early.error) == "string"
-						and (early.error:find("/side", 1, true) ~= nil or early.error:find("history", 1, true) ~= nil),
-					"early ask should fail cleanly: " .. tostring(early and early.error)
+					early and early.error == nil and early.text == "side before main",
+					"early ask should succeed on empty session: " .. mare.json.encode(early)
 				)
+				assert(ctx.btw:status().open == true, "side must be open after early ask")
+				ctx.btw:close()
 			end)
 			assert(mare.fs.write(report, mare.json.encode({ ok = ok, detail = ok and "passed" or tostring(err) })))
 			assert(ok, err)

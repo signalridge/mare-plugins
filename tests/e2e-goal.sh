@@ -302,7 +302,7 @@ fi
 cat >"$tmp_root/script.json" <<'JSON'
 [
  {"tool_calls":[{"name":"create_goal","arguments":{"objective":"empty response fixture"}}]},
- {"text":"human round"},{"text":""},{"text":""},{"text":""}
+ {"text":"human round"},{"text":"","stop":"filtered"},{"text":"","stop":"filtered"},{"text":"","stop":"filtered"}
 ]
 JSON
 run_rpc_to_idle goal-empty-e2e 'Explicitly create the empty response fixture goal' "$tmp_root/empty.jsonl"

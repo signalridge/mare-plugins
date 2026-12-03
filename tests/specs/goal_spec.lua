@@ -2110,4 +2110,71 @@ describe("goal", function()
 		expect.eq(st.get().objective, "Preserve me")
 		expect.eq(st.revision, 1)
 	end)
+
+	it("maps thrown coded resume_input errors (busy, stale_session, agent.rejected)", function()
+		local mode = "busy"
+		local gctx = {
+			session = {
+				info = function()
+					return { session_id = "coded-s", session_epoch = "coded-e", ephemeral = false, readonly = false }
+				end,
+				available = function()
+					return true
+				end,
+				list_records = function()
+					return { data = {} }
+				end,
+				add_record = function()
+					return { durable = true }
+				end,
+			},
+			agent = {
+				get = function()
+					return { busy = false, queued = 0 }
+				end,
+				prompt = function()
+					return { status = "started", turn_id = "t-1" }
+				end,
+				cancel = function() end,
+				resume_input = function()
+					if mode == "busy" then
+						error({ code = "busy", message = "agent is busy" })
+					elseif mode == "stale_session" then
+						error({ code = "stale_session", message = "session owner mismatch" })
+					end
+					error({ code = "agent.rejected", message = "input resume rejected" })
+				end,
+				list_queue = function()
+					return { data = {} }
+				end,
+			},
+			context = { invalidate = function() end },
+			policy = { voter = function() end },
+			bus = { emit = function() end },
+			on = function() end,
+			effect = function(_, setup)
+				setup()
+			end,
+			inject = function() end,
+		}
+		local st = state_factory(gctx)
+		local rt = runtime_factory(support.adapt_mock(gctx, true), st, queue_factory(), policy_mod.render(3), {
+			default_max_rounds = 256,
+			blocked_after_consecutive_rounds = 3,
+		})
+		local owner = st.owner()
+		local r1 = rt.resume_foreground(owner)
+		expect.eq(r1.status, "busy")
+		expect.eq(r1.error, "agent is busy")
+
+		mode = "stale_session"
+		local r2 = rt.resume_foreground(owner)
+		expect.eq(r2.status, "stale")
+		expect.eq(r2.error, "session owner mismatch")
+
+		mode = "agent.rejected"
+		local r3 = rt.resume_foreground(owner)
+		expect.eq(r3.status, "rejected")
+		expect.eq(r3.error, "input resume rejected")
+	end)
 end)

@@ -168,12 +168,24 @@ return function(ctx, domain, engine, plan_mode_of)
 		local first = (qres and qres.data or {})[1]
 		local first_id = first and first.input_id
 		if first_id and owned_inputs[first_id] and require("mare_lib").callable(ctx.agent.resume_input) then
-			local result = ctx.agent:resume_input(
+			local ok, result = pcall(
+				ctx.agent.resume_input,
+				ctx.agent,
 				{ session_id = info.session_id, session_epoch = info.session_epoch },
 				{ input_id = first_id }
 			)
-			if result.status == "started" then
+			if ok and type(result) == "table" and result.status == "started" then
 				owned_turns[result.turn_id] = true
+			elseif not ok then
+				local code = type(result) == "table" and result.code or nil
+				if code ~= "busy" and code ~= "stale_session" and code ~= "agent.rejected" then
+					if ctx.logger and ctx.logger.warn then
+						ctx.logger:warn(
+							"schedule resume_input failed: "
+								.. tostring(type(result) == "table" and result.message or result)
+						)
+					end
+				end
 			end
 		end
 	end
