@@ -185,7 +185,7 @@ try:
         queued = [
             m
             for m in messages
-            if m.get("_input_id")
+            if (m.get("input_id") or m.get("_input_id"))
             and m.get("source") == source
             and m.get("content")
             and m["content"][0].get("text") == f"{source} queued text"
