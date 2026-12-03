@@ -334,7 +334,7 @@ return function(ctx, cfg, backends)
 				local stopped_ok, stopped = pcall(pty.stop, pty, { grace_ms = 0 })
 				r.stop_unconfirmed = not stopped_ok or stopped.stop_unconfirmed
 			end
-			r.eof, r.read_error = true, not ok and tostring(err) or nil
+			r.eof, r.read_error = true, not ok and Config.clean_error(err) or nil
 		end)
 		if not backend.active then
 			R:close(r, 0)
@@ -365,7 +365,7 @@ return function(ctx, cfg, backends)
 				local scheduled, spawn_error = pcall(ctx.spawn, ctx, function()
 					local ok, stopped = pcall(close_record, r, 0, true, true)
 					if not ok or not stopped.stopped then
-						r.cleanup_error = ok and "Backend removal: stop_unconfirmed" or tostring(stopped)
+						r.cleanup_error = ok and "Backend removal: stop_unconfirmed" or Config.clean_error(stopped)
 						mare.log("warn", r.cleanup_error)
 						settle_close_operation(r, op, r.cleanup_error, true)
 					end

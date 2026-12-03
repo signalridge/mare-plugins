@@ -387,9 +387,8 @@ function M.create(ctx, cfg, svc, on_change)
 		end
 		local ok, saved, err = pcall(sess.add_record, sess, "team/task", rec, rec_opts)
 		if not ok or not saved then
-			local detail = not ok and (require("mare_lib").error_message(saved) or saved)
-				or (require("mare_lib").error_message(err) or err)
-			return false, "failed to persist team record: " .. tostring(detail), "persist_failed"
+			local detail = board_mod.clean_error(not ok and saved or (err or "persist failed"))
+			return false, "failed to persist team record: " .. detail, "persist_failed"
 		end
 		local after, after_token = session_info()
 		if
@@ -739,14 +738,15 @@ function M.create(ctx, cfg, svc, on_change)
 				local ok_r, recs, j_err = pcall(require("mare_lib").all_records, sess, "team/task", list_opts)
 				if not ok_r or type(recs) ~= "table" then
 					local raw_err = not ok_r and recs or j_err
-					local detail = (raw_err ~= nil and require("mare_lib").error_message(raw_err))
-						or raw_err
-						or "session records unavailable"
-					stage1_err = "Failed to load team journal: " .. tostring(detail)
+					local detail = raw_err ~= nil and board_mod.clean_error(raw_err) or ""
+					if detail == "" then
+						detail = "session records unavailable"
+					end
+					stage1_err = "Failed to load team journal: " .. detail
 				else
 					local ok_rep, rebuilt, err = pcall(board_mod.replay, recs)
 					if not ok_rep or not rebuilt then
-						stage1_err = "Invalid team journal: " .. tostring(not ok_rep and rebuilt or err)
+						stage1_err = "Invalid team journal: " .. board_mod.clean_error(not ok_rep and rebuilt or err)
 					else
 						candidate_board = rebuilt
 						candidate_flushed_seq = rebuilt.journal_seq or 0
@@ -755,7 +755,7 @@ function M.create(ctx, cfg, svc, on_change)
 			end
 
 			if stage1_err then
-				S.fault = stage1_err
+				S.fault = board_mod.clean_error(stage1_err)
 				if same_session then
 					S.board = prev_board
 					S.journal_flushed_seq = prev_flushed
@@ -792,7 +792,7 @@ function M.create(ctx, cfg, svc, on_change)
 						end
 					end
 					if stage2_err then
-						S.fault = stage2_err
+						S.fault = board_mod.clean_error(stage2_err)
 						if same_session then
 							S.board = prev_board
 							S.journal_flushed_seq = math.max(prev_flushed, candidate_flushed_seq)
@@ -845,7 +845,7 @@ function M.create(ctx, cfg, svc, on_change)
 						return true
 					end)
 					if not reconciled then
-						S.fault = tostring(lerr or "team mirror restore failed")
+						S.fault = board_mod.clean_error(lerr or "team mirror restore failed")
 						if same_session then
 							S.board = prev_board
 							S.journal_flushed_seq = math.max(prev_flushed, candidate_flushed_seq, stage2_flushed)

@@ -1,6 +1,37 @@
 -- Limits are validated before any process starts; shell backends select explicit argv.
 local M = {}
 
+function M.clean_error(err)
+	local text = (type(err) == "table" and type(err.message) == "string") and err.message or tostring(err or "")
+	while true do
+		local prev = text
+		while text:sub(1, 15) == "runtime error: " do
+			text = text:sub(16)
+		end
+		text = text:gsub("\r?\nstack traceback:.*$", "")
+		text = text:gsub("^%s*stack traceback:.*$", "")
+		local stripped = text:gsub('^%s*%[string "[^"]*"%]:%d+:%s*', "")
+		if stripped == text then
+			stripped = text:gsub("^%s*@?%a:[^:\r\n]-%.lua:%d+:%s*", "")
+		end
+		if stripped == text then
+			stripped = text:gsub("^%s*@?[^:\r\n]-%.lua:%d+:%s*", "")
+		end
+		text = stripped:match("^%s*(.-)%s*$") or ""
+		if text == prev or text == "" then
+			break
+		end
+	end
+	return text
+end
+
+function M.ensure(cond, msg)
+	if not cond then
+		error(msg or "assertion failed", 0)
+	end
+	return cond
+end
+
 function M.validate(cfg)
 	assert(cfg.rows * cfg.cols <= 200000, "Terminal viewport exceeds cell budget")
 	assert(cfg.read_max_bytes <= cfg.buffer_bytes, "read_max_bytes exceeds retained buffer")

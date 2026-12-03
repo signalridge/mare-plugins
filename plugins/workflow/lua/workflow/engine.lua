@@ -26,6 +26,59 @@ local function is_plain_object(v)
 	return type(v) == "table" and not (mare and mare.json and mare.json.is_array and mare.json.is_array(v))
 end
 
+local function copy_value(v, seen)
+	if type(v) ~= "table" then
+		return v
+	end
+	seen = seen or {}
+	if seen[v] then
+		return seen[v]
+	end
+	local is_arr = mare and mare.json and mare.json.is_array and mare.json.is_array(v)
+	local out = is_arr and mare.json.array({}) or {}
+	seen[v] = out
+	for k, val in pairs(v) do
+		out[k] = copy_value(val, seen)
+	end
+	return out
+end
+
+local function to_json_array(list)
+	local out = mare and mare.json and mare.json.array and mare.json.array({}) or {}
+	for i = 1, #list do
+		out[i] = list[i]
+	end
+	return out
+end
+
+local function path_within(path, roots, cwd)
+	if type(path) ~= "string" or type(roots) ~= "table" or #roots == 0 then
+		return false
+	end
+	if mare and mare.proc and mare.proc.sandbox and type(mare.proc.sandbox.within) == "function" then
+		local ok, res = pcall(mare.proc.sandbox.within, path, roots)
+		if ok then
+			return res == true
+		end
+	end
+	local p = path:gsub("/+$", "")
+	if p == "" and path:sub(1, 1) == "/" then
+		p = "/"
+	end
+	for _, root in ipairs(roots) do
+		if type(root) == "string" and root ~= "" then
+			local r = root:gsub("/+$", "")
+			if r == "" and root:sub(1, 1) == "/" then
+				r = "/"
+			end
+			if p == r or r == "/" or p:sub(1, #r + 1) == (r .. "/") then
+				return true
+			end
+		end
+	end
+	return false
+end
+
 local function truncate_chars(text, max_chars)
 	if type(text) ~= "string" then
 		return "", 0
@@ -434,6 +487,49 @@ function M.new(deps)
 
 	local E = {}
 	local active_runs = {}
+	local pending_bg = {}
+	local next_bg_seq = 0
+	local bg_tx, bg_rx = mare.task.channel()
+	local bg_disposed = false
+	local bg_spawn_err = nil
+
+	if ctx and type(ctx.spawn) == "function" then
+		-- Spawn the background dispatcher at apply() time (outside any foreground tool exec_ctx)
+		-- so queued workflow jobs do not inherit the originating tool call's exec_ctx lifetime.
+		local ok_disp, disp_err = pcall(ctx.spawn, ctx, function()
+			while not bg_disposed do
+				local task_fn = bg_rx:recv()
+				if not task_fn or bg_disposed then
+					break
+				end
+				local ok_w, w_err = pcall(ctx.spawn, ctx, task_fn)
+				if not ok_w then
+					pcall(task_fn, w_err or "background spawn error")
+				end
+			end
+		end)
+		if not ok_disp then
+			bg_spawn_err = tostring(disp_err)
+		end
+	else
+		bg_spawn_err = "ctx.spawn is unavailable"
+	end
+
+	if ctx and type(ctx.effect) == "function" then
+		ctx:effect(function()
+			return function()
+				bg_disposed = true
+				pcall(bg_rx.close, bg_rx)
+				for _, entry in pairs(pending_bg) do
+					entry.session_switched = true
+					entry.cancel:cancel()
+				end
+				for _, entry in pairs(active_runs) do
+					entry.cancel:cancel()
+				end
+			end
+		end)
+	end
 
 	local function current_session_info()
 		local sess = svc.session
@@ -444,15 +540,44 @@ function M.new(deps)
 		return ok and type(info) == "table" and info or {}
 	end
 
+	local function current_session_owner()
+		local sess = svc.session
+		if not (sess and require("mare_lib").callable(sess.identity)) then
+			return nil
+		end
+		local ok, owner = pcall(sess.identity, sess)
+		return ok and type(owner) == "string" and owner ~= "" and owner or nil
+	end
+
+	local function session_matches_origin(origin, cur, cur_owner)
+		if not origin then
+			return true
+		end
+		if origin.owner ~= nil and cur_owner ~= nil and cur_owner ~= origin.owner then
+			return false
+		end
+		if origin.id ~= nil or origin.generation ~= nil then
+			cur = cur or current_session_info()
+			if cur.session_id ~= origin.id or cur.session_epoch ~= origin.generation then
+				return false
+			end
+		end
+		return true
+	end
+
 	function E.on_session_changed()
 		local cur = current_session_info()
+		local cur_owner = current_session_owner()
+		for _, entry in pairs(pending_bg) do
+			if not session_matches_origin(entry.origin, cur, cur_owner) then
+				entry.session_switched = true
+				entry.cancel:cancel()
+			end
+		end
 		for _, entry in pairs(active_runs) do
-			local o = entry.origin
-			if o and (o.id ~= nil or o.generation ~= nil) then
-				if cur.session_id ~= o.id or cur.session_epoch ~= o.generation then
-					entry.session_switched = true
-					entry.cancel:cancel()
-				end
+			if not session_matches_origin(entry.origin, cur, cur_owner) then
+				entry.session_switched = true
+				entry.cancel:cancel()
 			end
 		end
 	end
@@ -611,7 +736,7 @@ function M.new(deps)
 			if agent_opts.schema ~= nil then
 				local ok_s, err_s = pcall(schema.validate_schema, agent_opts.schema)
 				if not ok_s then
-					return false, tostring(err_s)
+					return false, vm.clean_error(err_s)
 				end
 			end
 		end
@@ -686,11 +811,7 @@ function M.new(deps)
 			if run_state.session_switched then
 				return true
 			end
-			if origin_session.id == nil and origin_session.generation == nil then
-				return false
-			end
-			local cur = current_session_info()
-			if cur.session_id ~= origin_session.id or cur.session_epoch ~= origin_session.generation then
+			if not session_matches_origin(origin_session, current_session_info(), current_session_owner()) then
 				run_state.session_switched = true
 				return true
 			end
@@ -998,13 +1119,134 @@ function M.new(deps)
 				job_log(("[#%d %s] started"):format(seq, label))
 				emit_changed()
 
-				local child_handle = nil
+				local child_cwd = agent_opts.cwd or run.cwd
 				local child_plugins_cfg = {
 					subagent = { enabled = false },
 					workflow = { enabled = false },
 				}
 				if origin_session.id and not origin_session.ephemeral then
 					child_plugins_cfg.team = { session_id = origin_session.id }
+				end
+				local child_permission, child_permission_ceiling = nil, nil
+				if exec_opts.background and exec_opts.origin_policy then
+					local op = exec_opts.origin_policy
+					local eff_sb = op.sandbox
+					if
+						type(eff_sb) == "table"
+						and mare
+						and mare.proc
+						and mare.proc.sandbox
+						and type(mare.proc.sandbox.intersect) == "function"
+					then
+						local ok_int, intersected = pcall(mare.proc.sandbox.intersect, eff_sb, nil, child_cwd)
+						if ok_int and type(intersected) == "table" then
+							eff_sb = intersected
+						end
+					elseif
+						eff_sb == nil
+						and mare
+						and mare.proc
+						and mare.proc.sandbox
+						and type(mare.proc.sandbox.current) == "function"
+					then
+						local ok_cur, cur_sb = pcall(mare.proc.sandbox.current)
+						if ok_cur and type(cur_sb) == "table" then
+							eff_sb = cur_sb
+						end
+					end
+
+					local perms = op.permissions
+					local perm_cfg = {}
+					if type(eff_sb) == "table" then
+						local preset = eff_sb.level == "read-only" and "read-only"
+							or (eff_sb.level == "workspace-write" and "auto" or nil)
+						if preset == "auto" then
+							if type(eff_sb.write) == "table" then
+								local write_roots = eff_sb.roots or eff_sb.write
+								if
+									#write_roots == 0
+									or (child_cwd and not path_within(child_cwd, write_roots, child_cwd))
+								then
+									preset = "read-only"
+								end
+							end
+							if eff_sb.restrict_read == true then
+								local read_roots = eff_sb.readable or {}
+								if
+									#read_roots == 0
+									or (child_cwd and not path_within(child_cwd, read_roots, child_cwd))
+								then
+									preset = "read-only"
+								end
+							end
+						end
+						if preset and perms then
+							if
+								perms.write == false
+								or (
+									type(perms.write) == "table"
+									and (
+										#perms.write == 0
+										or (child_cwd and not path_within(child_cwd, perms.write, child_cwd))
+									)
+								)
+							then
+								preset = "read-only"
+							end
+						end
+						if preset then
+							child_permission = preset
+							child_permission_ceiling = preset
+						end
+						if eff_sb.network ~= nil then
+							perm_cfg.network = copy_value(eff_sb.network)
+						end
+						if perms and perms.network == false then
+							perm_cfg.network = false
+						end
+						if type(eff_sb.deny_read) == "table" and #eff_sb.deny_read > 0 then
+							perm_cfg.deny_read = to_json_array(eff_sb.deny_read)
+						end
+						if type(eff_sb.readable) == "table" and #eff_sb.readable > 0 then
+							perm_cfg.readable = to_json_array(eff_sb.readable)
+						end
+						if child_permission ~= "read-only" then
+							local write_roots = type(eff_sb.write) == "table" and eff_sb.write or eff_sb.writable
+							if type(write_roots) == "table" and #write_roots > 0 then
+								perm_cfg.writable = to_json_array(write_roots)
+							end
+						end
+						if type(eff_sb.unix_sockets) == "table" and #eff_sb.unix_sockets > 0 then
+							perm_cfg.unix_sockets = to_json_array(eff_sb.unix_sockets)
+						end
+						if type(eff_sb.accept_partial) == "table" then
+							perm_cfg.accept_partial = to_json_array(eff_sb.accept_partial)
+						end
+					elseif type(perms) == "table" then
+						if
+							perms.write == false
+							or (
+								type(perms.write) == "table"
+								and (#perms.write == 0 or not path_within(child_cwd, perms.write, child_cwd))
+							)
+						then
+							child_permission = "read-only"
+							child_permission_ceiling = "read-only"
+						end
+						if perms.network ~= nil then
+							perm_cfg.network = copy_value(perms.network)
+						end
+						if type(perms.read) == "table" and #perms.read > 0 then
+							perm_cfg.readable = to_json_array(perms.read)
+						end
+						if next(perm_cfg) ~= nil and not child_permission then
+							child_permission = "auto"
+							child_permission_ceiling = "auto"
+						end
+					end
+					if next(perm_cfg) ~= nil then
+						child_plugins_cfg.permissions = perm_cfg
+					end
 				end
 				local spawn_spec = {
 					prompt = prompt,
@@ -1017,8 +1259,10 @@ function M.new(deps)
 					effort = agent_opts.effort,
 					tools = filter_child_tools(agent_opts.tools, cfg.tool_name, tool_ceiling),
 					system = agent_opts.system,
-					cwd = agent_opts.cwd or run.cwd,
+					cwd = child_cwd,
 					output_schema = agent_opts.schema,
+					permission = child_permission,
+					permission_ceiling = child_permission_ceiling,
 					config = {
 						plugins = child_plugins_cfg,
 					},
@@ -1062,7 +1306,7 @@ function M.new(deps)
 					end,
 				})
 				local outcome = r_ok and type(r_res) == "table" and r_res
-					or { ok = false, status = "failed", error = tostring(r_res) }
+					or { ok = false, status = "failed", error = vm.clean_error(r_res) }
 				if outcome.stop_unconfirmed then
 					sem.mark_unconfirmed()
 				else
@@ -1289,7 +1533,7 @@ function M.new(deps)
 			}
 		end
 		if not vm_res.ok then
-			job_log("workflow failed: " .. tostring(vm_res.error))
+			job_log("workflow failed: " .. tostring(vm_res.raw_error or vm_res.error))
 			return {
 				content = "Error: workflow run failed: " .. tostring(vm_res.error),
 				is_error = true,
@@ -1333,19 +1577,28 @@ function M.new(deps)
 			end
 
 			local origin_info = current_session_info()
-			local origin_owner = (svc.session and require("mare_lib").callable(svc.session.identity))
-					and select(
-						2,
-						pcall(function()
-							return svc.session:identity()
-						end)
-					)
-				or nil
+			local origin_owner = current_session_owner()
 			local origin_session = {
 				id = origin_info.session_id,
 				generation = origin_info.session_epoch,
 				ephemeral = origin_info.ephemeral == true,
-				owner = type(origin_owner) == "string" and origin_owner or nil,
+				owner = origin_owner,
+			}
+			local origin_exec = mare and mare.exec and type(mare.exec.current) == "function" and mare.exec.current()
+				or nil
+			local origin_sandbox = type(origin_exec) == "table" and origin_exec.sandbox
+			if origin_sandbox == nil and not (type(origin_exec) == "table" and origin_exec.unconfined == true) then
+				if mare and mare.proc and mare.proc.sandbox and type(mare.proc.sandbox.current) == "function" then
+					local ok_sb, cur_sb = pcall(mare.proc.sandbox.current)
+					if ok_sb then
+						origin_sandbox = cur_sb
+					end
+				end
+			end
+			local origin_policy = {
+				sandbox = type(origin_sandbox) == "table" and copy_value(origin_sandbox)
+					or (origin_sandbox == false and false or nil),
+				permissions = type(tctx.permissions) == "table" and copy_value(tctx.permissions) or nil,
 			}
 			local buf = make_job_buffer()
 			local bg_cancel = mare.task.token()
@@ -1496,39 +1749,87 @@ function M.new(deps)
 				}
 			end
 
-			local ok_spawn, spawn_err = pcall(ctx.spawn, ctx, function()
+			if bg_spawn_err or bg_disposed then
+				local reason = bg_spawn_err or "workflow background dispatcher disposed"
+				bg_cancel:cancel()
+				finalize_job(1, "Error: workflow background spawn failed: " .. reason, false)
+				return {
+					is_error = true,
+					content = "Error: workflow run failed: background spawn error: " .. reason,
+				}
+			end
+
+			next_bg_seq = next_bg_seq + 1
+			local bg_id = next_bg_seq
+			local pending_entry = { cancel = bg_cancel, origin = origin_session, session_switched = false }
+			pending_bg[bg_id] = pending_entry
+			local origin_cwd = tctx.cwd
+			local task_fn = function(spawn_fail_reason)
 				local _close_guard <close> = setmetatable({}, {
 					__close = function()
+						pending_bg[bg_id] = nil
 						bg_cancel:cancel()
 						finalize_job(1, "workflow background worker terminated", false)
 					end,
 				})
+				if spawn_fail_reason ~= nil then
+					finalize_job(1, "Error: workflow background spawn failed: " .. tostring(spawn_fail_reason), false)
+					return
+				end
+				if
+					bg_disposed
+					or pending_entry.session_switched
+					or bg_cancel:is_cancelled()
+					or not session_matches_origin(origin_session, current_session_info(), current_session_owner())
+				then
+					pending_bg[bg_id] = nil
+					finalize_job(1, "Error: workflow run failed: workflow run was cancelled", false)
+					return
+				end
+				pending_bg[bg_id] = nil
 				local ok_exec, res = pcall(execute_run, params, {
 					cancel = bg_cancel,
-					cwd = tctx.cwd,
+					cwd = origin_cwd,
 					background = true,
 					origin_session = origin_session,
 					tool_ceiling = tool_ceiling,
+					origin_policy = origin_policy,
 					on_log = function(line)
 						buf.append(line)
 					end,
 				})
 				if not ok_exec then
-					finalize_job(1, "Error: workflow background error: " .. tostring(res), false)
+					finalize_job(1, "Error: workflow background error: " .. vm.clean_error(res), false)
 					return
 				end
 				if res and res.content then
 					buf.append(res.content)
 				end
+				local run_info = res and res.details and res.details.run or nil
+				local all_agents_failed = type(run_info) == "table"
+					and (run_info.total or 0) > 0
+					and (run_info.completed or 0) == 0
+					and (
+						((run_info.failed or 0) > 0)
+						or ((run_info.cancelled or 0) > 0)
+						or run_info.stop_unconfirmed == true
+					)
 				local unconf = res and res.stop_unconfirmed == true
-				finalize_job(((res and res.is_error) or unconf) and 1 or 0, nil, unconf)
-			end)
-			if not ok_spawn then
+				local failed = not res or res.is_error == true or unconf or all_agents_failed
+				local err_note = nil
+				if all_agents_failed and not (res and res.is_error) and not unconf then
+					err_note = "workflow background job failed: all child agents failed"
+				end
+				finalize_job(failed and 1 or 0, err_note, unconf)
+			end
+			local ok_send, sent = pcall(bg_tx.send, bg_tx, task_fn)
+			if not ok_send or sent == false then
+				pending_bg[bg_id] = nil
 				bg_cancel:cancel()
-				finalize_job(1, "Error: workflow background spawn failed: " .. tostring(spawn_err), false)
+				finalize_job(1, "Error: workflow background spawn failed: dispatcher channel closed", false)
 				return {
 					is_error = true,
-					content = "Error: workflow run failed: background spawn error: " .. tostring(spawn_err),
+					content = "Error: workflow run failed: background spawn error: dispatcher channel closed",
 				}
 			end
 

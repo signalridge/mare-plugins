@@ -139,7 +139,7 @@ return function(ctx, store, serial, policy, cfg)
 					.. ")\n<objective>\n"
 					.. g.objective
 					.. "\n</objective>\n"
-					.. mare.json.encode(M.view())
+					.. mare.json.encode(M.model_view())
 				local info = ctx.session:info()
 				local ok, result = pcall(ctx.agent.prompt, ctx.agent, prompt, {
 					when_busy = "reject",
@@ -590,7 +590,7 @@ return function(ctx, store, serial, policy, cfg)
 			request.tools = tools
 			request.messages[#request.messages + 1] = {
 				role = "user",
-				content = { { type = "text", text = policy.budget .. "\n" .. mare.json.encode(M.view()) } },
+				content = { { type = "text", text = policy.budget .. "\n" .. mare.json.encode(M.model_view()) } },
 			}
 		end
 		if M.run and M.run.wrap_up then

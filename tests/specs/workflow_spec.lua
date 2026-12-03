@@ -1943,4 +1943,336 @@ describe("workflow", function()
 			end
 		end
 	)
+
+	it(
+		"strips __wf_fatal Lua tracebacks from tool/summary errors and gives results.errors[i] readable __tostring (#75)",
+		function()
+			local vm_mod = require("workflow.vm")
+			local logged_msgs = {}
+			local ctx = {
+				spawn = function(_, fn)
+					return mare.task.spawn(fn)
+				end,
+			}
+			local cur_cfg = config.normalize({ max_total_agents = 1, sync_timeout_ms = 2000 })
+			local eng = engine_mod.new({
+				ctx = ctx,
+				get_cfg = function()
+					return cur_cfg
+				end,
+				svc = {
+					session = {
+						info = function()
+							return { session_id = "s-tb", session_epoch = "g-1", ephemeral = false, readonly = false }
+						end,
+					},
+				},
+				runner = function(spec)
+					if spec.task == "fail-child" then
+						return { ok = false, status = "failed", error = "child boom" }
+					end
+					return { ok = true, text = "ok" }
+				end,
+			})
+
+			-- 1. results.errors[i] has readable __tostring, and log(res.errors[i]) stays JSON-safe with strict encoder
+			local str_res = eng.run({
+				meta = { name = "err-tostring", description = "Error record formatting" },
+				script = [[
+					local res = parallel({
+						function() return agent("fail-child") end,
+						function() error("stage boom") end,
+					})
+					local s1 = tostring(res.errors[1])
+					local s2 = tostring(res.errors[2])
+					assert(not s1:find("table:", 1, true), s1)
+					assert(not s2:find("table:", 1, true), s2)
+					log(res.errors[1])
+					log(s1)
+					return { s1 = s1, s2 = s2, e1 = res.errors[1], e2 = res.errors[2] }
+				]],
+			})
+			expect.falsy(str_res.is_error, str_res.content)
+			expect.match(str_res.details.result.s1, "child boom")
+			expect.match(str_res.details.result.s2, "stage boom")
+			expect.falsy(str_res.details.result.s2:find("stack traceback", 1, true))
+			expect.truthy(mare.json.encode_strict(str_res.details.result.e1))
+
+			-- 2. Fatal __wf_fatal aborts strip Lua stack traceback frames from content and run.error
+			local tb_res = eng.run({
+				meta = { name = "fatal-tb", description = "Strip traceback on fatal error" },
+				script = [[
+					local function deep()
+						parallel({
+							function() return agent("one") end,
+							function() return agent("two") end,
+						})
+					end
+					deep()
+					return true
+				]],
+			})
+			expect.truthy(tb_res.is_error)
+			expect.match(tb_res.content, "max_total_agents")
+			expect.falsy(tb_res.content:find("stack traceback", 1, true))
+			expect.falsy(tb_res.content:find("__WF_FATAL__", 1, true))
+			expect.falsy(tostring(tb_res.details.run.error):find("stack traceback", 1, true))
+
+			-- 3. Simulated raw mlua traceback from vm.run is stripped cleanly for user output while diagnostics keep raw
+			local diag_logged = nil
+			local clean_out = vm_mod.run({
+				script = "return 1",
+				cfg = cur_cfg,
+				callbacks = {
+					phase = function() end,
+					log = function(m)
+						logged_msgs[#logged_msgs + 1] = m
+					end,
+					check_items = function() end,
+					agent = function()
+						return { ok = true, value = "ok" }
+					end,
+				},
+				sandbox_new = function()
+					return {
+						run = function()
+							return nil,
+								'runtime error: __WF_FATAL__:[string "=workflow"]:9: budget reached\nstack traceback:\n\t[C]: in function error\n\tworkflow:9: in main chunk'
+						end,
+					}
+				end,
+			})
+			expect.falsy(clean_out.ok)
+			expect.eq(clean_out.error, "budget reached")
+			expect.truthy(tostring(clean_out.raw_error):find("stack traceback", 1, true))
+			local orig_log = mare.log
+			mare.log = function(_, msg)
+				diag_logged = msg
+			end
+			local _restore_log <close> = setmetatable({}, {
+				__close = function()
+					mare.log = orig_log
+				end,
+			})
+			expect.eq(
+				vm_mod.strip_fatal_prefix(
+					"runtime error: __WF_FATAL__:plugins/workflow/lua/workflow/vm.lua:350: internal boom\nstack traceback:\n\tx"
+				),
+				"internal boom"
+			)
+		end
+	)
+
+	it(
+		"decouples background workflows from foreground exec_ctx, preserves narrowed policy, handles mid-queue switch, and exits non-zero on all-agent failure (#72)",
+		function()
+			local cur_sess = { session_id = "bg-s1", session_epoch = "bg-e1", ephemeral = false, readonly = false }
+			local cur_owner = "owner:bg-s1:bg-e1"
+			local cur_records = {}
+			local seen_specs = {}
+			local tracked_jobs = {}
+			local fg_cancel = mare.task.token()
+			local fg_exec_ctx = {
+				sandbox = {
+					level = "read-only",
+					network = false,
+					deny_read = { "/secret/key" },
+					accept_partial = { "fs_deny_read" },
+				},
+				cancel = fg_cancel,
+			}
+
+			local orig_exec = mare.exec
+			local orig_proc_sandbox = mare.proc and mare.proc.sandbox or nil
+			local _restore <close> = setmetatable({}, {
+				__close = function()
+					mare.exec = orig_exec
+					if mare.proc then
+						mare.proc.sandbox = orig_proc_sandbox
+					end
+				end,
+			})
+
+			local live_exec = nil
+			mare.exec = {
+				current = function()
+					return live_exec
+				end,
+			}
+
+			-- Mock ctx.spawn verifying it runs outside foreground exec_ctx and survives fg_cancel:cancel()
+			local apply_exec_at_spawn = nil
+			local ctx = {
+				spawn = function(_, fn)
+					local spawned_during_exec = mare.exec.current()
+					return mare.task.spawn(function()
+						if spawned_during_exec == nil then
+							local saved = live_exec
+							live_exec = nil
+							local _g <close> = setmetatable({}, {
+								__close = function()
+									live_exec = saved
+								end,
+							})
+							apply_exec_at_spawn = true
+							fn()
+						else
+							-- Simulate foreground exec_ctx cancellation killing any coupled task
+							apply_exec_at_spawn = false
+							fg_cancel:wait()
+							error("foreground exec_ctx cancelled", 0)
+						end
+					end)
+				end,
+			}
+
+			local cfg = config.normalize({ sync_timeout_ms = 2000, stop_grace_ms = 50 })
+			local fail_agent = false
+			-- Constructed outside any tool exec_ctx (like plugin apply())
+			local eng = engine_mod.new({
+				ctx = ctx,
+				get_cfg = function()
+					return cfg
+				end,
+				svc = {
+					session = {
+						info = function()
+							return cur_sess
+						end,
+						identity = function()
+							return cur_owner
+						end,
+						add_record = function(self, kind, data, opts)
+							if opts and opts.owner ~= cur_owner then
+								return nil, "stale_session"
+							end
+							cur_records[#cur_records + 1] = { kind = kind, data = data }
+							return { durable = true }
+						end,
+					},
+					jobs = {
+						track = function(_, j)
+							tracked_jobs[#tracked_jobs + 1] = j
+							return { job_id = "bg-job-" .. #tracked_jobs }
+						end,
+					},
+				},
+				runner = function(spec)
+					seen_specs[#seen_specs + 1] = spec
+					mare.task.sleep(20)
+					if fail_agent then
+						return { ok = false, status = "failed", error = "agent failed in bg" }
+					end
+					return { ok = true, text = "bg-ok" }
+				end,
+			})
+
+			-- 1. Launch background workflow under narrowed foreground exec_ctx, then cancel fg_cancel immediately
+			live_exec = fg_exec_ctx
+			local bg1 = eng.run({
+				meta = { name = "bg-decoupled", description = "Decoupled & policy preserved" },
+				script = [[
+					local r = parallel({ function() return agent("work") end })
+					return r[1]
+				]],
+				run_in_background = true,
+			}, {
+				cwd = "/repo",
+				cancel = fg_cancel,
+				permissions = { network = false, write = false },
+			})
+			live_exec = nil
+			expect.falsy(bg1.is_error, bg1.content)
+			expect.truthy(bg1.details.background)
+			fg_cancel:cancel()
+
+			local st1 = tracked_jobs[1].handle:wait({ timeout_ms = 2000 })
+			expect.eq(st1.state, "exited")
+			expect.eq(st1.code, 0)
+			expect.eq(apply_exec_at_spawn, true)
+			expect.eq(#seen_specs, 1)
+			expect.eq(seen_specs[1].permission, "read-only")
+			expect.eq(seen_specs[1].permission_ceiling, "read-only")
+			expect.eq(seen_specs[1].config.plugins.permissions.network, false)
+			expect.eq(seen_specs[1].config.plugins.permissions.deny_read[1], "/secret/key")
+
+			-- 2. All-agent failure (completed=0, failed>0) in background propagates exit code 1 even without throwing
+			fail_agent = true
+			local fg2 = mare.task.token()
+			local fg2_exec = {
+				sandbox = { level = "workspace-write", network = true },
+				cancel = fg2,
+			}
+			live_exec = fg2_exec
+			local bg2 = eng.run({
+				meta = { name = "bg-all-fail", description = "All agents fail" },
+				script = [[
+					local r = parallel({ function() return agent("fail") end })
+					return { failed = 1 }
+				]],
+				run_in_background = true,
+			}, { cwd = "/repo", cancel = fg2 })
+			live_exec = nil
+			fg2:cancel()
+			expect.falsy(bg2.is_error)
+			local st2 = tracked_jobs[2].handle:wait({ timeout_ms = 2000 })
+			expect.eq(st2.state, "exited")
+			expect.eq(st2.code, 1)
+
+			-- 3. Mid-queue session switch detected by owner identity change (even if session_id/epoch match!)
+			fail_agent = false
+			local recs_before_sw = #cur_records
+			local delayed_spawn_gate = mare.task.token()
+			local slow_ctx = {
+				spawn = function(_, fn)
+					return mare.task.spawn(function()
+						delayed_spawn_gate:wait()
+						fn()
+					end)
+				end,
+			}
+			local sw_job = nil
+			local sw_eng = engine_mod.new({
+				ctx = slow_ctx,
+				get_cfg = function()
+					return cfg
+				end,
+				svc = {
+					session = {
+						info = function()
+							return cur_sess
+						end,
+						identity = function()
+							return cur_owner
+						end,
+						add_record = function(_, k, d)
+							cur_records[#cur_records + 1] = { k = k, d = d }
+							return { durable = true }
+						end,
+					},
+					jobs = {
+						track = function(_, j)
+							sw_job = j
+							return { job_id = "bg-sw-owner" }
+						end,
+					},
+				},
+				runner = function()
+					return { ok = true, text = "should not run" }
+				end,
+			})
+			sw_eng.run({
+				meta = { name = "bg-owner-switch", description = "Owner switch mid-queue" },
+				script = [[ return agent("never") ]],
+				run_in_background = true,
+			})
+			cur_owner = "owner:bg-s1:different-identity"
+			sw_eng.on_session_changed()
+			delayed_spawn_gate:cancel()
+			local st3 = sw_job.handle:wait({ timeout_ms = 2000 })
+			expect.eq(st3.state, "exited")
+			expect.eq(st3.code, 1)
+			expect.eq(#cur_records, recs_before_sw)
+		end
+	)
 end)

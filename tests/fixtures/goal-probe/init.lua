@@ -66,6 +66,14 @@ return {
 					end
 					return args
 				end
+			elseif call.name == "update_goal" and call.arguments.goal_id == "__goal_journal_rev__" then
+				local view = ctx.goals:get()
+				if view and view.goal then
+					local args = call.arguments
+					args.goal_id = view.goal.ref.goal_id
+					args.revision = view.revision
+					return args
+				end
 			end
 		end)
 		ctx:on("request/build", function(req, ev)

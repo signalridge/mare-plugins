@@ -39,10 +39,51 @@ local function __wf_is_fatal(err)
 	return type(err) == "string" and err:sub(1, #__wf_fatal_prefix) == __wf_fatal_prefix
 end
 
+local function __wf_clean_err(msg)
+	local s = tostring(msg or "")
+	while s:sub(1, 15) == "runtime error: " do
+		s = s:sub(16)
+	end
+	local fs, fe = s:find(__wf_fatal_prefix, 1, true)
+	if fs then
+		s = s:sub(fe + 1)
+	end
+	s = s:gsub("\r?\nstack traceback:.*$", "")
+	s = s:gsub("^%s*stack traceback:.*$", "")
+	local stripped = s:gsub('^%s*%[string "[^"]*"%]:%d+:%s*', "")
+	if stripped == s then
+		stripped = s:gsub("^%s*=workflow:%d+:%s*", "")
+	end
+	if stripped == s then
+		stripped = s:gsub("^%s*@?[^:%s\r\n][^:\r\n]*%.lua:%d+:%s*", "")
+	end
+	stripped = stripped:match("^%s*(.-)%s*$") or ""
+	return stripped ~= "" and stripped or (s:match("^%s*(.-)%s*$") or "")
+end
+
+local __wf_err_mt = {
+	__tostring = function(e)
+		if type(e) ~= "table" then
+			return tostring(e or "")
+		end
+		local msg = tostring(e.message or e.error or "error")
+		if e.kind == "agent" then
+			return ("agent failure (stage %s): %s"):format(tostring(e.stage or 1), msg)
+		elseif e.stage ~= nil then
+			return ("stage %s error: %s"):format(tostring(e.stage), msg)
+		end
+		return msg
+	end,
+}
+
+local function __wf_error_record(err)
+	return setmetatable(err, __wf_err_mt)
+end
+
 local function __wf_fatal(msg)
-	local clean = tostring(msg or "workflow error")
-	if __wf_is_fatal(clean) then
-		clean = clean:sub(#__wf_fatal_prefix + 1)
+	local clean = __wf_clean_err(msg)
+	if clean == "" then
+		clean = "workflow error"
 	end
 	if __wf_fatal_latched == nil then
 		__wf_fatal_latched = clean
@@ -222,7 +263,7 @@ end
 function log(msg)
 	__wf_check_json_safe(msg, "log()")
 	__wf_slice_epoch = __wf_slice_epoch + 1
-	return __wf_host_log({ msg = msg })
+	return __wf_host_log({ msg = __wf_normalize(msg) })
 end
 
 function agent(prompt, opts)
@@ -244,7 +285,7 @@ function agent(prompt, opts)
 		__wf_fatal(res.error or "invalid agent arguments")
 	end
 	if not res.ok then
-		__wf_last_agent_err[key] = { kind = "agent", message = tostring(res.error or "subagent failed") }
+		__wf_last_agent_err[key] = { kind = "agent", message = __wf_clean_err(res.error or "subagent failed") }
 		return nil
 	end
 	return res.value
@@ -373,10 +414,10 @@ function parallel(fns)
 			if __wf_is_fatal(val) then
 				return nil, val, true
 			end
-			return nil, { kind = "stage", stage = 1, message = tostring(val) }, false
+			return nil, __wf_error_record({ kind = "stage", stage = 1, message = __wf_clean_err(val) }), false
 		end
 		if val == nil and agent_err then
-			return nil, { kind = "agent", stage = 1, message = agent_err.message }, false
+			return nil, __wf_error_record({ kind = "agent", stage = 1, message = agent_err.message }), false
 		end
 		return val, nil, false
 	end)
@@ -412,12 +453,12 @@ function pipeline(items, ...)
 				if __wf_is_fatal(out) then
 					return nil, out, true
 				end
-				return nil, { kind = "stage", stage = s, message = tostring(out) }, false
+				return nil, __wf_error_record({ kind = "stage", stage = s, message = __wf_clean_err(out) }), false
 			end
 			val = out
 			-- Stop this item immediately if the stage returned the failed nil agent() result.
 			if val == nil and agent_err then
-				return nil, { kind = "agent", stage = s, message = agent_err.message }, false
+				return nil, __wf_error_record({ kind = "agent", stage = s, message = agent_err.message }), false
 			end
 		end
 		return val, nil, false
@@ -428,14 +469,37 @@ end
 
 local function strip_fatal_prefix(msg)
 	local text = tostring(msg or "")
-	local s, e = text:find("__WF_FATAL__:", 1, true)
-	if s then
-		return text:sub(e + 1)
+	while true do
+		local prev = text
+		while text:sub(1, 15) == "runtime error: " do
+			text = text:sub(16)
+		end
+		local s, e = text:find("__WF_FATAL__:", 1, true)
+		if s then
+			text = text:sub(e + 1)
+		end
+		text = text:gsub("\r?\nstack traceback:.*$", "")
+		text = text:gsub("^%s*stack traceback:.*$", "")
+		local stripped = text:gsub('^%s*%[string "[^"]*"%]:%d+:%s*', "")
+		if stripped == text then
+			stripped = text:gsub("^%s*=workflow:%d+:%s*", "")
+		end
+		if stripped == text then
+			stripped = text:gsub("^%s*@?%a:[^:\r\n]-%.lua:%d+:%s*", "")
+		end
+		if stripped == text then
+			stripped = text:gsub("^%s*@?[^:\r\n]-%.lua:%d+:%s*", "")
+		end
+		text = stripped:match("^%s*(.-)%s*$") or ""
+		if text == prev or text == "" then
+			break
+		end
 	end
 	return text
 end
 
 M.strip_fatal_prefix = strip_fatal_prefix
+M.clean_error = strip_fatal_prefix
 
 --- Execute `script` inside a bounded Lua sandbox VM with workflow capabilities.
 --- @param opts table { script, args, cfg, cancel, callbacks, sandbox_new? }
@@ -616,9 +680,11 @@ function M.run(opts)
 	end
 
 	if not res then
+		local raw_err = err and tostring(err) or "unknown sandbox error"
 		return {
 			ok = false,
-			error = strip_fatal_prefix(err or "unknown sandbox error"),
+			error = strip_fatal_prefix(raw_err),
+			raw_error = raw_err,
 			cancelled = false,
 			stop_unconfirmed = status and status.stop_unconfirmed == true or false,
 		}

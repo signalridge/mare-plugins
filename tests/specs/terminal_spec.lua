@@ -2963,4 +2963,168 @@ describe("terminal", function()
 			expect.truthy(res)
 		end
 	)
+
+	it(
+		"surfaces PTY read_error before eof, exposes wait_reason and nil code on background timeout (#77), and normalizes caught errors (#80)",
+		function()
+			local orig_clock = mare.task.clock
+			local orig_sleep = mare.task.sleep
+			local orig_pty_caps = mare.pty and mare.pty.capabilities or nil
+			local orig_policy = mare.policy
+			local orig_exec = mare.exec
+			local fake_clock = 1000
+			local _restore <close> = setmetatable({}, {
+				__close = function()
+					mare.task.clock = orig_clock
+					mare.task.sleep = orig_sleep
+					if mare.pty and orig_pty_caps then
+						mare.pty.capabilities = orig_pty_caps
+					end
+					mare.policy = orig_policy
+					mare.exec = orig_exec
+				end,
+			})
+			mare.task.clock = function()
+				return fake_clock
+			end
+			mare.task.sleep = function(ms, tok)
+				if tok and tok:is_cancelled() then
+					return
+				end
+				fake_clock = fake_clock + ms
+				orig_sleep(0)
+			end
+			if mare.pty then
+				mare.pty.capabilities = function()
+					return { foreground = true, foreground_signals = true, backend = "mock" }
+				end
+			end
+
+			-- 1. r.read_error checked before r.eof in poll_operation
+			local ocfg = copy_cfg()
+			ocfg.poll_interval_ms = 5
+			ocfg.idle_silence_ms = 5000
+			ocfg.timeout_ms = 200
+			local op_ctx = {
+				spawn = function(_, fn)
+					return mare.task.spawn(fn)
+				end,
+			}
+			local ops = Operation(op_ctx, ocfg, {}, { foreground = false, foreground_signals = false })
+			local err_rec = {
+				busy = false,
+				closing = false,
+				eof = false,
+				read_error = nil,
+				last_output = 1000,
+				buffer = Buffer.new(64 * 1024, 100),
+				pty = {
+					view = function()
+						return { prompt_generation = 1, tail = "" }
+					end,
+					foreground = function()
+						return nil
+					end,
+					write = function() end,
+				},
+			}
+			local read_err_op = ops:start(err_rec, "echo hi\r", 200, mare.task.token())
+			err_rec.eof = true
+			err_rec.read_error = "plugins/terminals/lua/terminal/registry.lua:322: read failed\nstack traceback:\n\tx"
+			local st_read_err = read_err_op:wait({})
+			expect.eq(st_read_err.state, "exited")
+			expect.eq(st_read_err.code, nil)
+			expect.eq(st_read_err.wait_reason, "read_error")
+			expect.eq(read_err_op.error, "read failed")
+
+			-- 2. Background wait timeout propagates wait_reason = "timeout", code = nil, and output notice; normal prompt exits 0
+			local bg_timeout_rec = {
+				busy = false,
+				closing = false,
+				eof = false,
+				last_output = 1000,
+				buffer = Buffer.new(64 * 1024, 100),
+				pty = {
+					view = function()
+						return { prompt_generation = 1, tail = "" }
+					end,
+					foreground = function()
+						return nil
+					end,
+					write = function() end,
+				},
+			}
+			local bg_timeout_op = ops:start(bg_timeout_rec, "sleep 10\r", 50, mare.task.token(), { background = true })
+			local st_timeout = bg_timeout_op:wait({})
+			expect.eq(st_timeout.state, "exited")
+			expect.eq(st_timeout.code, nil)
+			expect.eq(st_timeout.wait_reason, "timeout")
+			expect.match(bg_timeout_op:read({}).text, "wait_reason: timeout")
+
+			-- Normal prompt exit still returns code = 0 and wait_reason = "prompt"
+			local ok_gen = 1
+			local bg_ok_rec = {
+				busy = false,
+				closing = false,
+				eof = false,
+				last_output = 1000,
+				buffer = Buffer.new(64 * 1024, 100),
+				pty = {
+					view = function()
+						return { prompt_generation = ok_gen, tail = "mare> " }
+					end,
+					foreground = function()
+						return nil
+					end,
+					write = function()
+						ok_gen = 2
+					end,
+				},
+			}
+			local bg_ok_op = ops:start(bg_ok_rec, "echo ok\r", 200, mare.task.token(), { background = true })
+			local st_ok = bg_ok_op:wait({})
+			expect.eq(st_ok.state, "exited")
+			expect.eq(st_ok.code, 0)
+			expect.eq(st_ok.wait_reason, "prompt")
+
+			-- 3. #80: Error normalization across backends:register, operation:start (busy), tool wrapper, and view
+			local b_ctx = {
+				effect = function() end,
+				provide = function() end,
+			}
+			local b_svc_impl = nil
+			b_ctx.provide = function(_, name, impl)
+				if name == "terminals" then
+					b_svc_impl = impl
+				end
+			end
+			Backends(b_ctx, copy_cfg())
+			local ok_reg, reg_err = pcall(b_svc_impl.register, b_svc_impl, { effect = function() end }, "Bad!Name", {
+				open = function() end,
+			})
+			expect.falsy(ok_reg)
+			expect.eq(reg_err, "Invalid terminal backend type")
+
+			local ok_busy, busy_err = pcall(function()
+				return ops:start({ busy = true, closing = false, eof = false }, "x\r", 100, mare.task.token())
+			end)
+			expect.falsy(ok_busy)
+			expect.eq(busy_err, "Terminal busy, closing or exited")
+
+			expect.eq(
+				Config.clean_error(
+					"runtime error: plugins/terminals/lua/terminal/operation.lua:74: Terminal busy\nstack traceback:\n\tx"
+				),
+				"Terminal busy"
+			)
+
+			local rendered_err = mare.json.encode(View("terminal_send", { session_id = "s1" }, {
+				is_error = true,
+				content = "plugins/terminals/init.lua:946: broken pipe\nstack traceback:\n\tfoo.lua:1",
+			}, true))
+			expect.match(rendered_err, "broken pipe")
+			expect.falsy(rendered_err:find("init%.lua:", 1, true))
+			expect.falsy(rendered_err:find("stack traceback", 1, true))
+		end
+	)
 end)

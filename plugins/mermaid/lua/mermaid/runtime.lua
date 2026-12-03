@@ -49,10 +49,7 @@ return function(ctx, cfg)
 		if not same(owner, cancel) then
 			return nil, "session changed or cancelled"
 		end
-		local opts = { persist = not owner.ephemeral, sync = not owner.ephemeral }
-		if not owner.ephemeral then
-			opts.owner = owner.owner
-		end
+		local opts = { persist = not owner.ephemeral, sync = not owner.ephemeral, owner = owner.owner }
 		local ok, saved, err = pcall(ctx.session.add_record, ctx.session, kind, data, opts)
 		if not ok or not saved or not same(owner, cancel) then
 			local detail = not ok and (require("mare_lib").error_message(saved) or saved)

@@ -27,6 +27,10 @@ return function(ctx, store, serial, cfg, M, mutate)
 		end
 		return { goal = g, fault = store.fault, revision = store.revision, owner = store.owner() }
 	end
+	function M.model_view()
+		local v = M.view()
+		return { goal = v.goal, fault = v.fault, journal_revision = v.revision, owner = v.owner }
+	end
 	function M.validate_definition(objective, budget, max_rounds)
 		return require("goal.definition").validate(cfg, objective, budget, max_rounds)
 	end
@@ -368,7 +372,8 @@ return function(ctx, store, serial, cfg, M, mutate)
 		if not user then
 			local g = store.get()
 			if type(ref) ~= "table" or not g or ref.goal_id ~= g.id or ref.revision ~= g.revision then
-				return nil, "stale goal revision; read get_goal before updating"
+				return nil,
+					"stale goal revision; read get_goal and pass goal.ref.goal_id and goal.ref.revision before updating"
 			end
 		end
 		return mutate(function(g)
@@ -378,7 +383,7 @@ return function(ctx, store, serial, cfg, M, mutate)
 			if ref ~= nil and not M.matches_ref(g, store.owner(), ref) then
 				return nil,
 					user and "stale goal reference; read goals:get() again"
-						or "stale goal revision; read get_goal before updating"
+						or "stale goal revision; read get_goal and pass goal.ref.goal_id and goal.ref.revision before updating"
 			end
 			if status ~= "complete" and status ~= "blocked" and status ~= "paused" and not user then
 				return nil, "invalid model status"

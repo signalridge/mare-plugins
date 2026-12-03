@@ -683,6 +683,107 @@ class ManifestCheckerTests(unittest.TestCase):
         self.assert_rejected("symlinks are not allowed")
         (dist / "leak.html").unlink()
 
+    def test_plugin_catalog_parity_and_dynamic_tool_name(self):
+        import hashlib
+
+        manifests_mod = __import__("manifests")
+        alpha = self.root / "plugins" / "alpha"
+        dist = alpha / "dist"
+        dist.mkdir()
+        index_bytes = b"<!doctype html><html><body>alpha</body></html>\n"
+        (dist / "index.html").write_bytes(index_bytes)
+        index_hash = hashlib.sha256(index_bytes)
+        bm_data = {
+            "schema_version": 1,
+            "plugin": "alpha",
+            "dist_digest": manifests_mod.compute_dist_digest(
+                [("index.html", len(index_bytes), index_hash.digest())]
+            ),
+            "files": [
+                {
+                    "path": "index.html",
+                    "size": len(index_bytes),
+                    "sha256": f"sha256:{index_hash.hexdigest()}",
+                }
+            ],
+        }
+        (alpha / "web-build.json").write_text(json.dumps(bm_data), encoding="utf-8")
+
+        base_toml = (
+            '[provides]\n'
+            'tools = ["alpha_run"]\n'
+            'commands = ["/alpha"]\n'
+            'services = ["alpha_svc"]\n'
+            'hooks = ["session/changed"]\n\n'
+            '[web]\n'
+            'dir = "dist"\n'
+            'build_manifest = "web-build.json"\n\n'
+            '[[web.panels]]\n'
+            'panel_id = "overview"\n'
+            'title = "Alpha"\n'
+            'slot = "inspector"\n'
+            'entry = "index.html"\n'
+            'requires_services = [{ service = "alpha_svc", methods = ["snapshot"], optional_methods = ["inspect"] }]\n'
+        )
+        base_lua = (
+            'return {\n'
+            '  name = "alpha",\n'
+            '  provide = { "alpha_svc" },\n'
+            '  contracts = {\n'
+            '    alpha_svc = {\n'
+            '      methods = {\n'
+            '        snapshot = { expose = "both" },\n'
+            '        inspect = { expose = "both" },\n'
+            '      },\n'
+            '    },\n'
+            '  },\n'
+            '  apply = function(ctx)\n'
+            '    ctx.tools:register("alpha_run", { execute = function() end })\n'
+            '    ctx.commands:register("alpha", { run = function() end })\n'
+            '    ctx:on("session/changed", function() end)\n'
+            '  end,\n'
+            '}\n'
+        )
+        self.write_manifest(alpha, "alpha", base_toml)
+        (alpha / "init.lua").write_text(base_lua, encoding="utf-8")
+        res = self.check()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+        # Reject missing command, unregistered tool, missing service, and missing panel contract method
+        self.write_manifest(alpha, "alpha", base_toml.replace('commands = ["/alpha"]', 'commands = ["/alpha", "/stale"]'))
+        self.assert_rejected("unregistered commands")
+
+        self.write_manifest(alpha, "alpha", base_toml.replace('tools = ["alpha_run"]', 'tools = ["alpha_run", "stale_tool"]'))
+        self.assert_rejected("unregistered tools")
+
+        self.write_manifest(alpha, "alpha", base_toml.replace('services = ["alpha_svc"]', 'services = ["other_svc"]'))
+        self.assert_rejected("missing provided/registered services")
+
+        self.write_manifest(alpha, "alpha", base_toml)
+        (alpha / "init.lua").write_text(base_lua.replace("inspect = { expose = \"both\" },\n", ""), encoding="utf-8")
+        self.assert_rejected("missing from init.lua contracts.alpha_svc.methods")
+
+        # Dynamic cfg.tool_name (workflow pattern) preserves configurable registration while checking default
+        dyn_lua = (
+            'return {\n'
+            '  name = "alpha",\n'
+            '  config_schema = {\n'
+            '    tool_name = { type = "string", default = "alpha_dyn" },\n'
+            '  },\n'
+            '  apply = function(ctx, cfg)\n'
+            '    local name = cfg.tool_name or "alpha_dyn"\n'
+            '    ctx.tools:register(name, { execute = function() end })\n'
+            '  end,\n'
+            '}\n'
+        )
+        (alpha / "init.lua").write_text(dyn_lua, encoding="utf-8")
+        self.write_manifest(alpha, "alpha", '[provides]\ntools = ["alpha_dyn"]\n')
+        res_dyn = self.check()
+        self.assertEqual(res_dyn.returncode, 0, res_dyn.stdout + res_dyn.stderr)
+
+        self.write_manifest(alpha, "alpha", '[provides]\ntools = ["wrong_name"]\n')
+        self.assert_rejected("missing configured tool_name default")
+
 
 if __name__ == "__main__":
     unittest.main()

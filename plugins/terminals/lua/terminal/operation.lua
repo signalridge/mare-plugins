@@ -1,5 +1,6 @@
 -- A send owns its slot through interrupt delivery; jobs refer to this send, never the shell.
 local Buffer = require("terminal.buffer")
+local Config = require("terminal.config")
 local function poll_operation(cfg, caps, r, op, token, op_cancel)
 	while true do
 		local now = mare.task.clock()
@@ -12,12 +13,16 @@ local function poll_operation(cfg, caps, r, op, token, op_cancel)
 				r.pty:write("\3")
 			end
 		end
-		if r.eof or r.closing then
+		if r.closing then
 			op.reason = "session_exit"
 			break
 		end
 		if r.read_error then
 			error(r.read_error, 0)
+		end
+		if r.eof then
+			op.reason = "session_exit"
+			break
 		end
 		local view, foreground = r.pty:view({ screen = false }), r.pty:foreground()
 		local last_activity = math.max(r.last_output, op.started)
@@ -70,9 +75,9 @@ end
 return function(ctx, cfg, registry, caps)
 	local M = {}
 	function M:start(r, text, timeout_ms, token, opts)
-		require("terminal.config").validate(cfg)
-		assert(not r.busy and not r.closing and not r.eof, "Terminal busy, closing or exited")
-		assert(not token:is_cancelled(), "Terminal send cancelled before write")
+		Config.validate(cfg)
+		Config.ensure(not r.busy and not r.closing and not r.eof, "Terminal busy, closing or exited")
+		Config.ensure(not token:is_cancelled(), "Terminal send cancelled before write")
 		opts = opts or {}
 		local done_token = mare.task.token()
 		local op_cancel = token:child()
@@ -102,7 +107,8 @@ return function(ctx, cfg, registry, caps)
 				return
 			end
 			if err ~= nil then
-				op.error = tostring(err)
+				op.error = Config.clean_error(err)
+				op.reason = op.reason or "read_error"
 			end
 			if settle_opts then
 				if settle_opts.cancelled ~= nil then
@@ -118,6 +124,13 @@ return function(ctx, cfg, registry, caps)
 					op.reason = settle_opts.reason
 				end
 			end
+			if op.background and not op.closing and not op.cancelled then
+				if op.error then
+					op.buffer:append("\n[terminal read error: " .. op.error .. "]\n")
+				elseif op.reason == "timeout" then
+					op.buffer:append("\n[wait_reason: timeout; command may still be running in terminal]\n")
+				end
+			end
 			if r.operation == op then
 				r.busy, r.operation, r.job = false, nil, nil
 			end
@@ -128,7 +141,7 @@ return function(ctx, cfg, registry, caps)
 		function op:status()
 			local code
 			if self.done then
-				if self.error or self.stop_unconfirmed or self.cancelled then
+				if self.error or self.stop_unconfirmed or self.cancelled or self.reason == "timeout" then
 					code = nil
 				else
 					code = 0
@@ -138,6 +151,7 @@ return function(ctx, cfg, registry, caps)
 				state = self.done and "exited" or "running",
 				code = code,
 				signal = self.done and self.signal or nil,
+				wait_reason = self.done and self.reason or nil,
 				elapsed_ms = mare.task.clock() - self.started,
 				unread = self.buffer.finish - self.cursor,
 				bytes = self.buffer.finish,

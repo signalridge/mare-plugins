@@ -300,7 +300,7 @@ mare.plugin("mcp",{{servers={{fixture={{command={json.dumps(sys.executable)},arg
     assert len(seen_trunc)==1,seen_trunc
     # Under an 8-token budget the error is reserved first, so the bounded
     # error survives and there is no room for the content truncation marker
-    assert 'runtime error' in seen_trunc[0]['content'],seen_trunc
+    assert 'LONG_' in seen_trunc[0]['content'] and 'runtime error' not in seen_trunc[0]['content'],seen_trunc
     assert '_TAIL_SENTINEL' not in seen_trunc[0]['content'],seen_trunc
     del env['CODEMODE_ERROR_REPORT']
 

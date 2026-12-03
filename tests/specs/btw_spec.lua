@@ -698,6 +698,18 @@ describe("btw", function()
 		expect.eq(tr157_3.turns[2].turn_id, "t157-3")
 		expect.eq(tr157_3.turns[2].prompt, p157_3)
 
+		-- Warm up Lua 5.5's global short-string intern table and generational GC before
+		-- measuring steady-state tracker memory growth.
+		for i = 1, 500 do
+			lz157_tracker.queue_prompt(string.rep("Y", 512))
+			lz157_listeners["conversation/settled"]({
+				id = "side-lz157",
+				turn_id = "t157-warm-" .. i,
+				prompt = "warm-" .. i,
+				text = "",
+			})
+		end
+		collectgarbage("collect")
 		collectgarbage("collect")
 		local mem_before = collectgarbage("count")
 		for i = 1, 500 do
@@ -710,8 +722,10 @@ describe("btw", function()
 			})
 		end
 		collectgarbage("collect")
+		collectgarbage("collect")
 		local mem_after = collectgarbage("count")
 		expect.truthy(mem_after - mem_before < 64)
+		expect.eq(#lz157_tracker.transcript().turns, 2)
 
 		lz157_tracker.queue_prompt("after-exp-1")
 		lz157_tracker.queue_prompt("after-exp-2")

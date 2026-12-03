@@ -1916,4 +1916,82 @@ describe("team", function()
 			expect.eq(#parent.list().tasks, 2)
 		end
 	)
+
+	it(
+		"normalizes Lua file:line prefixes and stack tracebacks out of S.fault, run_tool, and service errors (#80)",
+		function()
+			local orig_list_records = records
+			local bad_ctx_records = nil
+			records = setmetatable({}, {
+				__len = function()
+					return #orig_list_records
+				end,
+				__ipairs = function()
+					return ipairs(orig_list_records)
+				end,
+			})
+			-- Replace session.list_records temporarily on a fresh store via team.apply
+			local l_tools, l_events, l_provided = {}, {}, nil
+			local l_ctx = {
+				tools = {
+					register = function(_, name, def)
+						l_tools[name] = def
+					end,
+				},
+				commands = { register = function() end },
+				context = { invalidate = function() end, section = function() end },
+				ui = { invalidate = function() end, widget = function() end },
+				session = {
+					info = function()
+						return { session_id = "s-norm", session_epoch = "e-1", ephemeral = false, readonly = false }
+					end,
+					identity = function()
+						return "owner:s-norm:e-1"
+					end,
+					list_records = function()
+						error(
+							"runtime error: plugins/team/lua/team/store.lua:740: store IO error\nstack traceback:\n\tfoo.lua:1"
+						)
+					end,
+					add_record = function()
+						error("plugins/team/lua/team/store.lua:388: write boom\nstack traceback:\n\tbar.lua:2")
+					end,
+				},
+				provide = function(_, name, impl)
+					if name == "team" then
+						l_provided = impl
+					end
+				end,
+				on = function(_, ev, fn)
+					l_events[ev] = fn
+				end,
+				inject = function(_, _, fn)
+					fn(_)
+				end,
+				emit = function() end,
+			}
+			l_ctx.inject = function(_, _, fn)
+				fn(l_ctx)
+			end
+			team_plugin.apply(l_ctx, { shared_file = false, default_lease_ms = 5000 })
+			l_events["session/loaded"]()
+
+			local tool_err = l_tools.team_create.execute(
+				{ title = "Fail while faulted" },
+				{ cancel = mare.task.token() }
+			)
+			expect.truthy(tool_err.is_error)
+			expect.eq(tool_err.content, "Failed to load team journal: store IO error")
+			expect.falsy(tool_err.content:find("stack traceback", 1, true))
+			expect.falsy(tool_err.content:find("store%.lua:", 1, true))
+
+			local ok_svc, svc_err = pcall(l_provided.create, l_provided, nil, { title = "Svc fail" })
+			expect.falsy(ok_svc)
+			local svc_msg = tostring(svc_err)
+			expect.match(svc_msg, "Failed to load team journal: store IO error")
+			expect.falsy(svc_msg:find("stack traceback", 1, true))
+			expect.falsy(svc_msg:find("store%.lua:", 1, true))
+			expect.eq(bad_ctx_records, nil)
+		end
+	)
 end)

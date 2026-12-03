@@ -663,6 +663,7 @@ def main() -> None:
             f"{news}: NEWS.md missing section for version {data['version']!r}"
         )
         check_plugin_hooks(plugin_dir, data)
+        check_plugin_catalog(plugin_dir, data)
 
     check_renames_table(repo_root / "plugins.toml", set(names.keys()))
     check_third_party_notices(repo_root)
@@ -713,6 +714,281 @@ def has_news_section(text: str, version: str) -> bool:
         elif in_section:
             body.append(line)
     return bool("\n".join(body).strip())
+
+
+def _find_matching_brace(text: str, start: int) -> int:
+    depth = 0
+    in_str: str | None = None
+    i = start
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_str:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+        else:
+            if ch in ('"', "'"):
+                in_str = ch
+            elif ch == "-" and text[i : i + 2] == "--":
+                nl = text.find("\n", i)
+                i = n if nl == -1 else nl
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return i
+        i += 1
+    return -1
+
+
+def _top_level_table_keys(block: str) -> set[str]:
+    keys: set[str] = set()
+    depth = 0
+    in_str: str | None = None
+    i = 0
+    n = len(block)
+    while i < n:
+        ch = block[i]
+        if in_str:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            in_str = ch
+        elif ch == "-" and block[i : i + 2] == "--":
+            nl = block.find("\n", i)
+            i = n if nl == -1 else nl
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        elif depth == 1:
+            match = re.match(r"([A-Za-z_][A-Za-z0-9_]*)\s*=", block[i:])
+            if match and (i == 0 or block[i - 1] in " \t\r\n{,;"):
+                keys.add(match.group(1))
+                i += match.end()
+                continue
+        i += 1
+    return keys
+
+
+def _strip_lua_comments(text: str) -> str:
+    out: list[str] = []
+    in_str: str | None = None
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_str:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            in_str = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "-" and text[i : i + 2] == "--":
+            if text[i : i + 4] == "--[[":
+                end = text.find("]]", i + 4)
+                i = n if end == -1 else end + 2
+            else:
+                nl = text.find("\n", i)
+                i = n if nl == -1 else nl
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _extract_contract_methods(init_text: str) -> dict[str, set[str]]:
+    contracts: dict[str, set[str]] = {}
+    match = re.search(r"\bcontracts\s*=\s*\{", init_text)
+    if not match:
+        return contracts
+    c_end = _find_matching_brace(init_text, match.end() - 1)
+    if c_end == -1:
+        return contracts
+    c_block = init_text[match.end() - 1 : c_end + 1]
+    for svc in _top_level_table_keys(c_block):
+        svc_match = re.search(rf"\b{re.escape(svc)}\s*=\s*\{{", c_block)
+        if not svc_match:
+            continue
+        s_end = _find_matching_brace(c_block, svc_match.end() - 1)
+        if s_end == -1:
+            continue
+        s_block = c_block[svc_match.end() - 1 : s_end + 1]
+        meth_match = re.search(r"\bmethods\s*=\s*\{", s_block)
+        if not meth_match:
+            contracts[svc] = set()
+            continue
+        me_end = _find_matching_brace(s_block, meth_match.end() - 1)
+        if me_end == -1:
+            contracts[svc] = set()
+            continue
+        contracts[svc] = _top_level_table_keys(s_block[meth_match.end() - 1 : me_end + 1])
+    return contracts
+
+
+def _extract_dynamic_tool_name_default(init_text: str) -> str | None:
+    schema_match = re.search(r"\bconfig_schema\s*=\s*\{", init_text)
+    if not schema_match:
+        return None
+    s_end = _find_matching_brace(init_text, schema_match.end() - 1)
+    if s_end == -1:
+        return None
+    s_block = init_text[schema_match.end() - 1 : s_end + 1]
+    tn_match = re.search(r"\btool_name\s*=\s*\{", s_block)
+    if not tn_match:
+        return None
+    tn_end = _find_matching_brace(s_block, tn_match.end() - 1)
+    if tn_end == -1:
+        return None
+    tn_block = s_block[tn_match.end() - 1 : tn_end + 1]
+    def_match = re.search(r"""\bdefault\s*=\s*["']([^"']+)["']""", tn_block)
+    return def_match.group(1) if def_match else None
+
+
+def check_plugin_catalog(plugin_dir: pathlib.Path, data: dict) -> None:
+    """Verify services, commands, literal/dynamic tools, and [web.panels] service contracts."""
+    lua_files = sorted(plugin_dir.rglob("*.lua"))
+    if not lua_files:
+        return
+
+    manifest_path = plugin_dir / MANIFEST
+    provides = data.get("provides") or {}
+    declared_services = set(provides.get("services") or [])
+    declared_commands = set(provides.get("commands") or [])
+    declared_tools = set(provides.get("tools") or [])
+
+    init_path = plugin_dir / "init.lua"
+    init_text = (
+        _strip_lua_comments(init_path.read_text(encoding="utf-8"))
+        if init_path.is_file()
+        else ""
+    )
+
+    init_services: set[str] = set()
+    prov_match = re.search(r"\bprovide\s*=\s*\{", init_text)
+    if prov_match:
+        p_end = _find_matching_brace(init_text, prov_match.end() - 1)
+        if p_end != -1:
+            p_block = init_text[prov_match.end() - 1 : p_end + 1]
+            init_services.update(re.findall(r"""["']([^"']+)["']""", p_block))
+
+    contracts = _extract_contract_methods(init_text) if init_text else {}
+    dynamic_tool_default = _extract_dynamic_tool_name_default(init_text) if init_text else None
+
+    registered_services: set[str] = set()
+    literal_commands: set[str] = set()
+    has_dynamic_commands = False
+    literal_tools: set[str] = set()
+    has_dynamic_tools = False
+
+    for path in lua_files:
+        text = _strip_lua_comments(path.read_text(encoding="utf-8"))
+        for match in re.finditer(
+            r"""(?:mare_lib|lib)\.service\(\s*[^,]+,\s*["']([^"']+)["']""", text
+        ):
+            registered_services.add(match.group(1))
+        for match in re.finditer(
+            r"""\bctx(?::provide\(\s*|\.\s*provide\(\s*[^,]+,\s*)["']([^"']+)["']""",
+            text,
+        ):
+            registered_services.add(match.group(1))
+        for match in re.finditer(r"""\bcommands:register\(\s*([^\s,)]+)""", text):
+            arg = match.group(1)
+            str_m = re.fullmatch(r"""["']([^"']+)["']""", arg)
+            if str_m:
+                literal_commands.add("/" + str_m.group(1).lstrip("/"))
+            else:
+                has_dynamic_commands = True
+        for match in re.finditer(r"""\btools:register\(\s*([^\s,)]+)""", text):
+            arg = match.group(1)
+            str_m = re.fullmatch(r"""["']([^"']+)["']""", arg)
+            if str_m:
+                literal_tools.add(str_m.group(1))
+            else:
+                has_dynamic_tools = True
+
+    all_impl_services = init_services | registered_services
+    missing_services = sorted(all_impl_services - declared_services)
+    assert not missing_services, (
+        f"{manifest_path}: [provides].services missing provided/registered services {missing_services}"
+    )
+    stale_services = sorted(declared_services - all_impl_services)
+    assert not stale_services, (
+        f"{manifest_path}: [provides].services lists unprovided services {stale_services}"
+    )
+    stale_contracts = sorted(set(contracts.keys()) - declared_services)
+    assert not stale_contracts, (
+        f"{manifest_path}: [provides].services missing contracted services {stale_contracts}"
+    )
+
+    missing_commands = sorted(literal_commands - declared_commands)
+    assert not missing_commands, (
+        f"{manifest_path}: [provides].commands missing registered commands {missing_commands}"
+    )
+    if not has_dynamic_commands:
+        stale_commands = sorted(declared_commands - literal_commands)
+        assert not stale_commands, (
+            f"{manifest_path}: [provides].commands lists unregistered commands {stale_commands}"
+        )
+    elif declared_commands and not literal_commands:
+        pass
+
+    missing_tools = sorted(literal_tools - declared_tools)
+    assert not missing_tools, (
+        f"{manifest_path}: [provides].tools missing registered tools {missing_tools}"
+    )
+    if dynamic_tool_default is not None:
+        assert dynamic_tool_default in declared_tools, (
+            f"{manifest_path}: [provides].tools missing configured tool_name default {dynamic_tool_default!r}"
+        )
+    if declared_tools and not literal_tools and not has_dynamic_tools:
+        raise AssertionError(
+            f"{manifest_path}: [provides].tools declares {sorted(declared_tools)} without any tools:register() call"
+        )
+    if not has_dynamic_tools:
+        stale_tools = sorted(declared_tools - literal_tools)
+        assert not stale_tools, (
+            f"{manifest_path}: [provides].tools lists unregistered tools {stale_tools}"
+        )
+
+    panels = (data.get("web") or {}).get("panels") or []
+    for idx, panel in enumerate(panels):
+        for ridx, req in enumerate(panel.get("requires_services") or []):
+            svc = req.get("service")
+            pctx = f"{manifest_path}: web.panels[{idx}].requires_services[{ridx}]"
+            assert svc in declared_services, (
+                f"{pctx}: service {svc!r} is missing from [provides].services"
+            )
+            if init_text:
+                assert svc in contracts, (
+                    f"{pctx}: service {svc!r} has no declared contract in init.lua"
+                )
+                contract_methods = contracts[svc]
+                wanted = sorted(
+                    set(req.get("methods") or []) | set(req.get("optional_methods") or [])
+                )
+                missing_methods = [m for m in wanted if m not in contract_methods]
+                assert not missing_methods, (
+                    f"{pctx}: methods {missing_methods} missing from init.lua contracts.{svc}.methods"
+                )
 
 
 def check_plugin_hooks(plugin_dir: pathlib.Path, data: dict) -> None:

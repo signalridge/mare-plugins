@@ -2177,4 +2177,115 @@ describe("goal", function()
 		expect.eq(r3.status, "rejected")
 		expect.eq(r3.error, "input resume rejected")
 	end)
+
+	it(
+		"disambiguates model journal_revision from goal.ref.revision across get_goal -> journal advance -> update_goal",
+		function()
+			info = { session_id = "rev-session", session_epoch = "rev-epoch" }
+			ctx.agent = {
+				get = function()
+					return { busy = true, turn_id = "rev-turn", queued = 0 }
+				end,
+				steer = function() end,
+				register_activity = function() end,
+			}
+			if not mare.exec then
+				mare.exec = {}
+			end
+			mare.exec.current = function()
+				return true
+			end
+			local tools, sections, provided = {}, {}, nil
+			ctx.tools = {
+				register = function(_, name, spec)
+					tools[name] = spec
+				end,
+			}
+			ctx.commands = {
+				register = function() end,
+			}
+			ctx.context = {
+				invalidate = function() end,
+				section = function(_, sec)
+					sections[sec.name] = sec
+				end,
+			}
+			ctx.provide = function(_, name, svc)
+				if name == "goals" then
+					provided = svc
+				end
+			end
+
+			local st = state_factory(ctx)
+			st.restore()
+			local pol = policy_mod.render(3)
+			local rt = runtime_factory(ctx, st, queue_factory(), pol, {
+				default_max_rounds = 256,
+				blocked_after_consecutive_rounds = 3,
+			})
+			interface_factory(ctx, st, rt, pol)
+			service_factory(ctx, st, rt)
+
+			mare.crypto.random_hex = function()
+				return "rev-goal-1"
+			end
+
+			expect.match(tools.get_goal.description, "goal%.ref%.revision")
+			expect.match(tools.update_goal.parameters.properties.goal_id.description, "goal%.ref%.goal_id")
+			expect.match(tools.update_goal.parameters.properties.revision.description, "goal%.ref%.revision")
+			expect.match(pol.update, "goal%.ref%.revision")
+
+			local created = tools.create_goal.execute({ objective = "sequential revision test", token_budget = 1000 })
+			expect.falsy(created.is_error)
+			expect.eq(created.details.revision, nil)
+			expect.eq(created.details.journal_revision, 1)
+			expect.eq(created.details.goal.ref.goal_id, "rev-goal-1")
+			expect.eq(created.details.goal.ref.revision, 1)
+			expect.eq(provided.get().revision, 1)
+
+			local sec_json = sections["goal:state"].text():match("Current goal data .-\n(.+)$")
+			local sec_view = mare.json.decode(sec_json)
+			expect.eq(sec_view.revision, nil)
+			expect.eq(sec_view.journal_revision, 1)
+
+			local initial_get = tools.get_goal.execute({})
+			expect.falsy(initial_get.is_error)
+			expect.eq(initial_get.details.journal_revision, 1)
+			expect.eq(initial_get.details.goal.ref.revision, 1)
+
+			-- Advance store journal revision via usage accounting without advancing goal.ref.revision.
+			rt.start({ turn_id = "rev-turn-1", source = "human" })
+			rt.enter_request({ request_id = "rev-req-1" })
+			rt.usage({
+				purpose = "agent",
+				request_id = "rev-req-1",
+				usage = { input = 50, output = 10, cache_read = 0, cache_write = 0 },
+			})
+
+			local after_get = tools.get_goal.execute({})
+			expect.falsy(after_get.is_error)
+			expect.eq(after_get.details.revision, nil)
+			expect.truthy(after_get.details.journal_revision > after_get.details.goal.ref.revision)
+			expect.eq(provided.get().revision, after_get.details.journal_revision)
+
+			local stale_try = tools.update_goal.execute({
+				status = "complete",
+				goal_id = after_get.details.goal.ref.goal_id,
+				revision = after_get.details.journal_revision,
+			})
+			expect.truthy(stale_try.is_error)
+			expect.match(stale_try.content, "goal%.ref%.revision")
+
+			local good_try = tools.update_goal.execute({
+				status = "complete",
+				goal_id = after_get.details.goal.ref.goal_id,
+				revision = after_get.details.goal.ref.revision,
+			})
+			expect.falsy(good_try.is_error)
+			expect.eq(good_try.details.goal.status, "complete")
+			expect.eq(good_try.details.goal.ref.revision, 2)
+			expect.eq(good_try.details.revision, nil)
+			expect.truthy(good_try.details.journal_revision >= 3)
+		end
+	)
 end)

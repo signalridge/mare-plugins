@@ -873,4 +873,36 @@ setTimeout(() => {
 		expect.eq(sig_out.exitedCode, 143)
 		expect.eq(#sig_out.remaining, 0)
 	end)
+
+	it("passes caller-observed opts.owner into session:add_record even on ephemeral sessions (#78)", function()
+		env = H.make_env()
+		local seen_opts = {}
+		local eph_info = {
+			session_id = "eph-m1",
+			session_epoch = "ep-9",
+			readonly = false,
+			unstable = false,
+			ephemeral = true,
+		}
+		env.ctx.session.info = function()
+			return eph_info
+		end
+		env.ctx.session.identity = function()
+			return "owner:eph-m1:ep-9"
+		end
+		env.ctx.session.add_record = function(self, kind, data, sopts)
+			seen_opts[#seen_opts + 1] = { kind = kind, opts = sopts }
+			assert(sopts and sopts.owner == self:identity(), "expected opts.owner on add_record")
+			return { durable = false }
+		end
+		H.apply_plugin(env)
+
+		local tool_res = env.tools.mermaid.execute({ source = "graph TD\nE1-->E2" }, { cancel = mare.task.token() })
+		expect.truthy(tool_res.details and tool_res.details.artifact, tool_res.content)
+		expect.eq(#seen_opts, 1)
+		expect.eq(seen_opts[1].kind, "mermaid/artifact")
+		expect.eq(seen_opts[1].opts.persist, false)
+		expect.eq(seen_opts[1].opts.sync, false)
+		expect.eq(seen_opts[1].opts.owner, "owner:eph-m1:ep-9")
+	end)
 end)

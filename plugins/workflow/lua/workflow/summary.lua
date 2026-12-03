@@ -120,7 +120,9 @@ function M.render_run(run, expanded)
 	end
 
 	if run.error then
-		nodes[#nodes + 1] = mare.ui.Line({ mare.ui.Span("  error: " .. panel.clean_text(run.error)):hl("MareError") })
+		local vm_mod = require("workflow.vm")
+		local clean = vm_mod.clean_error and vm_mod.clean_error(run.error) or tostring(run.error)
+		nodes[#nodes + 1] = mare.ui.Line({ mare.ui.Span("  error: " .. panel.clean_text(clean)):hl("MareError") })
 	end
 	return mare.ui.Lines(nodes)
 end

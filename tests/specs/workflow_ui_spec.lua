@@ -779,4 +779,25 @@ describe("workflow ui", function()
 		sum_inst.rebuild()
 		expect.eq(#sum_inst.list(), 0)
 	end)
+
+	it("strips legacy stack tracebacks from run.error in summary cards (#75)", function()
+		local cfg = config.normalize()
+		local node = summary.render_run({
+			run_id = "wf-tb-card",
+			name = "tb-card",
+			status = "failed",
+			total = 1,
+			completed = 0,
+			failed = 1,
+			cancelled = 0,
+			error = "runtime error: __WF_FATAL__:budget exceeded\nstack traceback:\n\tworkflow:10: in main chunk",
+			agents = {},
+			phase_order = {},
+			phases = {},
+		}, cfg)
+		local encoded = mare.json.encode(node)
+		expect.match(encoded, "budget exceeded")
+		expect.falsy(encoded:find("stack traceback", 1, true))
+		expect.falsy(encoded:find("__WF_FATAL__", 1, true))
+	end)
 end)

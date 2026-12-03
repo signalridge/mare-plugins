@@ -1,4 +1,5 @@
 -- Tool cards consume only public safe-text/structured results; raw PTY bytes never reach UI.
+local Config = require("terminal.config")
 local COMPACT_PREVIEW_LINES = 8
 local COMPACT_ERROR_LINES = 4
 
@@ -34,7 +35,9 @@ return function(name, args, result, expanded)
 		return mare.ui.Spinner(name .. " · " .. (args.session_id or args.name or args.type or "opening"))
 	end
 	if result.is_error or result.cancelled then
-		local msg = trim_trailing_newlines(tostring(result.content or "cancelled"))
+		local raw = result.content or "cancelled"
+		local clean = Config.clean_error(raw)
+		local msg = trim_trailing_newlines(clean)
 		local node = mare.ui.Paragraph(mare.ui.Line({ mare.ui.Span(name .. " failed: ", "error"), msg }))
 		return expanded and node or mare.ui.Clip(node, COMPACT_ERROR_LINES, false)
 	end

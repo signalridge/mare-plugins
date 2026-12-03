@@ -57,6 +57,15 @@ return {
 		local state = { todos = nil, collapsed = true }
 		local pending_clear
 		local last_owner
+		local function read_owner()
+			if ctx.session and require("mare_lib").callable(ctx.session.identity) then
+				local ok_id, tok = pcall(ctx.session.identity, ctx.session)
+				if ok_id and type(tok) == "string" and tok ~= "" then
+					return tok
+				end
+			end
+			return nil
+		end
 		local function changed(value, explanation)
 			state.todos, state.explanation = value, explanation
 			ctx.context:invalidate()
@@ -64,6 +73,7 @@ return {
 		end
 		local function write(value, explanation, cancel)
 			local info = ctx.session:info()
+			local owner = read_owner()
 			if mare.mode == "child" then
 				return nil,
 					"todo_write requires an owning agent session; child session storage is unavailable",
@@ -76,12 +86,16 @@ return {
 			if cancel and cancel:is_cancelled() then
 				return nil, "todo update cancelled before saving", true, "cancelled"
 			end
+			local rec_opts = { persist = true }
+			if owner ~= nil then
+				rec_opts.owner = owner
+			end
 			local ok, saved, err = pcall(
 				ctx.session.add_record,
 				ctx.session,
 				"todo/write",
 				{ version = 1, todos = value, explanation = explanation, reset = value == nil or nil },
-				{ persist = true }
+				rec_opts
 			)
 			if not ok or not saved then
 				local detail = not ok and (require("mare_lib").error_message(saved) or saved)
@@ -89,21 +103,30 @@ return {
 				return nil, "todo could not be saved: " .. tostring(detail), nil, "persist_failed"
 			end
 			local after = ctx.session:info()
-			if after.session_epoch ~= info.session_epoch then
+			local after_owner = read_owner()
+			if (owner ~= nil and after_owner ~= owner) or after.session_epoch ~= info.session_epoch then
 				return nil, "session changed while saving todos", nil, "stale_session"
 			end
-			last_owner = { id = after.session_id, epoch = after.session_epoch }
+			last_owner = { id = after.session_id, epoch = after.session_epoch, owner = after_owner or owner }
 			-- A committed snapshot remains committed even if cancellation arrives afterward.
 			changed(value, explanation)
 			return true
 		end
 		local function restore()
 			local info = ctx.session:info()
+			local owner = read_owner()
 			local same_session = last_owner ~= nil
-				and last_owner.id == info.session_id
-				and last_owner.epoch == info.session_epoch
+				and (
+					(last_owner.owner ~= nil and owner ~= nil and last_owner.owner == owner)
+					or (
+						(last_owner.owner == nil or owner == nil)
+						and last_owner.id == info.session_id
+						and last_owner.epoch == info.session_epoch
+					)
+				)
 			local ok, value, explanation = pcall(function()
-				local records, rec_err = require("mare_lib").all_records(ctx.session, "todo/write")
+				local records, rec_err =
+					require("mare_lib").all_records(ctx.session, "todo/write", owner and { owner = owner } or nil)
 				if type(records) ~= "table" then
 					error(require("mare_lib").error_message(rec_err) or rec_err or "todo history unavailable", 0)
 				end
@@ -129,13 +152,13 @@ return {
 				mare.log("warn", "todo restore failed: " .. tostring(detail))
 				if not same_session then
 					pending_clear = nil
-					last_owner = { id = info.session_id, epoch = info.session_epoch }
+					last_owner = { id = info.session_id, epoch = info.session_epoch, owner = owner }
 					changed(nil, nil)
 				end
 				return
 			end
 			pending_clear = nil
-			last_owner = { id = info.session_id, epoch = info.session_epoch }
+			last_owner = { id = info.session_id, epoch = info.session_epoch, owner = owner }
 			changed(value, explanation)
 		end
 		local function todo_write_description()

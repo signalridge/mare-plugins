@@ -12,6 +12,33 @@ end
 local CONTENT_TRUNCATION_SUFFIX = "\n[script output truncated to this call's budget]"
 local ERROR_TRUNCATION_SUFFIX = "\n[error truncated to this call's budget]"
 
+local function clean_error(err)
+	if type(err) ~= "string" then
+		return ""
+	end
+	local text = err
+	while true do
+		local prev = text
+		while text:sub(1, 15) == "runtime error: " do
+			text = text:sub(16)
+		end
+		text = text:gsub("\r?\nstack traceback:.*$", "")
+		text = text:gsub("^%s*stack traceback:.*$", "")
+		local stripped = text:gsub('^%s*%[string "[^"]*"%]:%d+:%s*', "")
+		if stripped == text then
+			stripped = text:gsub("^%s*@?%a:[^:\r\n]-%.lua:%d+:%s*", "")
+		end
+		if stripped == text then
+			stripped = text:gsub("^%s*@?[^:\r\n]-%.lua:%d+:%s*", "")
+		end
+		text = stripped:match("^%s*(.-)%s*$") or ""
+		if text == prev or text == "" then
+			break
+		end
+	end
+	return text
+end
+
 local function cut_bytes(text, limit)
 	if limit <= 0 or text == "" then
 		return ""
@@ -84,12 +111,13 @@ return function(cell, max_output_tokens)
 		or cell.status == "cancelled" and "Script terminated"
 		or "Script failed"
 	local max_bytes = type(max_output_tokens) == "number" and math.max(0, math.floor(max_output_tokens * 4)) or 40000
-	local has_error = type(cell.error) == "string" and cell.error ~= ""
+	local cleaned_err = type(cell.error) == "string" and clean_error(cell.error) or nil
+	local has_error = type(cleaned_err) == "string" and cleaned_err ~= ""
 	local stop_unconfirmed = cell.stop_unconfirmed == true
-	local unconfirmed_msg = stop_unconfirmed and (has_error and cell.error or "Script stop is unconfirmed") or nil
+	local unconfirmed_msg = stop_unconfirmed and (has_error and cleaned_err or "Script stop is unconfirmed") or nil
 
 	-- When an error is present under a tiny budget, never let the generic status label starve the error.
-	if has_error and max_bytes < #label + math.min(#cell.error, 8) then
+	if has_error and max_bytes < #label + math.min(#cleaned_err, 8) then
 		label = ""
 	elseif #label > max_bytes then
 		label = cut_bytes(label, max_bytes)
@@ -106,7 +134,7 @@ return function(cell, max_output_tokens)
 		if error_cap > remaining then
 			error_cap = remaining
 		end
-		bounded_err = bound_error(cell.error, error_cap)
+		bounded_err = bound_error(cleaned_err, error_cap)
 		remaining = math.max(0, remaining - #bounded_err)
 	end
 
@@ -121,7 +149,7 @@ return function(cell, max_output_tokens)
 	if
 		bounded_err
 		and bounded_err ~= ""
-		and not contains_text(kept_blocks, cell.error)
+		and not contains_text(kept_blocks, cleaned_err)
 		and not contains_text(kept_blocks, bounded_err)
 	then
 		content[#content + 1] = { type = "text", text = bounded_err }
@@ -130,5 +158,13 @@ return function(cell, max_output_tokens)
 	if is_error == nil then
 		is_error = cell.status == "failed" or cell.status == "cancelled" or has_error
 	end
-	return { content = content, is_error = is_error, details = cell }
+	local details = cell
+	if cleaned_err ~= cell.error then
+		details = {}
+		for k, v in pairs(cell) do
+			details[k] = v
+		end
+		details.error = cleaned_err ~= "" and cleaned_err or nil
+	end
+	return { content = content, is_error = is_error, details = details }
 end

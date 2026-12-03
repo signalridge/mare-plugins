@@ -1,5 +1,5 @@
 local function fail_result(msg, code)
-	return { content = tostring(msg), is_error = true, error_code = code }
+	return { content = require("team.board").clean_error(msg), is_error = true, error_code = code }
 end
 
 local function ok_result(val)
@@ -515,7 +515,7 @@ return {
 
 		local function unwrap_or_fail(res, err, code)
 			if not res then
-				lib.fail(code or "team.invalid_task", tostring(err))
+				lib.fail(code or "team.invalid_task", require("team.board").clean_error(err))
 			end
 			return res
 		end

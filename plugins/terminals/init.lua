@@ -680,10 +680,14 @@ return {
 						return result(value)
 					end
 					if type(value) == "table" and value.cancelled then
-						return { content = tostring(value.message), is_error = true, cancelled = true }
+						return {
+							content = require("terminal.config").clean_error(value.message),
+							is_error = true,
+							cancelled = true,
+						}
 					end
 					return {
-						content = tostring(value),
+						content = require("terminal.config").clean_error(value),
 						is_error = true,
 						cancelled = tool and tool.cancel and tool.cancel:is_cancelled() or nil,
 					}
