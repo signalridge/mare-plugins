@@ -478,9 +478,7 @@ local function classify_wait_outcome(wait_ok, res)
 		if msg == "" then
 			msg = tostring(raw)
 		end
-		local code = type(mare_lib.error_code) == "function" and mare_lib.error_code(res) or nil
 		local is_cancelled = (type(res) == "table" and (res.code == "cancelled" or res.error_kind == "cancelled"))
-			or code == "cancelled"
 			or msg == "cancelled"
 		local st = is_cancelled and "cancelled" or "failed"
 		return { ok = false, status = st, error = msg }
