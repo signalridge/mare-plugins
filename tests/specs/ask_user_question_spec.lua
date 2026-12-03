@@ -63,13 +63,16 @@ describe("ask_user_question", function()
 				return nil, step.reason
 			end
 			if step.index then
-				return step.index
+				return step.index, step.tab
 			end
-			for i, row in ipairs(opts.items) do
+			local active_tab = step.tab or opts.tab or 1
+			local rows = (opts.tabs and opts.tabs[active_tab] and opts.tabs[active_tab].items) or opts.items or {}
+			for i, row in ipairs(rows) do
 				local label = type(row) == "string" and row or row.label
 				if label:find(step.label, 1, true) then
 					expect.falsy(type(row) ~= "string" and row.disabled, "clicked disabled row: " .. label)
-					return i
+					expect.falsy(type(row) ~= "string" and row.header, "clicked header row: " .. label)
+					return i, opts.tabs and active_tab or nil
 				end
 			end
 			error("missing row " .. tostring(step.label))
@@ -305,9 +308,11 @@ describe("ask_user_question", function()
 		select_fn = function(opts)
 			step = step + 1
 			if step == 1 then
-				return 1
+				expect.truthy(opts.tabs and #opts.tabs == 2)
+				return 2, 1
 			end
-			expect.eq(opts.title, "Review questions")
+			expect.eq(opts.tab, 2)
+			expect.eq(opts.tabs[2].name, "Review")
 			ui_responders = false
 			return nil
 		end
@@ -331,7 +336,8 @@ describe("ask_user_question", function()
 			{
 				label = "Alpha",
 				check = function(opts)
-					for _, row in ipairs(opts.items) do
+					local active_rows = opts.tabs and opts.tabs[opts.tab].items or opts.items
+					for _, row in ipairs(active_rows) do
 						if row.label == "Done" then
 							expect.truthy(row.disabled)
 						end
@@ -442,9 +448,10 @@ describe("ask_user_question", function()
 			{
 				label = "Submit answers",
 				check = function(opts)
-					expect.eq(opts.title, "Review questions")
-					expect.truthy(opts.items[1].detail:find("Beta", 1, true))
-					expect.truthy(opts.items[1].detail:find("restored", 1, true))
+					expect.eq(opts.tab, 2)
+					expect.eq(opts.tabs[opts.tab].name, "Review")
+					expect.truthy(opts.tabs[opts.tab].items[1].detail:find("Beta", 1, true))
+					expect.truthy(opts.tabs[opts.tab].items[1].detail:find("restored", 1, true))
 				end,
 			},
 		}, { execution_id = "exec-resume" })
@@ -457,8 +464,11 @@ describe("ask_user_question", function()
 			{
 				label = "Alpha",
 				check = function(opts)
-					expect.eq(opts.title, "1/1 Target")
-					expect.match(opts.items[2].label, "^%[ %] Beta")
+					expect.eq(opts.tab, 1)
+					expect.truthy(opts.tabs[1].name:find("Target", 1, true))
+					expect.eq(opts.tabs[1].items[1].header, true)
+					expect.eq(opts.tabs[1].items[1].label, "Which target?")
+					expect.match(opts.tabs[1].items[3].label, "^%[ %] Beta")
 				end,
 			},
 			{ label = "Submit answers" },
@@ -483,9 +493,10 @@ describe("ask_user_question", function()
 			{
 				label = "Alpha",
 				check = function(opts)
-					expect.eq(opts.title, "1/1 Target")
-					expect.match(opts.items[1].label, "^%[ %] Alpha")
-					expect.match(opts.items[2].label, "^%[ %] Beta")
+					expect.eq(opts.tab, 1)
+					expect.truthy(opts.tabs[1].name:find("Target", 1, true))
+					expect.match(opts.tabs[1].items[2].label, "^%[ %] Alpha")
+					expect.match(opts.tabs[1].items[3].label, "^%[ %] Beta")
 				end,
 			},
 			{ label = "Submit answers" },
@@ -510,8 +521,9 @@ describe("ask_user_question", function()
 			{
 				label = "Alpha",
 				check = function(opts)
-					expect.eq(opts.title, "1/1 Target")
-					expect.match(opts.items[2].label, "^%[ %] Beta")
+					expect.eq(opts.tab, 1)
+					expect.truthy(opts.tabs[1].name:find("Target", 1, true))
+					expect.match(opts.tabs[1].items[3].label, "^%[ %] Beta")
 				end,
 			},
 			{ label = "Submit answers" },
@@ -536,7 +548,8 @@ describe("ask_user_question", function()
 			{
 				label = "Alpha",
 				check = function(opts)
-					expect.eq(opts.title, "1/1 Target")
+					expect.eq(opts.tab, 1)
+					expect.truthy(opts.tabs[1].name:find("Target", 1, true))
 				end,
 			},
 			{ label = "Submit answers" },
@@ -719,7 +732,8 @@ describe("ask_user_question", function()
 				{
 					label = "Alpha",
 					check = function(opts)
-						for _, row in ipairs(opts.items) do
+						local active_rows = opts.tabs and opts.tabs[opts.tab].items or opts.items
+						for _, row in ipairs(active_rows) do
 							if row.label == "Done" then
 								expect.falsy(row.disabled)
 							end
@@ -729,7 +743,8 @@ describe("ask_user_question", function()
 				{
 					label = "Beta",
 					check = function(opts)
-						for _, row in ipairs(opts.items) do
+						local active_rows = opts.tabs and opts.tabs[opts.tab].items or opts.items
+						for _, row in ipairs(active_rows) do
 							if row.label == "Done" then
 								expect.truthy(row.disabled)
 							end
@@ -813,6 +828,93 @@ describe("ask_user_question", function()
 			rt_stale:save(stale_lease, "exec-stale", { q_stale }, { position = 1, drafts = {} }, false)
 			expect.eq(#stored_records, before_stale)
 			expect.truthy(stale_lease.token:is_cancelled())
+		end
+	)
+
+	it(
+		"renders questions + Review as ui.select tabs, preserves drafts across tab switches, and enforces answering all (#82)",
+		function()
+			local q1 = base_q({ id = "q1", header = "Scope", question = "Single select question?" })
+			local q2 = base_q({
+				id = "q2",
+				header = "Features",
+				question = "Multi select question?",
+				multi_select = true,
+			})
+			local q3 = base_q({
+				id = "q3",
+				header = "PreviewQ",
+				question = "Preview question?",
+				options = {
+					{ label = "Alpha", description = "With preview", preview = "line1\nline2" },
+					{ label = "Beta", description = "Plain" },
+				},
+			})
+
+			local res = run_tool({ q1, q2, q3 }, {
+				-- Starts on tab 1; user switches straight to tab 3 (PreviewQ) via →/Tab and selects Alpha
+				{
+					tab = 3,
+					label = "Alpha",
+					check = function(opts)
+						expect.eq(opts.tab, 1)
+						expect.truthy(opts.tabs and #opts.tabs == 4)
+						expect.eq(opts.tabs[4].name, "Review")
+						-- No Previous question / Review questions navigation clutter rows
+						for t = 1, 3 do
+							for _, row in ipairs(opts.tabs[t].items) do
+								local lbl = type(row) == "string" and row or row.label
+								expect.falsy(lbl == "Previous question")
+								expect.falsy(lbl == "Review questions")
+							end
+						end
+						-- Question 3 option preserves preview node
+						expect.truthy(opts.tabs[3].items[2].preview)
+					end,
+				},
+				-- Advances to Review (tab 4), but Q1 & Q2 are still unanswered -> Submit answers must be disabled;
+				-- user switches back to tab 2 (Features multi_select) and toggles Alpha
+				{
+					tab = 2,
+					label = "Alpha",
+					check = function(opts)
+						expect.eq(opts.tab, 4)
+						local review_rows = opts.tabs[4].items
+						expect.truthy(review_rows[4].label == "Submit answers" and review_rows[4].disabled)
+						expect.truthy(review_rows[3].detail:find("Alpha", 1, true))
+					end,
+				},
+				-- Multi-select stays on tab 2; user toggles Beta too, then switches directly to tab 1 to skip Q1
+				{ label = "Beta" },
+				{ tab = 1, label = "Skip this question" },
+				-- Back on tab 2, previously toggled Alpha and Beta survived tab switches; click Done
+				{
+					tab = 2,
+					label = "Done",
+					check = function(opts)
+						expect.match(opts.tabs[2].items[2].label, "^%[x%] Alpha")
+						expect.match(opts.tabs[2].items[3].label, "^%[x%] Beta")
+						expect.eq(opts.tabs[2].items[4].label, "Other — write an answer")
+						expect.falsy(opts.tabs[2].items[6].disabled)
+					end,
+				},
+				-- Advances to tab 3; user switches to Review (tab 4) and clicks Submit answers (now enabled)
+				{
+					tab = 4,
+					label = "Submit answers",
+					check = function(opts)
+						expect.falsy(opts.tabs[4].items[4].disabled)
+					end,
+				},
+				-- Q1 was explicitly skipped, so confirmation dialog appears
+				{ label = "Submit answers" },
+			})
+			expect.falsy(res.is_error)
+			expect.eq(#res.details.answers, 3)
+			expect.eq(#res.details.answers[1].selected, 0)
+			expect.eq(res.details.answers[2].selected[1], "Alpha")
+			expect.eq(res.details.answers[2].selected[2], "Beta")
+			expect.eq(res.details.answers[3].selected[1], "Alpha")
 		end
 	)
 end)

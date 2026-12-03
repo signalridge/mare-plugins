@@ -10,6 +10,7 @@ license = "MIT"
 tools = ["get_goal", "create_goal", "update_goal"]
 commands = ["/goal"]
 hooks = [
+    "input/transform",
     "tool/before",
     "request/build",
     "turn/started",

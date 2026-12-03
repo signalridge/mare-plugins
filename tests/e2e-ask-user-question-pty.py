@@ -53,7 +53,7 @@ def exercise(terminal):
             assert "Which displayed target?" in shown and "Recommended" in shown and "preview line two" in shown, shown
             os.write(master, b"2\n")
             shown = until(b"choose 1-")
-            assert "Review questions" in shown and "Beta" in shown and "Submit answers" in shown, shown
+            assert "Review" in shown and "Beta" in shown and "Submit answers" in shown, shown
             os.write(master, b"2\n")
         else:
             shown = until(b"Which displayed target?")
@@ -62,7 +62,7 @@ def exercise(terminal):
                 shown += until(b"Recommended")
             assert "preview" in shown, shown
             os.write(master, b"\x1b[B\r")
-            shown = until(b"Review questions")
+            shown = until(b"Review")
             if "Submit answers" not in shown:
                 shown += until(b"Submit answers")
             os.write(master, b"\r")

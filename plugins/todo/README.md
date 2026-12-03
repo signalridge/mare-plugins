@@ -1,6 +1,6 @@
 # todo
 
-Whole-list session task checklists with diff tracking, a collapsible `above-editor` progress widget, and `plan-mode` write protection.
+Whole-list session task checklists with diff tracking, a collapsible `below-editor` progress widget, and `plan-mode` write protection.
 
 ## Command
 

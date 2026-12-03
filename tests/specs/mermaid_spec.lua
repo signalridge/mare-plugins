@@ -29,7 +29,7 @@ describe("mermaid", function()
 		local cfg = H.support.default_config(plugin)
 
 		expect.eq(cfg.streaming_preview, true)
-		expect.eq(cfg.expanded_max_rows, 200)
+		expect.eq(cfg.expanded_max_rows, 40)
 		expect.eq(cfg.max_nodes, 100)
 		expect.eq(cfg.max_edges, 200)
 		expect.eq(cfg.max_heap_mb, 512)
@@ -137,7 +137,7 @@ describe("mermaid", function()
 		expect.eq(type(res2), "table")
 		expect.truthy(res2.compact and res2.expanded)
 		expect.eq(res2.compact.max_rows, 20)
-		expect.eq(res2.expanded.max_rows, 200)
+		expect.eq(res2.expanded.max_rows, 40)
 
 		-- Verify --max-old-space-size and adapter timeout/heap input
 		local run1 = env.proc_runs[1]

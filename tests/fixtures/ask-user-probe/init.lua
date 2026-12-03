@@ -42,11 +42,13 @@ return {
 						if step.nil_answer then
 							return nil
 						end
-						for i, row in ipairs(t.items) do
+						local active_tab = step.tab or t.tab or 1
+						local items = (t.tabs and t.tabs[active_tab] and t.tabs[active_tab].items) or t.items
+						for i, row in ipairs(items) do
 							local label = type(row) == "string" and row or row.label
-							if label:find(step.label, 1, true) then
+							if not row.header and label:find(step.label, 1, true) then
 								assert(type(row) == "string" or not row.disabled, "selected disabled row")
-								return i
+								return i, t.tabs and active_tab or nil
 							end
 						end
 						error("missing row: " .. tostring(step.label) .. " in " .. t.title)
@@ -64,7 +66,13 @@ return {
 					{
 						label = "B",
 						check = function(t)
-							assert(t.selected == 1 and t.items[1].preview and t.items[1].label:find("Recommended"))
+							local tab1 = t.tabs and t.tabs[t.tab or 1] or t
+							assert(
+								tab1.selected == 2
+									and tab1.items[1].header
+									and tab1.items[2].preview
+									and tab1.items[2].label:find("Recommended")
+							)
 						end,
 					},
 					{ label = "Submit answers" },
@@ -75,7 +83,8 @@ return {
 					{
 						label = "A",
 						check = function(t)
-							assert(not t.items[1].label:find("%[x%]"))
+							local tab1 = t.tabs and t.tabs[t.tab or 1] or t
+							assert(not tab1.items[2].label:find("%[x%]"))
 						end,
 					},
 					{ label = "B" },
@@ -116,9 +125,8 @@ return {
 				local q2 = { id = "second", header = "Second", question = "Second?", options = q.options }
 				r = invoke({ q, q2 }, {
 					{ label = "A" },
-					{ label = "Previous question" },
-					{ label = "B" },
-					{ label = "Skip this question" },
+					{ tab = 1, label = "B" },
+					{ tab = 2, label = "Skip this question" },
 					{ label = "Submit answers" },
 					{ label = "Submit answers" },
 				})

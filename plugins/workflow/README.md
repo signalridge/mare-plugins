@@ -1,6 +1,6 @@
 # workflow
 
-Deterministic Lua multi-agent workflow orchestration running inside a bounded `mare.sandbox` VM, with a live `above-editor` progress panel, optional background job tracking, and durable session records.
+Deterministic Lua multi-agent workflow orchestration running inside a bounded `mare.sandbox` VM, integrated with the core `tasks` dock (`kind = "workflow"` runs and phase-grouped members), optional background job tracking, and durable session records.
 
 ## Activation and command
 
@@ -54,7 +54,7 @@ return { count = reviews.n, reviews = reviews, errors = errors }
 
 ## Live panel, events, and session records
 
-- **Progress panel**: foreground runs render an `above-editor` widget (`workflow`) with spinner, progress bar, per-phase grouping, and automatic compaction when terminal height is tight. Registering a `workflow/panel` UI renderer overrides the default layout.
+- **Live `tasks` dock integration**: runs register with the optional core `tasks` service (`kind = "workflow"`, phase progress, cooperative cancellation) and attach each member under `parent_id = run_id` with `phase`, `subagent_id` binding, live tool progress, and per-member cancellation.
 - **Service (`workflows`, `expose = "both"`, `access = "peer"`)**: `workflows:tool_name()` (`host` scope) returns the active registered workflow tool name captured at plugin startup/reload (never an un-reloaded `plugins.workflow.tool_name` option update); `workflows:snapshot()` and `workflows:inspect(run_id)` (`session` scope) return detached read-only run/phase/agent projections for the Web Panel (`panel_id = "runs"`, `slot = "inspector"`, `scope = "session"`).
 - **Durable history**: on writable non-ephemeral parent sessions, the engine writes serialized monotonic records (`workflow/run-start`, `workflow/agent-start`, `workflow/agent-end`, `workflow/run-end`) and registers a `workflow/run-start` entry renderer so `/resume` reconstructs run summaries (marking unfinished runs `interrupted`). Switching sessions cancels active runs for the previous session.
 - **Bus events**: emits `workflow/changed`, `workflow/started`, `workflow/phase`, `workflow/log`, `workflow/agent-started`, `workflow/agent-completed`, and `workflow/completed` on `ctx.bus` with bus listener isolation.

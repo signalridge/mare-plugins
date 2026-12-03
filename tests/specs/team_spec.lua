@@ -1994,4 +1994,110 @@ describe("team", function()
 			expect.eq(bad_ctx_records, nil)
 		end
 	)
+
+	it("places the summary widget below-editor so notifications do not cover it (#87)", function()
+		expect.eq(widgets.team.slot, "below-editor")
+	end)
+
+	it("renders team_* tool results cleanly and skips lock creation on unused sessions (#88)", function()
+		-- 1. render() formats each team_* tool cleanly without raw pretty JSON dumps
+		local sample_task = {
+			id = "t-1",
+			seq = 1,
+			title = "Wire team renderer",
+			description = "Avoid raw JSON in transcript",
+			status = "in_progress",
+			priority = "high",
+			owner = "worker-1",
+			ready = false,
+			blocked = false,
+			blocked_by = {},
+			blocks = {},
+			unresolved_blockers = {},
+			revision = 2,
+			notes = { { author = "worker-1", text = "started" } },
+			result = "done cleanly",
+		}
+		local cases = {
+			{
+				tool = tools.team_create,
+				args = { title = "Wire team renderer" },
+				val = sample_task,
+				needle = "Wire team renderer",
+			},
+			{ tool = tools.team_claim, args = { id = "t-1" }, val = sample_task, needle = "worker-1" },
+			{ tool = tools.team_update, args = { id = "t-1" }, val = sample_task, needle = "Wire team renderer" },
+			{
+				tool = tools.team_complete,
+				args = { id = "t-1" },
+				val = { task = sample_task, unblocked = { "t-2" } },
+				needle = "t-2",
+			},
+			{
+				tool = tools.team_list,
+				args = {},
+				val = {
+					tasks = { sample_task },
+					counts = {
+						total = 1,
+						pending = 0,
+						ready = 0,
+						blocked = 0,
+						in_progress = 1,
+						completed = 0,
+						cancelled = 0,
+					},
+				},
+				needle = "Wire team renderer",
+			},
+		}
+		for _, tc in ipairs(cases) do
+			expect.eq(type(tc.tool.render), "function")
+			local res = { content = mare.json.encode(tc.val, { pretty = true }), details = tc.val }
+			local compact = mare.json.encode(tc.tool.render(tc.args, res, false))
+			expect.truthy(compact:find(tc.needle, 1, true))
+			expect.falsy(compact:find('"revision"', 1, true))
+			local expanded = mare.json.encode(tc.tool.render(tc.args, res, true))
+			expect.truthy(expanded:find(tc.needle, 1, true))
+			expect.falsy(expanded:find('"revision"', 1, true))
+			expect.eq(tc.tool.render(tc.args, { content = "boom", is_error = true }, false), nil)
+		end
+
+		-- 2. restore() does not create <state>/team/<id>.json.lock when session has no mirror file & no team records
+		local store_mod = require("team.store")
+		local orig_lock = mare.lock
+		local orig_exists = mare.fs.exists
+		local orig_mkdir = mare.fs.mkdir
+		local lock_calls = 0
+		local _restore_fs <close> = setmetatable({}, {
+			__close = function()
+				mare.lock = orig_lock
+				mare.fs.exists = orig_exists
+				mare.fs.mkdir = orig_mkdir
+			end,
+		})
+		mare.lock = {
+			file = function()
+				lock_calls = lock_calls + 1
+				return { release = function() end }
+			end,
+		}
+		mare.fs.exists = function()
+			return false
+		end
+		mare.fs.mkdir = function() end
+		local st_unused = store_mod.create({}, { shared_file = true, default_lease_ms = 5000 }, {
+			session = {
+				info = function()
+					return { session_id = "s-unused", session_epoch = "ep-1", ephemeral = false, readonly = false }
+				end,
+				list_records = function()
+					return { data = {} }
+				end,
+			},
+		})
+		local ok_res = st_unused.restore()
+		expect.truthy(ok_res)
+		expect.eq(lock_calls, 0)
+	end)
 end)

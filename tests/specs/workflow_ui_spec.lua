@@ -11,8 +11,10 @@ support.preload_modules("workflow", {
 	"workflow.schema",
 	"workflow.events",
 	"workflow.records",
+	"workflow.vm",
 	"workflow.panel",
 	"workflow.summary",
+	"workflow.engine",
 })
 
 local config = require("workflow.config")
@@ -464,11 +466,10 @@ describe("workflow ui", function()
 		expect.match(mare.json.encode(styled_node), "workflow.bar_done")
 	end)
 
-	it("clears workflow widget deterministically on panel.clear and on interrupted panel.finish", function()
+	it("does not register a private above-editor workflow widget or polling timer (#81, #86)", function()
 		local widget_def = nil
 		local invalidations = 0
-		local orig_connected = mare.ui.connected
-		local orig_sleep = mare.task.sleep
+		local spawn_calls = 0
 
 		local p_ctx = {
 			inject = function(_, deps, fn)
@@ -488,6 +489,7 @@ describe("workflow ui", function()
 				end
 			end,
 			spawn = function(_, fn)
+				spawn_calls = spawn_calls + 1
 				return mare.task.spawn(fn)
 			end,
 		}
@@ -495,7 +497,7 @@ describe("workflow ui", function()
 		local p = panel.create(p_ctx, function()
 			return config.normalize({})
 		end)
-		expect.truthy(widget_def)
+		expect.eq(widget_def, nil)
 
 		local run1 = {
 			run_id = "wf-clr-1",
@@ -512,110 +514,12 @@ describe("workflow ui", function()
 			agents = {},
 		}
 		p.attach(run1)
-		expect.truthy(widget_def.render(80, 20))
-
-		-- panel.clear detaches immediately without yielding even when ui.connected() is true and sleep errors
-		mare.ui.connected = function()
-			return true
-		end
-		mare.task.sleep = function()
-			error("sleep aborted during teardown", 0)
-		end
-		expect.truthy(pcall(p.clear, run1))
-		expect.eq(widget_def.render(80, 20), nil)
-
-		-- panel.finish also clears widget reliably even if sleep fails during completion animation
-		local run2 = {
-			run_id = "wf-clr-2",
-			name = "clr-2",
-			status = "completed",
-			started_at_ms = 1000,
-			started_clock = mare.task.clock(),
-			ended_at_ms = 1100,
-			total = 1,
-			completed = 1,
-			failed = 0,
-			cancelled = 0,
-			phase_order = {},
-			phases = {},
-			agents = {},
-		}
-		p.attach(run2)
-		expect.truthy(widget_def.render(80, 20))
-		pcall(p.finish, run2)
-		expect.eq(widget_def.render(80, 20), nil)
-		expect.truthy(invalidations >= 2)
-
-		mare.ui.connected = orig_connected
-		mare.task.sleep = orig_sleep
-
-		-- panel.attach failure (e.g. ctx:spawn error) cleans up active_run and resets timer_running
-		local spawn_calls = 0
-		local fail_spawn = true
-		local attach_widget = nil
-		local a_ctx = {
-			inject = function(_, deps, fn)
-				if deps[1] == "ui" then
-					fn({
-						ui = {
-							widget = function(_, name, def)
-								if name == "workflow" then
-									attach_widget = def
-								end
-							end,
-							invalidate = function() end,
-						},
-					})
-				end
-			end,
-			spawn = function(_, fn)
-				spawn_calls = spawn_calls + 1
-				if fail_spawn then
-					error("spawn failed")
-				end
-				return mare.task.spawn(fn)
-			end,
-		}
-		local ap = panel.create(a_ctx, function()
-			return config.normalize({})
-		end)
-		local bad_run = {
-			run_id = "wf-attach-err",
-			name = "attach-err",
-			status = "running",
-			started_at_ms = 1000,
-			started_clock = mare.task.clock(),
-			total = 1,
-			completed = 0,
-			failed = 0,
-			cancelled = 0,
-			phase_order = {},
-			phases = {},
-			agents = {},
-		}
-		local ok_attach = pcall(ap.attach, bad_run)
-		expect.falsy(ok_attach)
-		expect.eq(attach_widget.render(80, 20), nil)
-
-		fail_spawn = false
-		local good_run = {
-			run_id = "wf-attach-ok",
-			name = "attach-ok",
-			status = "running",
-			started_at_ms = 1000,
-			started_clock = mare.task.clock(),
-			total = 1,
-			completed = 0,
-			failed = 0,
-			cancelled = 0,
-			phase_order = {},
-			phases = {},
-			agents = {},
-		}
-		ap.attach(good_run)
-		expect.eq(spawn_calls, 2)
-		expect.truthy(attach_widget.render(80, 20))
-		ap.clear(good_run)
+		p.invalidate()
+		p.clear(run1)
+		p.finish(run1)
+		expect.eq(widget_def, nil)
+		expect.eq(spawn_calls, 0)
+		expect.eq(invalidations, 0)
 	end)
 
 	it("renders within the row budget without formatting off-screen agent rows or rebuilding passes", function()

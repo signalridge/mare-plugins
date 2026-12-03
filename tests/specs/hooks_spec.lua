@@ -1882,4 +1882,45 @@ describe("hooks", function()
 		expect.eq(fresh_ok, false)
 		expect.truthy(fresh_err)
 	end)
+
+	it("omits internal Lua file:line prefix on non-zero exit and notes sandbox on exit 127 (#88)", function()
+		local run_mod = require("hooks.run")
+		local orig_run = mare.proc.run
+		local orig_exists = mare.fs.exists
+		local orig_stat = mare.fs.stat
+		local orig_shell = mare.proc.shell
+		local _restore <close> = setmetatable({}, {
+			__close = function()
+				mare.proc.run = orig_run
+				mare.proc.shell = orig_shell
+				mare.fs.exists = orig_exists
+				mare.fs.stat = orig_stat
+			end,
+		})
+		mare.fs.exists = function()
+			return true
+		end
+		mare.fs.stat = function()
+			return { kind = "dir" }
+		end
+		mare.proc.shell = function()
+			return { path = "/bin/sh", args = { "-c" }, transport = "argv", kind = "sh" }
+		end
+		mare.proc.run = function()
+			return { code = 127, stdout = "", stderr = "command not found", dropped = 0 }
+		end
+		local ok, err = pcall(run_mod, {
+			id = "h-127",
+			event = "PreToolUse",
+			command = "/outside/sandbox/hook.sh",
+			source = { dialect = "claude-code" },
+			timeout = 1000,
+			stderr_limit = 500,
+		}, { cwd = "/repo" }, {})
+		expect.falsy(ok)
+		local msg = tostring(err)
+		expect.falsy(msg:find("run%.lua:%d+:", 1, false), "unexpected Lua file:line prefix: " .. msg)
+		expect.truthy(msg:find("hook failed with exit code 127", 1, true))
+		expect.truthy(msg:lower():find("sandbox", 1, true), "exit 127 should mention sandbox visibility: " .. msg)
+	end)
 end)

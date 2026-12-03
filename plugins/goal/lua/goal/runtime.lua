@@ -23,9 +23,12 @@ return function(ctx, store, serial, policy, cfg)
 				return nil, "stale goal revision or session"
 			end
 			local g, r = snapshot()
-			local next, failure = fn(g)
+			local next, failure, noop = fn(g)
 			if failure then
 				return nil, failure
+			end
+			if noop then
+				return next, nil, false, nil
 			end
 			local ok, error, published = store.commit(next, r, owner)
 			if ok and on_commit then
@@ -41,6 +44,33 @@ return function(ctx, store, serial, policy, cfg)
 		return value, err, written
 	end
 	M.mutate = mutate
+	local function turn_display_summary(g)
+		local round = (g and tonumber(g.audit_rounds) or 0) + 1
+		local obj = g and type(g.objective) == "string" and (g.objective:gsub("%s+", " "):match("^%s*(.-)%s*$") or "")
+			or ""
+		if #obj > 80 then
+			obj = obj:sub(1, 77) .. "..."
+		end
+		return obj ~= "" and ("Goal turn %d: %s"):format(round, obj) or ("Goal turn %d"):format(round)
+	end
+	ctx:on("input/transform", function(msg, ev)
+		if type(msg) == "table" and msg.source == "goal" and msg.notification ~= true then
+			local out = {}
+			for k, v in pairs(msg) do
+				out[k] = v
+			end
+			out.notification = true
+			out.display_text = turn_display_summary(store.get())
+			if type(ev) == "table" and type(ev.next) == "function" then
+				return ev.next(out)
+			end
+			return out
+		end
+		if type(ev) == "table" and type(ev.next) == "function" then
+			return ev.next(msg)
+		end
+		return msg
+	end)
 	require("goal.control")(ctx, store, serial, cfg, M, mutate)
 	function M.resume_foreground(owner, input_id)
 		if not (ctx.agent and require("mare_lib").callable(ctx.agent.resume_input)) then

@@ -466,4 +466,20 @@ describe("todo", function()
 		expect.eq(#recorded_opts, 1)
 		expect.eq(recorded_opts[1].owner, "owner:eph-sess:eph-ep-1")
 	end)
+
+	it("provides concise todo_write summary and places widget below-editor clear of toasts (#87)", function()
+		expect.eq(type(tool.summary), "function")
+		expect.eq(tool.summary({ todos = {} }), "TodoWrite(clear)")
+		expect.eq(tool.summary({ todos = { { content = "First", status = "in_progress" } } }), "TodoWrite(1 item)")
+		expect.eq(
+			tool.summary({
+				todos = {
+					{ content = "First", status = "completed" },
+					{ content = "Second", status = "in_progress" },
+				},
+			}),
+			"TodoWrite(2 items)"
+		)
+		expect.eq(widget.slot, "below-editor")
+	end)
 end)

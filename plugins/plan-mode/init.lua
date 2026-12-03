@@ -275,7 +275,7 @@ return {
 				if outcome == "noop" then
 					return "Plan mode is already inactive."
 				end
-				return ("Plan mode off (%s). Tool permissions apply independently."):format(mode_tag()) .. ephemeral
+				return "Plan mode off. Tool permissions apply independently." .. ephemeral
 			end
 			if outcome == "queued" then
 				return "Entering plan mode (applies from the next step). Use /plan off to leave."
@@ -316,8 +316,7 @@ return {
 						or ""
 					mare.ui.notify(
 						"Plan mode "
-							.. (view.active and "on" or "off")
-							.. (" (%s)"):format(mode_tag())
+							.. (view.active and ("on (%s)"):format(mode_tag()) or "off")
 							.. (view.unconfirmed and "; save pending" or view.pending ~= nil and "; change queued" or "")
 							.. fault_suffix
 							.. (summary and ("; " .. summary) or "")

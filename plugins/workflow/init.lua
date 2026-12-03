@@ -260,7 +260,7 @@ return {
 		local summary_mod = require("workflow.summary")
 		local engine_mod = require("workflow.engine")
 		local lib = require("mare_lib")
-		local svc = lib.followers(ctx, { "session", "context", "jobs", "commands", "ui", "subagent" })
+		local svc = lib.followers(ctx, { "session", "context", "jobs", "commands", "ui", "subagent", "tasks" })
 		local cfg = config.normalize(raw_cfg)
 		local enabled = config.load_enabled(cfg)
 

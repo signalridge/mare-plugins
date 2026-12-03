@@ -234,6 +234,30 @@ describe("secrets plugin", function()
 		commands.secrets.run("list")
 		expect.truthy(notices[#notices].msg:find("CMD_SECRET:", 1, true))
 		expect.truthy(notices[#notices].msg:find("SAVED_SECRET:", 1, true))
+		local first_line = notices[#notices].msg:match("^[^\n]*") or ""
+		expect.truthy(#first_line <= 60)
+
+		-- Interactive UI uses overlay so long lists are never hidden inside a 5-row toast (#87).
+		local orig_connected = mare.ui.connected
+		local orig_overlay = mare.ui.overlay
+		local overlays = {}
+		local _restore_ov <close> = setmetatable({}, {
+			__close = function()
+				mare.ui.connected = orig_connected
+				mare.ui.overlay = orig_overlay
+			end,
+		})
+		mare.ui.connected = function()
+			return true
+		end
+		mare.ui.overlay = function(title, node)
+			overlays[#overlays + 1] = { title = title, json = mare.json.encode(node) }
+		end
+		commands.secrets.run("list")
+		expect.eq(#overlays, 1)
+		expect.truthy(overlays[1].title:find("secrets", 1, true))
+		expect.truthy(overlays[1].json:find("CMD_SECRET:", 1, true))
+		expect.truthy(overlays[1].json:find("SAVED_SECRET:", 1, true))
 
 		commands.secrets.run("remove CMD_SECRET")
 		expect.eq(notices[#notices].msg, "Registration revoked")

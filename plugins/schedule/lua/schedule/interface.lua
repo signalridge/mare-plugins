@@ -1,4 +1,34 @@
 local policy = require("schedule.policy")
+
+local function format_relative(delta_ms)
+	if delta_ms <= 0 then
+		return "due now"
+	end
+	local total_sec = math.floor(delta_ms / 1000)
+	if total_sec < 60 then
+		return ("in %ds"):format(total_sec)
+	end
+	local mins = math.floor(total_sec / 60)
+	if mins < 60 then
+		return ("in %dm"):format(mins)
+	end
+	local hours = math.floor(mins / 60)
+	if hours < 48 then
+		return ("in %dh%02dm"):format(hours, mins % 60)
+	end
+	local days = math.floor(hours / 24)
+	return ("in %dd%02dh"):format(days, hours % 24)
+end
+
+local function format_timestamp(ms, now)
+	if type(ms) ~= "number" or ms ~= ms then
+		return "none"
+	end
+	local secs = math.floor(ms / 1000)
+	local clock_str = os.date("%Y-%m-%d %H:%M:%S", secs)
+	return ("%s (%s)"):format(tostring(clock_str), format_relative(ms - now))
+end
+
 return function(ctx, scheduler)
 	local function notify(text, level)
 		mare.ui.notify(text, level or "info")
@@ -9,6 +39,7 @@ return function(ctx, scheduler)
 		run = function(raw)
 			local args = raw:match("^%s*(.-)%s*$")
 			if args == "list" then
+				local now = mare.task.now()
 				local lines = {}
 				for _, task in ipairs(scheduler.list()) do
 					lines[#lines + 1] = string.format(
@@ -18,8 +49,8 @@ return function(ctx, scheduler)
 						task.status,
 						task.effective_delay,
 						task.delay_reason,
-						tostring(task.next_due or "none"),
-						task.expires_at,
+						format_timestamp(task.next_due, now),
+						format_timestamp(task.expires_at, now),
 						tostring(task.pending),
 						task.error and "; " .. task.error or ""
 					)

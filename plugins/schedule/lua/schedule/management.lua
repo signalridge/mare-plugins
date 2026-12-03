@@ -1,5 +1,12 @@
 -- Schedule model management tools; CLI is a Mare UI adapter.
 return function(ctx, domain, engine)
+	local function call_domain(method, args, opts)
+		local by_actor = engine and (method == "create" or method == "edit") and engine[method .. "_by"]
+		if by_actor then
+			return by_actor(ctx.session:info().session_id, args, opts)
+		end
+		return domain[method](nil, nil, args, opts)
+	end
 	local function invoke(method, args, tctx)
 		if mare.agent_id then
 			return {
@@ -11,13 +18,7 @@ return function(ctx, domain, engine)
 			}
 		end
 		local opts = tctx and { cancel = tctx.cancel }
-		local by_actor = engine and (method == "create" or method == "edit") and engine[method .. "_by"]
-		local result, err
-		if by_actor then
-			result, err = by_actor(ctx.session:info().session_id, args, opts)
-		else
-			result, err = domain[method](nil, nil, args, opts)
-		end
+		local result, err = call_domain(method, args, opts)
 		return { content = mare.json.encode(result or err), is_error = result == nil }
 	end
 	local function destination(choice)
@@ -146,7 +147,7 @@ return function(ctx, domain, engine)
 				end
 				args = decoded
 			end
-			local result, err = domain[method](nil, nil, args)
+			local result, err = call_domain(method, args)
 			mare.ui.notify(
 				result
 						and "Definition/history data (inbox receipt is not execution completion):\n" .. mare.json.encode(

@@ -805,59 +805,73 @@ function M.create(ctx, cfg, svc, on_change)
 						S.journal_flushed_seq = candidate_flushed_seq
 					end
 				else
-					local reconciled = false
-					local stage2_board = candidate_board
-					local stage2_flushed = candidate_flushed_seq
-					local lock_ok, lerr = with_file_lock(mirror_path, nil, function()
-						local ops, ok_rec, r_err, _, had_doc, disk_seq, doc_flushed, working, flushed =
-							reconcile_locked(
-								mirror_path,
-								mirror_sid,
-								info,
-								candidate_board,
-								candidate_flushed_seq,
-								owner_token
-							)
-						if type(flushed) == "number" and flushed > stage2_flushed then
-							stage2_flushed = flushed
-						end
-						if not ok_rec then
-							return nil, r_err
-						end
-						reconciled = true
-						stage2_board = working or candidate_board
-						if
-							not (mare and mare.mode == "child")
-							and (
-								(
-									(stage2_board.journal_seq or 0) > 0
-									and (not had_doc or (stage2_board.journal_seq or 0) > disk_seq)
-								) or (had_doc and stage2_flushed > (doc_flushed or 0))
-							)
-						then
-							local trimmed_ops = trim_ops(ops, stage2_flushed)
-							local ok_w, werr =
-								write_disk_locked(mirror_path, mirror_sid, stage2_board, trimmed_ops, stage2_flushed)
-							if not ok_w then
-								return nil, werr
-							end
-						end
-						return true
-					end)
-					if not reconciled then
-						S.fault = board_mod.clean_error(lerr or "team mirror restore failed")
-						if same_session then
-							S.board = prev_board
-							S.journal_flushed_seq = math.max(prev_flushed, candidate_flushed_seq, stage2_flushed)
-						else
-							S.board = board_mod.new_board()
-							S.journal_flushed_seq = math.max(candidate_flushed_seq, stage2_flushed)
-						end
+					local no_mirror_on_disk = mare
+						and mare.fs
+						and type(mare.fs.exists) == "function"
+						and not mare.fs.exists(mirror_path)
+					if no_mirror_on_disk and (candidate_board.journal_seq or 0) == 0 then
+						S.board = candidate_board
+						S.journal_flushed_seq = candidate_flushed_seq
 					else
-						S.board = stage2_board
-						S.journal_flushed_seq = stage2_flushed
-						if not lock_ok and lerr and mare and type(mare.log) == "function" then
-							pcall(mare.log, "warn", "team mirror seed on restore failed: " .. tostring(lerr))
+						local reconciled = false
+						local stage2_board = candidate_board
+						local stage2_flushed = candidate_flushed_seq
+						local lock_ok, lerr = with_file_lock(mirror_path, nil, function()
+							local ops, ok_rec, r_err, _, had_doc, disk_seq, doc_flushed, working, flushed =
+								reconcile_locked(
+									mirror_path,
+									mirror_sid,
+									info,
+									candidate_board,
+									candidate_flushed_seq,
+									owner_token
+								)
+							if type(flushed) == "number" and flushed > stage2_flushed then
+								stage2_flushed = flushed
+							end
+							if not ok_rec then
+								return nil, r_err
+							end
+							reconciled = true
+							stage2_board = working or candidate_board
+							if
+								not (mare and mare.mode == "child")
+								and (
+									(
+										(stage2_board.journal_seq or 0) > 0
+										and (not had_doc or (stage2_board.journal_seq or 0) > disk_seq)
+									) or (had_doc and stage2_flushed > (doc_flushed or 0))
+								)
+							then
+								local trimmed_ops = trim_ops(ops, stage2_flushed)
+								local ok_w, werr = write_disk_locked(
+									mirror_path,
+									mirror_sid,
+									stage2_board,
+									trimmed_ops,
+									stage2_flushed
+								)
+								if not ok_w then
+									return nil, werr
+								end
+							end
+							return true
+						end)
+						if not reconciled then
+							S.fault = board_mod.clean_error(lerr or "team mirror restore failed")
+							if same_session then
+								S.board = prev_board
+								S.journal_flushed_seq = math.max(prev_flushed, candidate_flushed_seq, stage2_flushed)
+							else
+								S.board = board_mod.new_board()
+								S.journal_flushed_seq = math.max(candidate_flushed_seq, stage2_flushed)
+							end
+						else
+							S.board = stage2_board
+							S.journal_flushed_seq = stage2_flushed
+							if not lock_ok and lerr and mare and type(mare.log) == "function" then
+								pcall(mare.log, "warn", "team mirror seed on restore failed: " .. tostring(lerr))
+							end
 						end
 					end
 				end

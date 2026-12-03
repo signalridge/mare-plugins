@@ -426,6 +426,36 @@ return {
 				end
 				sync()
 				local action, name = args:match("^%s*(%S+)%s*(.-)%s*$")
+				local function show_list_ui(title, overlay_header, notify_header, empty_text, items)
+					local projected = {}
+					for i, item in ipairs(items) do
+						projected[i] = mare.projection.project(item)
+					end
+					if
+						type(mare.ui.connected) == "function"
+						and mare.ui.connected()
+						and type(mare.ui.overlay) == "function"
+						and type(mare.ui.Lines) == "function"
+						and type(mare.ui.Paragraph) == "function"
+						and type(mare.ui.Gap) == "function"
+					then
+						local nodes = { mare.ui.Paragraph(overlay_header), mare.ui.Gap(1) }
+						if #projected == 0 then
+							nodes[#nodes + 1] = mare.ui.Paragraph(empty_text)
+						else
+							for _, item in ipairs(projected) do
+								nodes[#nodes + 1] = mare.ui.Paragraph(item)
+							end
+						end
+						mare.ui.overlay(title, mare.ui.Lines(nodes))
+						return
+					end
+					local lines = { notify_header }
+					for _, item in ipairs(projected) do
+						lines[#lines + 1] = item
+					end
+					mare.ui.notify(mare.projection.project(table.concat(lines, "\n")), "info")
+				end
 				if (action == "add" or action == "save") and name ~= "" then
 					local ok_name, valid_name = pcall(secret_name, name)
 					if not ok_name then
@@ -515,25 +545,35 @@ return {
 						mare.ui.notify(mare.projection.project(msg), "warning")
 						return
 					end
-					local lines = { "Saved profile names (values hidden):" }
+					local items = {}
 					for _, row in ipairs(rows) do
-						lines[#lines + 1] = row.name
+						items[#items + 1] = row.name
 							.. ": "
 							.. (row.invalid and "invalid record" or row.configured and "configured" or "not configured")
 							.. (row.masked and (" [" .. row.masked .. "]") or "")
 					end
-					mare.ui.notify(mare.projection.project(table.concat(lines, "\n")), "info")
+					show_list_ui(
+						"Stored secrets",
+						"Saved profile names (values hidden):",
+						"Saved profile names (values hidden):",
+						"None.",
+						items
+					)
 				elseif action == "clear" and name == "" then
 					clear()
 					mare.ui.notify("Registrations revoked; late output remains projected until exit", "info")
 				elseif not action or (action == "list" and name == "") then
-					local lines = {
-						"Registrations are session-only; saved names persist in the profile credential file. This list shows active registrations. Approved tools can use or transmit their values.",
-					}
+					local items = {}
 					for _, entry in ipairs(service.list()) do
-						lines[#lines + 1] = entry.name .. ": " .. entry.reference
+						items[#items + 1] = entry.name .. ": " .. entry.reference
 					end
-					mare.ui.notify(mare.projection.project(table.concat(lines, "\n")), "info")
+					show_list_ui(
+						"Session secrets",
+						"Session-only registrations; saved names persist in the profile credential file. Approved tools may use or transmit their values.",
+						"Session registrations (approved tools may use):",
+						"No active session registrations.",
+						items
+					)
 				else
 					mare.ui.notify(
 						"Usage: /secrets add NAME | save NAME | load NAME | describe NAME | delete NAME | remove NAME | clear | list | stored. Values go only into masked input.",

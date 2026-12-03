@@ -648,7 +648,7 @@ function M.run(opts)
 	-- Compile the user function before the preamble declares local runtime helpers
 	-- (`__wf_finish`, `__wf_fatal_latched`, etc.) so user code cannot capture or
 	-- mutate them as upvalues, and pre-validate with `load()` to block syntactic breakouts.
-	local wrapped_code = "local __wf_user_fn = function()\n"
+	local wrapped_code = "local __wf_user_fn = function() "
 		.. script
 		.. "\nend\n"
 		.. build_preamble(max_workers)
@@ -681,6 +681,9 @@ function M.run(opts)
 
 	if not res then
 		local raw_err = err and tostring(err) or "unknown sandbox error"
+		while raw_err:find("^runtime error:%s*runtime error:") do
+			raw_err = raw_err:gsub("^runtime error:%s*", "", 1)
+		end
 		return {
 			ok = false,
 			error = strip_fatal_prefix(raw_err),

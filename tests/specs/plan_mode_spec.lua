@@ -3253,5 +3253,20 @@ describe("plan-mode", function()
 		expect.eq(widget_text(), "")
 		expect.eq(recs[#recs].version, 1)
 		expect.eq(recs[#recs].active, false)
+
+		-- #88: Plan mode off status & exit notices must not say "(local writes blocked)" or "(soft guidance)".
+		cmd.run("status")
+		local off_status = notices[#notices].msg
+		expect.truthy(off_status:find("Plan mode off", 1, true))
+		expect.falsy(off_status:find("local writes blocked", 1, true))
+		expect.falsy(off_status:find("soft guidance", 1, true))
+
+		cmd.run("on")
+		expect.eq(svc.active(), true)
+		cmd.run("off")
+		local exit_notice = notices[#notices].msg
+		expect.truthy(exit_notice:find("Plan mode off", 1, true))
+		expect.falsy(exit_notice:find("local writes blocked", 1, true))
+		expect.falsy(exit_notice:find("soft guidance", 1, true))
 	end)
 end)

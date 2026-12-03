@@ -2288,4 +2288,199 @@ describe("goal", function()
 			expect.truthy(good_try.details.journal_revision >= 3)
 		end
 	)
+
+	it("treats /goal pause and goals:pause on an already-paused goal as a clean no-op (#83)", function()
+		local notices, listeners, cmds, svcs = {}, {}, {}, {}
+		local records = {}
+		local orig_notify = mare.ui.notify
+		local _restore_notify <close> = setmetatable({}, {
+			__close = function()
+				mare.ui.notify = orig_notify
+			end,
+		})
+		mare.ui.notify = function(msg, level)
+			notices[#notices + 1] = { msg = msg, level = level }
+		end
+		local g_ctx = {
+			session = {
+				info = function()
+					return {
+						session_id = "s-pause",
+						session_epoch = "e1",
+						ephemeral = false,
+						readonly = false,
+						unstable = false,
+					}
+				end,
+				list_records = function()
+					return { data = records }
+				end,
+				add_record = function(_, _, value)
+					records[#records + 1] = value
+					return { durable = true }
+				end,
+			},
+			agent = {
+				get = function()
+					return { busy = false, queued = 0 }
+				end,
+				list_queue = function()
+					return { data = {} }
+				end,
+				prompt = function()
+					return { status = "started", turn_id = "turn-pause" }
+				end,
+				cancel = function() end,
+				register_activity = function() end,
+			},
+			context = { invalidate = function() end, section = function() end },
+			ui = { invalidate = function() end },
+			commands = {
+				register = function(_, name, def)
+					cmds[name] = def
+				end,
+			},
+			tools = { register = function() end },
+			policy = { voter = function() end },
+			bus = { emit = function() end },
+			on = function(_, name, fn)
+				listeners[name] = listeners[name] or {}
+				listeners[name][#listeners[name] + 1] = fn
+			end,
+			provide = function(_, name, svc)
+				svcs[name] = svc
+			end,
+			after = function()
+				return { cancel = function() end }
+			end,
+			effect = function() end,
+			inject = function() end,
+		}
+		plugin.apply(g_ctx, { default_max_rounds = 16, blocked_after_consecutive_rounds = 3 })
+		local goals = assert(svcs.goals)
+		goals:create(nil, "Pause idempotency check")
+		cmds.goal.run("pause", { content = {} })
+		local after_first = goals:get().goal
+		expect.eq(after_first.status, "paused")
+		local rev_after_first = after_first.ref.revision
+		local rec_count_after_first = #records
+
+		notices = {}
+		cmds.goal.run("pause", { content = {} })
+		expect.eq(goals:get().fault, nil)
+		expect.eq(goals:get().goal.status, "paused")
+		expect.eq(goals:get().goal.ref.revision, rev_after_first)
+		expect.eq(#records, rec_count_after_first)
+		expect.eq(notices[#notices].level, "info")
+		expect.truthy(notices[#notices].msg:lower():find("already paused", 1, true))
+
+		-- Service pause on an already-paused ref is also an idempotent no-op.
+		local svc_view = goals:pause(nil, after_first.ref)
+		expect.eq(svc_view.goal.status, "paused")
+		expect.eq(svc_view.goal.ref.revision, rev_after_first)
+		expect.eq(#records, rec_count_after_first)
+	end)
+
+	it("marks automatic goal turns as notifications with concise summary display_text (#88)", function()
+		local listeners, svcs = {}, {}
+		local records = {}
+		local g_ctx = {
+			session = {
+				info = function()
+					return {
+						session_id = "s-disp",
+						session_epoch = "e1",
+						ephemeral = false,
+						readonly = false,
+						unstable = false,
+					}
+				end,
+				list_records = function()
+					return { data = records }
+				end,
+				add_record = function(_, _, value)
+					records[#records + 1] = value
+					return { durable = true }
+				end,
+			},
+			agent = {
+				get = function()
+					return { busy = false, queued = 0 }
+				end,
+				list_queue = function()
+					return { data = {} }
+				end,
+				prompt = function()
+					return { status = "started", turn_id = "turn-disp" }
+				end,
+				cancel = function() end,
+				register_activity = function() end,
+			},
+			context = { invalidate = function() end, section = function() end },
+			ui = { invalidate = function() end },
+			commands = { register = function() end },
+			tools = { register = function() end },
+			policy = { voter = function() end },
+			bus = { emit = function() end },
+			on = function(_, name, fn)
+				listeners[name] = listeners[name] or {}
+				listeners[name][#listeners[name] + 1] = fn
+			end,
+			provide = function(_, name, svc)
+				svcs[name] = svc
+			end,
+			after = function()
+				return { cancel = function() end }
+			end,
+			effect = function() end,
+			inject = function() end,
+		}
+		plugin.apply(g_ctx, { default_max_rounds = 16, blocked_after_consecutive_rounds = 3 })
+		svcs.goals:create(nil, "Refactor module cleanly without leaking JSON")
+
+		expect.truthy(listeners["input/transform"] and #listeners["input/transform"] > 0)
+		local raw_prompt =
+			'POLICY\nGoal turn 1 (audit epoch 1)\n<objective>\nRefactor module\n</objective>\n{"goal":true}'
+		local transformed = nil
+		local msg = {
+			role = "user",
+			source = "goal",
+			content = { { type = "text", text = raw_prompt } },
+		}
+		for _, fn in ipairs(listeners["input/transform"]) do
+			local res = fn(msg, {
+				next = function(v)
+					transformed = v
+					return v
+				end,
+			})
+			transformed = transformed or res
+		end
+		expect.truthy(transformed)
+		expect.eq(transformed.notification, true)
+		expect.eq(type(transformed.display_text), "string")
+		expect.truthy(transformed.display_text:find("Goal turn 1", 1, true))
+		expect.falsy(transformed.display_text:find('"goal":true', 1, true))
+		expect.falsy(transformed.display_text:find("POLICY", 1, true))
+		expect.eq(transformed.content[1].text, raw_prompt)
+
+		local projector = require("mare_lib.transcript_projector")
+		expect.eq(projector.notification_visible_text(transformed), transformed.display_text)
+
+		-- Non-goal user messages must not be rewritten.
+		local human = { role = "user", content = { { type = "text", text = "hello" } } }
+		local human_out = human
+		for _, fn in ipairs(listeners["input/transform"]) do
+			local res = fn(human_out, {
+				next = function(v)
+					return v
+				end,
+			})
+			if res then
+				human_out = res
+			end
+		end
+		expect.falsy(human_out.notification)
+		expect.eq(human_out.display_text, nil)
+	end)
 end)

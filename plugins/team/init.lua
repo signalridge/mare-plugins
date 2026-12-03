@@ -899,6 +899,9 @@ return {
 			summary = function(a)
 				return ("TeamCreate(%s)"):format(tostring(a and a.title or "?"))
 			end,
+			render = function(args, res, expanded)
+				return view_mod.render_tool("create", args, res, expanded)
+			end,
 			execute = function(args, tctx)
 				return run_tool(store.create, args, tctx)
 			end,
@@ -912,6 +915,9 @@ return {
 			parameters = LIST_ARGS_SCHEMA,
 			summary = function()
 				return "TeamList"
+			end,
+			render = function(args, res, expanded)
+				return view_mod.render_tool("list", args, res, expanded)
 			end,
 			execute = function(args)
 				return ok_result(store.list(args))
@@ -927,6 +933,9 @@ return {
 			summary = function(a)
 				return ("TeamClaim(%s)"):format(tostring(a and a.id or "next"))
 			end,
+			render = function(args, res, expanded)
+				return view_mod.render_tool("claim", args, res, expanded)
+			end,
 			execute = function(args, tctx)
 				return run_tool(store.claim, args, tctx)
 			end,
@@ -941,6 +950,9 @@ return {
 			summary = function(a)
 				return ("TeamUpdate(%s)"):format(tostring(a and a.id or "?"))
 			end,
+			render = function(args, res, expanded)
+				return view_mod.render_tool("update", args, res, expanded)
+			end,
 			execute = function(args, tctx)
 				return run_tool(store.update, args, tctx)
 			end,
@@ -954,6 +966,9 @@ return {
 			parameters = COMPLETE_ARGS_SCHEMA,
 			summary = function(a)
 				return ("TeamComplete(%s)"):format(tostring(a and a.id or "?"))
+			end,
+			render = function(args, res, expanded)
+				return view_mod.render_tool("complete", args, res, expanded)
 			end,
 			execute = function(args, tctx)
 				return run_tool(store.complete, args, tctx)
@@ -973,8 +988,8 @@ return {
 
 		ctx:inject({ "ui" }, function(sub)
 			sub.ui:widget("team", {
-				slot = "above-editor",
-				order = -15,
+				slot = "below-editor",
+				order = 310,
 				render = function(width)
 					return view_mod.widget_node(store, width, show_widget)
 				end,

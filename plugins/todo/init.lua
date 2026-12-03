@@ -199,6 +199,17 @@ return {
 				},
 			},
 			render = view.render,
+			summary = function(args)
+				local todos = type(args) == "table" and type(args.todos) == "table" and args.todos or nil
+				if not todos then
+					return "TodoWrite"
+				end
+				local count = #todos
+				if count == 0 then
+					return "TodoWrite(clear)"
+				end
+				return ("TodoWrite(%d item%s)"):format(count, count == 1 and "" or "s")
+			end,
 			execute = function(args, tctx)
 				if args.explanation ~= nil and type(args.explanation) ~= "string" then
 					error("explanation must be a string")
@@ -240,7 +251,8 @@ return {
 			end,
 		})
 		ctx.ui:widget("todo", {
-			slot = "above-editor",
+			slot = "below-editor",
+			order = 300,
 			render = function(width, height)
 				return view.widget(state, width, height)
 			end,

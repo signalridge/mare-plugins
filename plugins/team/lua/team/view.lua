@@ -290,4 +290,131 @@ function M.context_text(store)
 	return "Shared team task board (active/pending tasks):\n" .. mare.json.encode(compact)
 end
 
+local function extract_result_data(res)
+	if type(res) ~= "table" then
+		return nil
+	end
+	if type(res.details) == "table" then
+		return res.details
+	end
+	local text
+	if type(res.content) == "string" then
+		text = res.content
+	elseif type(res.content) == "table" then
+		local parts = {}
+		for _, block in ipairs(res.content) do
+			if type(block) == "table" and type(block.text) == "string" then
+				parts[#parts + 1] = block.text
+			end
+		end
+		text = table.concat(parts, "\n")
+	end
+	if type(text) == "string" and text ~= "" and mare and mare.json and type(mare.json.decode) == "function" then
+		local ok, decoded = pcall(mare.json.decode, text)
+		if ok and type(decoded) == "table" then
+			return decoded
+		end
+	end
+	return nil
+end
+
+local function render_task_line(task)
+	local sym, hl, word = status_mark(task)
+	local parts = {
+		mare.ui.Span(sym .. " "):hl(hl),
+		mare.ui.Span(tostring(task.id or "?") .. " "):hl("MareDim"),
+		mare.ui.Span(tostring(task.title or "")),
+		mare.ui.Span(" · " .. word):hl(hl),
+	}
+	if type(task.priority) == "string" and task.priority ~= "" then
+		parts[#parts + 1] = mare.ui.Span(" · " .. task.priority):hl("MareMuted")
+	end
+	if type(task.owner) == "string" and task.owner ~= "" then
+		parts[#parts + 1] = mare.ui.Span(" · @" .. task.owner):hl("MareAccent")
+	end
+	if type(task.unresolved_blockers) == "table" and #task.unresolved_blockers > 0 then
+		parts[#parts + 1] =
+			mare.ui.Span(" · waiting: " .. table.concat(task.unresolved_blockers, ", ")):hl("MareWarning")
+	end
+	return mare.ui.Line(parts)
+end
+
+local ACTION_LABELS = {
+	create = "TeamCreate",
+	claim = "TeamClaim",
+	update = "TeamUpdate",
+	complete = "TeamComplete",
+	list = "TeamList",
+}
+
+--- Format team_* tool results for transcript display instead of raw JSON.
+function M.render_tool(action, args, res, expanded)
+	if res and res.is_error then
+		return nil
+	end
+	if type(mare) ~= "table" or type(mare.ui) ~= "table" or type(mare.ui.Span) ~= "function" then
+		return nil
+	end
+	if not res then
+		local label = ACTION_LABELS[action] or "Team"
+		if type(args) == "table" and (args.title or args.id) then
+			label = label .. "(" .. tostring(args.title or args.id) .. ")"
+		end
+		return mare.ui.Line({ mare.ui.Span(label .. "…"):hl("MareMuted") })
+	end
+	local data = extract_result_data(res)
+	if not data then
+		return nil
+	end
+	if action == "list" then
+		local c = type(data.counts) == "table" and data.counts or {}
+		local summary = ("Team: %d total · %d active · %d ready · %d blocked · %d done"):format(
+			tonumber(c.total) or #(data.tasks or {}),
+			tonumber(c.in_progress) or 0,
+			tonumber(c.ready) or 0,
+			tonumber(c.blocked) or 0,
+			tonumber(c.completed) or 0
+		)
+		local nodes = { mare.ui.Line({ mare.ui.Span(summary):hl("MareToolResult") }) }
+		local tasks = type(data.tasks) == "table" and data.tasks or {}
+		local limit = expanded and #tasks or math.min(#tasks, 5)
+		for i = 1, limit do
+			nodes[#nodes + 1] = render_task_line(tasks[i])
+		end
+		if not expanded and #tasks > limit then
+			nodes[#nodes + 1] = mare.ui.Line({
+				mare.ui
+					.Span(("… %d more task%s"):format(#tasks - limit, #tasks - limit == 1 and "" or "s"))
+					:hl("MareDim"),
+			})
+		end
+		return mare.ui.Lines(nodes)
+	end
+	local task = action == "complete" and (type(data.task) == "table" and data.task or data) or data
+	---@type mare.Node[]
+	local nodes = { render_task_line(task) }
+	if action == "complete" and type(data.unblocked) == "table" and #data.unblocked > 0 then
+		nodes[#nodes + 1] = mare.ui.Line({
+			mare.ui.Span("Unblocked: " .. table.concat(data.unblocked, ", ")):hl("MareSuccess"),
+		})
+	end
+	if expanded then
+		if type(task.description) == "string" and task.description ~= "" then
+			nodes[#nodes + 1] = mare.ui.Paragraph(task.description)
+		end
+		if type(task.result) == "string" and task.result ~= "" then
+			nodes[#nodes + 1] = mare.ui.Line({ mare.ui.Span("Result: " .. task.result):hl("MareSuccess") })
+		end
+		if type(task.notes) == "table" and #task.notes > 0 then
+			local last = task.notes[#task.notes]
+			if type(last) == "table" and type(last.text) == "string" and last.text ~= "" then
+				nodes[#nodes + 1] = mare.ui.Line({
+					mare.ui.Span(("Note [%s]: %s"):format(tostring(last.author or "?"), last.text)):hl("MareDim"),
+				})
+			end
+		end
+	end
+	return #nodes == 1 and nodes[1] or mare.ui.Lines(nodes)
+end
+
 return M

@@ -391,6 +391,9 @@ return function(ctx, store, serial, cfg, M, mutate)
 			if g.status == "complete" then
 				return nil, "goal is already complete"
 			end
+			if status == "paused" and g.status == "paused" then
+				return g, nil, true
+			end
 			if status ~= "complete" and g.token_budget and g.tokens_used >= g.token_budget then
 				if g.status ~= "budget_limited" then
 					g.status = "budget_limited"

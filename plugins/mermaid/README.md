@@ -26,7 +26,7 @@ mare.plugins.add {
         streaming_preview = true,
         preview_debounce_ms = 150,
         max_rows = 20,
-        expanded_max_rows = 200,
+        expanded_max_rows = 40,
         max_cols = 120,
         max_pixels = 2048,
         scale = 1,
@@ -53,7 +53,7 @@ mare.plugins.add {
 - `/mermaid on|off|toggle|prefs|status`: control automatic fence rendering.
 - `/mermaid zoom <50-200|in|out|reset|status>`: adjust inline zoom and re-render.
 
-Expanded fences render at `expanded_max_rows` (default `200`) followed by the full source. Because the terminal owns native scrollback and sends no scroll notifications, press `Ctrl+T` after reflow to rematerialize older image references. Cancellation or timeout discards late results; settling the tool does not wait for every descendant browser process to exit.
+Expanded fences render at `expanded_max_rows` (default `40`) followed by the full source. Because the terminal owns native scrollback and sends no scroll notifications, press `Ctrl+T` after reflow to rematerialize older image references. Cancellation or timeout discards late results; settling the tool does not wait for every descendant browser process to exit.
 
 ## Caching, fallback, and RPC consumers
 

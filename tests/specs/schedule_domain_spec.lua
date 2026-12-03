@@ -134,7 +134,20 @@ describe("schedule durable domain", function()
 				timing = { kind = "every", every_seconds = 60 },
 				target = { kind = "session", session_id = "sess-1" },
 			}))
+			env.agent_notices = {}
 			expect.eq(env.cmds.schedule.run("pause " .. p_task.record.id).status, "completed")
+			expect.eq(#env.agent_notices, 0)
+			expect.eq(env.cmds.schedule.run("resume " .. p_task.record.id).status, "completed")
+			expect.eq(#env.agent_notices, 0)
+			expect.eq(env.cmds.schedule.run("pause " .. p_task.record.id).status, "completed")
+			expect.eq(#env.agent_notices, 0)
+			expect.eq(
+				env.cmds.schedule.run(
+					'create {"title":"Slash created","prompt":"Check","timing":{"kind":"after","after_seconds":3600},"target":{"kind":"session","session_id":"sess-1"}}'
+				).status,
+				"completed"
+			)
+			expect.eq(#env.agent_notices, 0)
 
 			env.agent_notices = {}
 			local tool_created = env.tools.schedule_create.execute({

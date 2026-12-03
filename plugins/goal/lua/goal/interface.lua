@@ -199,9 +199,13 @@ return function(ctx, store, runtime, policy, cfg)
 					return { status = "rejected", reason = store.fault }
 				end
 				runtime.stopped = true
-				local g, err = runtime.status("paused", true)
+				local g, err, written = runtime.status("paused", true)
 				if g then
 					runtime.cancel()
+				end
+				if g and not written then
+					mare.ui.notify("Goal is already paused.", "info")
+					return
 				end
 				notify(g, err)
 			elseif action == "resume" then

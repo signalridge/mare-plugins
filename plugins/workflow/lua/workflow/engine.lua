@@ -110,6 +110,136 @@ local function first_nonempty_line(text)
 	return nil
 end
 
+local function is_abs_path(p)
+	if type(p) ~= "string" or p == "" then
+		return false
+	end
+	if p:sub(1, 1) == "/" then
+		return true
+	end
+	if p:match("^[%a]:[/\\]") or p:match("^[/\\][/\\]") then
+		return true
+	end
+	if p == "~" or p:match("^~[/\\]") then
+		return true
+	end
+	return false
+end
+
+local function normalize_lexical_join(base, rel)
+	local drive = base:match("^([%a]:)[/\\]") or ""
+	local rest = drive ~= "" and base:sub(#drive + 1) or base
+	local is_posix_abs = rest:sub(1, 1) == "/" or rest:sub(1, 1) == "\\"
+	local parts = {}
+	local function push_segments(s)
+		for seg in tostring(s):gmatch("[^/\\]+") do
+			if seg == ".." then
+				if #parts > 0 and parts[#parts] ~= ".." then
+					table.remove(parts)
+				elseif not is_posix_abs and drive == "" then
+					parts[#parts + 1] = ".."
+				end
+			elseif seg ~= "." and seg ~= "" then
+				parts[#parts + 1] = seg
+			end
+		end
+	end
+	push_segments(rest)
+	push_segments(rel)
+	local sep = base:find("\\", 1, true) and "\\" or "/"
+	local joined = table.concat(parts, sep)
+	if drive ~= "" then
+		return drive .. sep .. joined
+	end
+	if is_posix_abs then
+		return "/" .. joined
+	end
+	return joined
+end
+
+local function resolve_agent_cwd(raw_cwd, base_cwd)
+	if raw_cwd == nil then
+		return base_cwd, nil
+	end
+	if type(raw_cwd) ~= "string" or not raw_cwd:find("%S") then
+		return nil, "agent() opts.cwd must be a non-empty path"
+	end
+	if raw_cwd == "~" or raw_cwd:match("^~[/\\]") then
+		if mare and mare.fs and type(mare.fs.resolve) == "function" then
+			local ok, resolved = pcall(mare.fs.resolve, raw_cwd)
+			if ok and type(resolved) == "string" and resolved ~= "" then
+				return resolved, nil
+			end
+		end
+		return nil, ("agent() opts.cwd %q could not be resolved"):format(raw_cwd)
+	end
+	if is_abs_path(raw_cwd) then
+		if mare and mare.fs and type(mare.fs.resolve_path) == "function" then
+			local ok, rp = pcall(mare.fs.resolve_path, raw_cwd)
+			if ok and type(rp) == "table" and type(rp.logical) == "string" and rp.logical ~= "" then
+				return rp.logical, nil
+			end
+		end
+		return raw_cwd, nil
+	end
+	local base = type(base_cwd) == "string" and base_cwd:find("%S") and base_cwd or nil
+	if base and not is_abs_path(base) and mare and mare.fs and type(mare.fs.resolve) == "function" then
+		local ok_b, abs_base = pcall(mare.fs.resolve, base)
+		if ok_b and type(abs_base) == "string" and abs_base ~= "" then
+			base = abs_base
+		end
+	end
+	if not base or not is_abs_path(base) then
+		return nil, ("agent() opts.cwd %q is relative and cannot be resolved against workflow cwd"):format(raw_cwd)
+	end
+	if mare and mare.fs and type(mare.fs.resolve_path) == "function" then
+		local ok_rp, rp = pcall(mare.fs.resolve_path, raw_cwd, base)
+		if ok_rp and type(rp) == "table" and type(rp.logical) == "string" and rp.logical ~= "" then
+			return rp.logical, nil
+		end
+	end
+	return normalize_lexical_join(base, raw_cwd), nil
+end
+
+local function resolve_effective_stop_grace(cfg, exec_opts)
+	local raw_grace = math.max(1, math.floor(tonumber(cfg and cfg.stop_grace_ms) or 3000))
+	if exec_opts and exec_opts.background then
+		return raw_grace
+	end
+	local tools_cfg = mare and mare.o and mare.o.plugins and mare.o.plugins.tools
+	local core_grace = tonumber(exec_opts and exec_opts.core_cancel_grace_ms)
+		or (type(tools_cfg) == "table" and tonumber(tools_cfg.cancel_grace_ms))
+		or 2000
+	local fg_cap = math.max(50, math.min(1200, math.floor(core_grace * 0.5)))
+	return math.min(raw_grace, fg_cap)
+end
+
+local function task_terminal_status(status)
+	if status == "completed" or status == "failed" or status == "cancelled" or status == "interrupted" then
+		return status
+	end
+	if status == "stop_unconfirmed" then
+		return "interrupted"
+	end
+	return "failed"
+end
+
+local function extract_subagent_id(handle)
+	if type(handle) ~= "table" and type(handle) ~= "userdata" then
+		return nil
+	end
+	local fn = handle.subagent_id
+	if type(fn) == "function" then
+		local ok, sid = pcall(fn, handle)
+		if ok and type(sid) == "string" and sid ~= "" then
+			return sid
+		end
+	elseif type(fn) == "string" and fn ~= "" then
+		return fn
+	end
+	return nil
+end
+
 local MAX_RUN_LOGS = 500
 local MAX_LOG_CHARS = 4096
 
@@ -375,6 +505,17 @@ local function default_spawn_runner(spawn_opts, opts)
 		wait_ok, res = wok, wres
 		wait_settled = true
 	end)
+	local _spawn_tasks_guard <close> = setmetatable({}, {
+		__close = function()
+			active = false
+			if ev_task then
+				pcall(ev_task.abort, ev_task)
+			end
+			if wait_task and not wait_settled then
+				pcall(wait_task.abort, wait_task)
+			end
+		end,
+	})
 
 	local timeout_ms = opts.timeout_ms
 	local cancel = opts.cancel
@@ -828,12 +969,33 @@ function M.new(deps)
 			}
 		end
 
+		local eff_stop_grace_ms = resolve_effective_stop_grace(cfg, exec_opts)
 		local stop_deadline_clock = nil
 		local function ensure_stop_deadline()
 			if not stop_deadline_clock then
-				stop_deadline_clock = mare.task.clock() + (cfg.stop_grace_ms or 3000)
+				stop_deadline_clock = mare.task.clock() + eff_stop_grace_ms
 			end
 			return stop_deadline_clock
+		end
+
+		local cancel_watch_stop = mare.task.token()
+		local cancel_watcher = nil
+		if mare and mare.task and type(mare.task.spawn) == "function" and type(mare.task.select) == "function" then
+			cancel_watcher = mare.task.spawn(function()
+				mare.task.select(function()
+					cancel:wait()
+					ensure_stop_deadline()
+				end, function()
+					cancel_watch_stop:wait()
+				end)
+			end)
+		end
+		local function stop_cancel_watcher()
+			cancel_watch_stop:cancel()
+			if cancel_watcher then
+				pcall(cancel_watcher.abort, cancel_watcher)
+				cancel_watcher = nil
+			end
 		end
 
 		local writer = records.new_writer(function()
@@ -873,14 +1035,66 @@ function M.new(deps)
 
 		local active_handles = {}
 		local inflight_tasks = {}
+		local task_disposers = { root = nil, members = {} }
 		local seq_counter = 0
 		local attached_panel = false
 		local finished_normally = false
 		local tool_ceiling = exec_opts.tool_ceiling or {}
 
+		local function tasks_call(method, ...)
+			local t = svc and svc.tasks
+			if type(t) ~= "table" or type(t[method]) ~= "function" then
+				return false, nil
+			end
+			return pcall(t[method], t, ...)
+		end
+
+		local function release_task_disposer(disp)
+			if type(disp) == "function" then
+				pcall(disp)
+			elseif type(disp) == "table" and type(disp.dispose) == "function" then
+				pcall(disp.dispose, disp)
+			end
+		end
+
+		local function finish_member_task(seq, m)
+			local member_id = ("%s#%d"):format(run_id, seq)
+			if m then
+				tasks_call("finish", member_id, task_terminal_status(m.status), {
+					ended_at_ms = m.ended_at_ms,
+					error = m.error,
+					last_action = m.preview or m.status,
+					summary = m.summary,
+					tool_count = m.tool_calls,
+				})
+			end
+			release_task_disposer(task_disposers.members[seq])
+			task_disposers.members[seq] = nil
+			local done_count = (run.completed or 0) + (run.failed or 0) + (run.cancelled or 0)
+			if run.total > 0 then
+				tasks_call("update", {
+					task_id = run_id,
+					last_action = ("%d/%d agents finished"):format(done_count, run.total),
+				})
+			end
+		end
+
+		local function finish_root_task()
+			local done_count = (run.completed or 0) + (run.failed or 0) + (run.cancelled or 0)
+			tasks_call("finish", run_id, task_terminal_status(run.status), {
+				ended_at_ms = run.ended_at_ms,
+				error = run.error,
+				summary = ("%d/%d agents"):format(done_count, run.total),
+				last_action = run.status,
+			})
+			release_task_disposer(task_disposers.root)
+			task_disposers.root = nil
+		end
+
 		local _run_guard <close> = setmetatable({}, {
 			__close = function()
 				active_runs[run_id] = nil
+				stop_cancel_watcher()
 				if not finished_normally then
 					cancel:cancel()
 					for _, h in pairs(active_handles) do
@@ -888,6 +1102,12 @@ function M.new(deps)
 							pcall(h.cancel, h)
 						end
 					end
+					for seq_key, disp in pairs(task_disposers.members) do
+						release_task_disposer(disp)
+						task_disposers.members[seq_key] = nil
+					end
+					release_task_disposer(task_disposers.root)
+					task_disposers.root = nil
 					if attached_panel and panel then
 						local clear_fn = panel.clear or panel.finish
 						pcall(clear_fn, run)
@@ -941,6 +1161,23 @@ function M.new(deps)
 			started_at_ms = run.started_at_ms,
 		}
 		events.emit(ctx, "workflow/started", start_payload)
+		local ok_root_reg, root_disp = tasks_call("register", {
+			task_id = run_id,
+			kind = "workflow",
+			type = "workflow",
+			label = meta.name,
+			description = meta.description,
+			run_id = run_id,
+			phase = run.current_phase,
+			started_at_ms = run.started_at_ms,
+			cancellable = true,
+			cancel = function()
+				cancel:cancel()
+			end,
+		})
+		if ok_root_reg and root_disp ~= nil then
+			task_disposers.root = root_disp
+		end
 		job_log(("workflow %s started: %s"):format(meta.name, meta.description))
 
 		if not run.background and panel then
@@ -955,6 +1192,7 @@ function M.new(deps)
 				end
 				run.current_phase = title
 				ensure_phase(title)
+				tasks_call("update", { task_id = run_id, phase = title })
 				events.emit(ctx, "workflow/phase", { run_id = run_id, phase = title, title = title })
 				job_log("[phase] " .. title)
 				emit_changed()
@@ -1002,6 +1240,10 @@ function M.new(deps)
 				if not ok_arg then
 					return { fatal = true, error = arg_err }
 				end
+				local resolved_cwd, cwd_err = resolve_agent_cwd(agent_opts and agent_opts.cwd, run.cwd)
+				if agent_opts and agent_opts.cwd ~= nil and not resolved_cwd then
+					return { fatal = true, error = cwd_err }
+				end
 				if session_switched() then
 					cancel:cancel()
 					return { ok = false, error = "session changed; workflow cancelled" }
@@ -1013,6 +1255,8 @@ function M.new(deps)
 				agent_opts = agent_opts or {}
 				seq_counter = seq_counter + 1
 				local seq = seq_counter
+				local member_id = ("%s#%d"):format(run_id, seq)
+				local member_cancel = cancel:child()
 				local phase = agent_opts.phase or run.current_phase
 				if phase then
 					ensure_phase(phase)
@@ -1042,6 +1286,27 @@ function M.new(deps)
 					table.insert(run.phases[phase].agents, member)
 				end
 
+				local ok_mreg, m_disp = tasks_call("register", {
+					task_id = member_id,
+					kind = "subagent",
+					parent_id = run_id,
+					type = provider,
+					label = label,
+					description = first_nonempty_line(prompt),
+					run_id = run_id,
+					seq = seq,
+					phase = phase,
+					started_at_ms = member.started_at_ms,
+					last_action = "queued",
+					cancellable = true,
+					cancel = function()
+						member_cancel:cancel()
+					end,
+				})
+				if ok_mreg and m_disp ~= nil then
+					task_disposers.members[seq] = m_disp
+				end
+
 				writer.agent_start(seq, {
 					run_id = run_id,
 					seq = seq,
@@ -1053,7 +1318,7 @@ function M.new(deps)
 				})
 				local astart = {
 					run_id = run_id,
-					member_id = ("%s#%d"):format(run_id, seq),
+					member_id = member_id,
 					seq = seq,
 					label = label,
 					phase = phase,
@@ -1065,15 +1330,18 @@ function M.new(deps)
 
 				local task_entry = { seq = seq, settled = false }
 				inflight_tasks[seq] = task_entry
-				local acquired, acq_err = sem.acquire(cancel)
-				if not acquired or cancel:is_cancelled() or session_switched() then
+				local acquired, acq_err = sem.acquire(member_cancel)
+				if not acquired or member_cancel:is_cancelled() or cancel:is_cancelled() or session_switched() then
 					if session_switched() then
 						cancel:cancel()
 					end
 					if acquired then
 						sem.release()
 					end
-					local is_exhausted = acq_err == "exhausted" and not cancel:is_cancelled() and not session_switched()
+					local is_exhausted = acq_err == "exhausted"
+						and not member_cancel:is_cancelled()
+						and not cancel:is_cancelled()
+						and not session_switched()
 					member.status = is_exhausted and "failed" or "cancelled"
 					member.ok = false
 					member.error = session_switched() and "session changed; workflow cancelled"
@@ -1098,9 +1366,10 @@ function M.new(deps)
 						duration_ms = member.duration_ms,
 						ended_at_ms = member.ended_at_ms,
 					})
+					finish_member_task(seq, member)
 					local aend = {
 						run_id = run_id,
-						member_id = ("%s#%d"):format(run_id, seq),
+						member_id = member_id,
 						seq = seq,
 						label = label,
 						phase = phase,
@@ -1116,10 +1385,11 @@ function M.new(deps)
 
 				member.status = "running"
 				member.preview = "running…"
+				tasks_call("update", { task_id = member_id, last_action = "running" })
 				job_log(("[#%d %s] started"):format(seq, label))
 				emit_changed()
 
-				local child_cwd = agent_opts.cwd or run.cwd
+				local child_cwd = resolved_cwd
 				local child_plugins_cfg = {
 					subagent = { enabled = false },
 					workflow = { enabled = false },
@@ -1271,17 +1541,22 @@ function M.new(deps)
 				local r_ok, r_res = pcall(runner_fn, spawn_spec, {
 					provider = provider,
 					timeout_ms = cfg.child_timeout_ms,
-					stop_grace_ms = cfg.stop_grace_ms,
+					stop_grace_ms = eff_stop_grace_ms,
 					get_stop_deadline = function()
 						if cancel:is_cancelled() then
 							return ensure_stop_deadline()
 						end
-						return mare.task.clock() + (cfg.stop_grace_ms or 3000)
+						return mare.task.clock() + eff_stop_grace_ms
 					end,
-					cancel = cancel,
+					cancel = member_cancel,
 					on_handle = function(h)
 						child_handle = h
 						active_handles[seq] = h
+						local sid = extract_subagent_id(h)
+						if sid then
+							member.subagent_id = sid
+							tasks_call("update", { task_id = member_id, subagent_id = sid })
+						end
 					end,
 					on_event = function(ev)
 						if type(ev) ~= "table" then
@@ -1292,6 +1567,11 @@ function M.new(deps)
 							if type(item) == "table" and item.type == "tool_call" then
 								member.tool_calls = member.tool_calls + 1
 								member.preview = "● " .. tostring(item.name or "tool")
+								tasks_call("update", {
+									task_id = member_id,
+									tool_count = member.tool_calls,
+									last_action = member.preview,
+								})
 								emit_changed()
 							end
 						elseif ev.name == "item/delta" and type(ev.payload) == "table" then
@@ -1299,6 +1579,10 @@ function M.new(deps)
 								local line = first_nonempty_line(ev.payload.delta)
 								if line then
 									member.preview = line
+									tasks_call("update", {
+										task_id = member_id,
+										last_action = member.preview,
+									})
 									emit_changed()
 								end
 							end
@@ -1379,9 +1663,10 @@ function M.new(deps)
 					usage = outcome.usage,
 					summary = member.summary,
 				})
+				finish_member_task(seq, member)
 				local aend = {
 					run_id = run_id,
-					member_id = ("%s#%d"):format(run_id, seq),
+					member_id = member_id,
 					seq = seq,
 					label = label,
 					phase = phase,
@@ -1409,10 +1694,16 @@ function M.new(deps)
 			end,
 		}
 
+		local vm_cfg = cfg
+		if not run.background and eff_stop_grace_ms ~= cfg.stop_grace_ms then
+			vm_cfg = copy_value(cfg)
+			vm_cfg.stop_grace_ms = eff_stop_grace_ms
+		end
+
 		local vm_res = vm.run({
 			script = params.script,
 			args = params.args or {},
-			cfg = cfg,
+			cfg = vm_cfg,
 			concurrency = concurrency,
 			cancel = cancel,
 			sandbox_new = deps.sandbox_new,
@@ -1423,16 +1714,73 @@ function M.new(deps)
 		if vm_res.cancelled or session_switched() or next(inflight_tasks) ~= nil or next(active_handles) ~= nil then
 			local deadline = ensure_stop_deadline()
 			cancel:cancel()
-			for _, h in pairs(active_handles) do
+			local wait_helpers = {}
+			local function abort_wait_helpers()
+				for k, wt in pairs(wait_helpers) do
+					pcall(wt.abort, wt)
+					wait_helpers[k] = nil
+				end
+			end
+			local _wait_helpers_guard <close> = setmetatable({}, {
+				__close = abort_wait_helpers,
+			})
+			for seq, h in pairs(active_handles) do
 				if h and type(h.cancel) == "function" then
 					pcall(h.cancel, h)
+				end
+				local entry = inflight_tasks[seq]
+				if entry and not entry.settled and h and type(h.wait) == "function" then
+					wait_helpers[seq] = mare.task.spawn(function()
+						pcall(h.wait, h)
+						if not entry.settled and inflight_tasks[seq] == entry then
+							entry.settled = true
+							active_handles[seq] = nil
+							inflight_tasks[seq] = nil
+							local m = run.by_seq[seq]
+							if m then
+								m.status = "cancelled"
+								m.ok = false
+								m.error = "cancelled"
+								m.ended_at_ms = now_ms()
+								m.duration_ms = math.max(0, m.ended_at_ms - m.started_at_ms)
+								m.preview = "cancelled"
+								run.cancelled = run.cancelled + 1
+								writer.agent_end(seq, {
+									run_id = run_id,
+									seq = seq,
+									label = m.label,
+									phase = m.phase,
+									status = "cancelled",
+									ok = false,
+									error = "cancelled",
+									duration_ms = m.duration_ms,
+									ended_at_ms = m.ended_at_ms,
+								})
+								finish_member_task(seq, m)
+								events.emit(ctx, "workflow/agent-completed", {
+									run_id = run_id,
+									member_id = ("%s#%d"):format(run_id, seq),
+									seq = seq,
+									label = m.label,
+									phase = m.phase,
+									total = run.total,
+									ok = false,
+									status = "cancelled",
+									error = "cancelled",
+									duration_ms = m.duration_ms,
+								})
+							end
+						end
+					end)
 				end
 			end
 			while next(inflight_tasks) ~= nil and mare.task.clock() < deadline do
 				mare.task.sleep(20)
 			end
+			abort_wait_helpers()
 			for seq, entry in pairs(inflight_tasks) do
 				if not entry.settled then
+					entry.settled = true
 					local m = run.by_seq[seq]
 					if m then
 						local unconfirmed = active_handles[seq] ~= nil
@@ -1459,12 +1807,14 @@ function M.new(deps)
 							duration_ms = m.duration_ms,
 							ended_at_ms = m.ended_at_ms,
 						})
+						finish_member_task(seq, m)
 					end
 					inflight_tasks[seq] = nil
 				end
 			end
 		end
 
+		stop_cancel_watcher()
 		active_runs[run_id] = nil
 		run.ended_at_ms = now_ms()
 		run.duration_ms = math.max(0, run.ended_at_ms - run.started_at_ms)
@@ -1494,6 +1844,7 @@ function M.new(deps)
 			duration_ms = run.duration_ms,
 			ended_at_ms = run.ended_at_ms,
 		})
+		finish_root_task()
 
 		local end_payload = {
 			run_id = run_id,

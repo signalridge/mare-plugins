@@ -122,7 +122,7 @@ Shared multi-agent task board with directed acyclic dependencies, exclusive owne
 - **Options**:
   - `default_lease_ms` (`integer`, default `300000` ms, min `1000`): default lease duration on claim/assign.
   - `release_on_agent_end` (`boolean`, default `true`): automatically release active leases held by a subagent on `subagent/completed`.
-  - `widget` (`boolean`, default `true`): show compact `above-editor` summary widget.
+  - `widget` (`boolean`, default `true`): show compact `below-editor` summary widget.
   - `shared_file` (`boolean`, default `true`): mirror board state to a lock-guarded file under `<state>/team/`.
   - `session_id` (`string | nil`, default `nil`): optional shared parent session ID override (child agents on durable parent sessions automatically discover the parent session via `ctx.session:get`).
 
@@ -144,10 +144,10 @@ Whole-list task checklists with diff tracking, collapsible UI progress widget, a
 
 ### `workflow`
 
-Deterministic Lua multi-agent workflow orchestration running inside a bounded `mare.sandbox` VM, with a live `above-editor` progress panel, optional background job tracking, and durable session records (`workflow/run-start`, `workflow/agent-start`, `workflow/agent-end`, `workflow/run-end`). See [plugins/workflow/README.md](../plugins/workflow/README.md).
+Deterministic Lua multi-agent workflow orchestration running inside a bounded `mare.sandbox` VM, integrated with the core `tasks` dock (`kind = "workflow"`), optional background job tracking, and durable session records (`workflow/run-start`, `workflow/agent-start`, `workflow/agent-end`, `workflow/run-end`). See [plugins/workflow/README.md](../plugins/workflow/README.md).
 
 - **Category**: `agent` (`provide = { "workflows" }`)
-- **Injects**: `tools`, `task`, `bus` (follows optional `session`, `context`, `jobs`, `commands`, `ui`, `subagent`)
+- **Injects**: `tools`, `task`, `bus` (follows optional `session`, `context`, `jobs`, `commands`, `ui`, `subagent`, `tasks`)
 - **Tool**: `workflow` (or custom `tool_name`; registered unconditionally at startup so its name is reserved while disabled, with `/workflow on|off` or `tool_enabled = true` toggling availability; depth limit 1 rejects calls from child subagents)
   - Required: `script` (`string`, Lua ending with `return <json-value>`), `meta` (`{ name, description, when_to_use?, phases? }`, where `name` is lowercase kebab-case 1..64 chars matching `^[a-z][a-z0-9-]*$` with no consecutive `--` and no trailing `-`).
   - Optional: `args` (JSON object exposed as `args`), `run_in_background` (`boolean`, requires optional `jobs` service).
