@@ -5,7 +5,7 @@ return function(ctx, store, runtime, policy, cfg)
 		if err then
 			return { content = err, is_error = true }
 		end
-		local view = runtime.view()
+		local view = runtime.model_view()
 		if view.goal == nil then
 			view.goal = mare.json.null
 		end
@@ -40,7 +40,7 @@ return function(ctx, store, runtime, policy, cfg)
 	end
 	register(
 		"get_goal",
-		"Read the current goal, status, budgets, token usage, elapsed activity time and remaining tokens.",
+		"Read the current goal, status, budgets, token usage, elapsed activity time and remaining tokens. Supply goal.ref.goal_id and goal.ref.revision when calling update_goal (never top-level journal_revision).",
 		{},
 		{},
 		function()
@@ -70,8 +70,11 @@ return function(ctx, store, runtime, policy, cfg)
 		local previous_remove = remove_update_goal
 		remove_update_goal = register("update_goal", policy.update, {
 			status = { type = "string", enum = { "complete", "blocked", "paused" } },
-			goal_id = { type = "string" },
-			revision = { type = "integer" },
+			goal_id = { type = "string", description = "Exact goal.ref.goal_id returned by get_goal or create_goal." },
+			revision = {
+				type = "integer",
+				description = "Exact goal.ref.revision returned by get_goal or create_goal (never top-level journal_revision).",
+			},
 			blocked_reason = { type = "string" },
 		}, { "status", "goal_id", "revision" }, function(a)
 			local g, err =
@@ -196,9 +199,13 @@ return function(ctx, store, runtime, policy, cfg)
 					return { status = "rejected", reason = store.fault }
 				end
 				runtime.stopped = true
-				local g, err = runtime.status("paused", true)
+				local g, err, written = runtime.status("paused", true)
 				if g then
 					runtime.cancel()
+				end
+				if g and not written then
+					mare.ui.notify("Goal is already paused.", "info")
+					return
 				end
 				notify(g, err)
 			elseif action == "resume" then
@@ -346,7 +353,7 @@ return function(ctx, store, runtime, policy, cfg)
 			local g = store.get()
 			return g
 					and (policy.update .. "\nCurrent goal data (use get_goal for authoritative state):\n" .. mare.json.encode(
-						runtime.view()
+						runtime.model_view()
 					))
 				or nil
 		end,

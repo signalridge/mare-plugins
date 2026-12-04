@@ -282,6 +282,7 @@ return function(ctx, cfg, store)
 					end
 					if
 						not reserved.manual
+						and reserved.scheduled_at == task.record.scheduled_at
 						and mare.json.encode_strict(task.timing) == mare.json.encode_strict(reserved.timing)
 					then
 						local future, e

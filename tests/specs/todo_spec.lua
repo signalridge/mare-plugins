@@ -77,12 +77,27 @@ describe("todo", function()
 			},
 			session = {
 				info = function()
-					return { session_epoch = info.session_epoch, readonly = info.readonly }
+					return {
+						session_id = info.session_id,
+						session_epoch = info.session_epoch,
+						readonly = info.readonly,
+						ephemeral = info.ephemeral,
+					}
 				end,
-				list_records = function()
+				identity = function()
+					return "owner:" .. tostring(info.session_id) .. ":" .. tostring(info.session_epoch)
+				end,
+				list_records = function(self, _, lopts)
+					if lopts and lopts.owner ~= nil and lopts.owner ~= self:identity() then
+						return nil, "stale_session"
+					end
 					return { data = records }
 				end,
-				add_record = function(_, _, data)
+				add_record = function(self, _, data, sopts)
+					assert(sopts and type(sopts.owner) == "string" and sopts.owner ~= "", "opts.owner required")
+					if sopts.owner ~= self:identity() then
+						return nil, "stale_session"
+					end
 					writes = writes + 1
 					if fail then
 						error("disk failure", 0)
@@ -436,5 +451,35 @@ describe("todo", function()
 		expect.truthy(#logs >= 1)
 		expect.truthy(logs[1].msg:find("structured todo failure", 1, true))
 		expect.eq(provided.snapshot().todos, mare.json.null)
+	end)
+
+	it("passes caller-observed opts.owner on saved and ephemeral todo writes (#78)", function()
+		local recorded_opts = {}
+		ctx.session.add_record = function(self, _, data, sopts)
+			recorded_opts[#recorded_opts + 1] = sopts
+			assert(sopts and sopts.owner == self:identity(), "expected caller-observed opts.owner")
+			records[#records + 1] = data
+			return { durable = true }
+		end
+		info = { session_id = "eph-sess", session_epoch = "eph-ep-1", readonly = false, ephemeral = true }
+		expect.falsy(put("ephemeral task").is_error)
+		expect.eq(#recorded_opts, 1)
+		expect.eq(recorded_opts[1].owner, "owner:eph-sess:eph-ep-1")
+	end)
+
+	it("provides concise todo_write summary and places widget below-editor clear of toasts (#87)", function()
+		expect.eq(type(tool.summary), "function")
+		expect.eq(tool.summary({ todos = {} }), "TodoWrite(clear)")
+		expect.eq(tool.summary({ todos = { { content = "First", status = "in_progress" } } }), "TodoWrite(1 item)")
+		expect.eq(
+			tool.summary({
+				todos = {
+					{ content = "First", status = "completed" },
+					{ content = "Second", status = "in_progress" },
+				},
+			}),
+			"TodoWrite(2 items)"
+		)
+		expect.eq(widget.slot, "below-editor")
 	end)
 end)

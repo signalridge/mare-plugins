@@ -133,7 +133,15 @@ def main():
         work = root / "work"
         work.mkdir()
         (home / "config/init.lua").write_text(
-            f'mare.setup {{ model="faux/echo" }}\nmare.plugins.add {{ {{ "test/web", url="{package.as_uri()}" }} }}\n',
+            "mare.setup {\n"
+            '  model = "faux/echo",\n'
+            '  trust_default = "trust",\n'
+            "  plugins = {\n"
+            '    permissions = { preset = "auto", untrusted_preset = "auto", network = { default = "deny", allow = { "127.0.0.1" }, allow_local = true } },\n'
+            '    approvals = { policy = "never" },\n'
+            "  },\n"
+            "}\n"
+            f'mare.plugins.add {{ {{ "test/web", url="{package.as_uri()}" }} }}\n',
             encoding="utf-8",
         )
         capture = root / "capture.jsonl"
@@ -159,7 +167,7 @@ def main():
 
         sync = run("plugin", "sync")
         assert sync.returncode == 0, sync.stderr
-        doctor = run("doctor", "--json")
+        doctor = run("doctor", "--trust", "--json")
         checks = json.loads(doctor.stdout)["checks"]
         assert any(c["name"] == "web cancellation" and c["ok"] for c in checks), (
             doctor.stdout + doctor.stderr
@@ -222,7 +230,7 @@ def main():
                 if case == "plain"
                 else ["--no-session"]
             )
-            result = run("-p", "--permission", "full-access", *session, "fetch fixture")
+            result = run("-p", "--permission", "auto", "--approval-policy", "never", *session, "fetch fixture")
             assert result.returncode == 0, result.stderr
             requests = [json.loads(line) for line in capture.read_text(encoding="utf-8").splitlines()]
             assert len(requests) == 2, (case, requests, result.stderr)
@@ -270,7 +278,14 @@ def main():
         configured_home = root / "configured-home"
         (configured_home / "config").mkdir(parents=True)
         (configured_home / "config/init.lua").write_text(
-            'mare.setup { model="faux/echo" }\n'
+            "mare.setup {\n"
+            '  model = "faux/echo",\n'
+            '  trust_default = "trust",\n'
+            "  plugins = {\n"
+            '    permissions = { preset = "auto", untrusted_preset = "auto", network = { default = "deny", allow = { "127.0.0.1" }, allow_local = true } },\n'
+            '    approvals = { policy = "never" },\n'
+            "  },\n"
+            "}\n"
             f'mare.plugins.add {{ {{ "test/web", url="{package.as_uri()}" }} }}\n'
             'mare.plugin("web", { search_max_queries = 2, fetch_max_output_chars = 160 })\n'
             # /timeout blocks up to 5 s, so 1 s still trips it; 50 ms also timed out /table and
@@ -322,7 +337,7 @@ def main():
                 )
                 cfg_env["MARE_FAUX_SCRIPT"] = str(script)
                 cfg_res = subprocess.run(
-                    [str(BIN), "-C", str(work), "-p", "--permission", "full-access", "--no-session", "cfg test"],
+                    [str(BIN), "-C", str(work), "-p", "--permission", "auto", "--approval-policy", "never", "--no-session", "cfg test"],
                     env=cfg_env,
                     check=False,
                     capture_output=True,
@@ -365,7 +380,9 @@ def main():
         restored = run(
             "-p",
             "--permission",
-            "full-access",
+            "auto",
+            "--approval-policy",
+            "never",
             "--resume",
             "web-persisted",
             "inspect prior fetched page",

@@ -12,7 +12,6 @@ local wf_plugin = support.load_plugin("workflow", {
 	"workflow.events",
 	"workflow.records",
 	"workflow.vm",
-	"workflow.panel",
 	"workflow.summary",
 	"workflow.engine",
 })
@@ -204,18 +203,37 @@ describe("workflow", function()
 	it("enforces monotonic prefix invariant in session records and reconstructs interrupted runs", function()
 		local stored = {}
 		local fail_next = false
+		local cur_sess_id, cur_sess_epoch = "sess-1", "gen-1"
 		local session_mock = {
 			info = function()
-				return { session_id = "sess-1", session_epoch = "gen-1", ephemeral = false, readonly = false }
+				return { session_id = cur_sess_id, session_epoch = cur_sess_epoch, ephemeral = false, readonly = false }
 			end,
-			add_record = function(_, kind, data)
+			identity = function()
+				return "owner:" .. tostring(cur_sess_id) .. ":" .. tostring(cur_sess_epoch)
+			end,
+			add_record = function(self, kind, data, opts)
+				assert(
+					not (opts and (opts.session_id ~= nil or opts.session_epoch ~= nil)),
+					"legacy session_id/session_epoch forbidden on add_record"
+				)
+				assert(opts and type(opts.owner) == "string" and opts.owner ~= "", "owner required on add_record")
+				if opts.owner ~= self:identity() then
+					return nil, "stale_session"
+				end
 				if fail_next then
 					error("disk full", 0)
 				end
 				stored[#stored + 1] = { kind = kind, data = data }
 				return { durable = true }
 			end,
-			list_records = function(_, kind)
+			list_records = function(self, kind, opts)
+				assert(
+					not (opts and (opts.session_id ~= nil or opts.session_epoch ~= nil)),
+					"legacy session_id/session_epoch forbidden on list_records"
+				)
+				if opts and opts.owner ~= nil and opts.owner ~= self:identity() then
+					return nil, "stale_session"
+				end
 				local out = {}
 				for _, r in ipairs(stored) do
 					if r.kind == kind then
@@ -253,6 +271,17 @@ describe("workflow", function()
 		expect.eq(#reconstructed, 2)
 		expect.eq(reconstructed[1].status, "completed")
 		expect.eq(reconstructed[2].status, "interrupted")
+
+		-- Stale writer after session switch refuses write without touching B
+		local before_stale = #stored
+		local w_stale = records.new_writer(function()
+			return session_mock
+		end)
+		expect.truthy(w_stale.run_start({ run_id = "r-stale", name = "s", description = "d", started_at_ms = 30 }))
+		cur_sess_id, cur_sess_epoch = "sess-2", "gen-1"
+		expect.falsy(w_stale.agent_start(1, { run_id = "r-stale", seq = 1, label = "a", started_at_ms = 31 }))
+		expect.eq(#stored, before_stale + 1)
+		cur_sess_id, cur_sess_epoch = "sess-1", "gen-1"
 		expect.eq(reconstructed[2].agents[1].status, "interrupted")
 	end)
 
@@ -966,7 +995,18 @@ describe("workflow", function()
 						info = function()
 							return pre_sess
 						end,
-						add_record = function(_, k, d)
+						identity = function()
+							return "owner:" .. tostring(pre_sess.session_id) .. ":" .. tostring(pre_sess.session_epoch)
+						end,
+						add_record = function(self, k, d, opts)
+							assert(
+								not (opts and (opts.session_id ~= nil or opts.session_epoch ~= nil)),
+								"legacy session_id/session_epoch forbidden"
+							)
+							assert(opts and type(opts.owner) == "string" and opts.owner ~= "", "owner required")
+							if opts.owner ~= self:identity() then
+								return nil, "stale_session"
+							end
 							pre_recs[#pre_recs + 1] = { k = k, d = d }
 							return { durable = true }
 						end,
@@ -1537,22 +1577,11 @@ describe("workflow", function()
 			runner_gate:cancel()
 			h:wait({ timeout_ms = 1000 })
 
-			-- 2. _run_guard:__close calls panel.clear deterministically instead of animated panel.finish on task abort
-			local clear_calls, finish_calls = 0, 0
-			local attached_tok = mare.task.token()
+			-- 2. _run_guard:__close cancels handles and disposes registered task disposers on task abort
+			local abort_handle_cancelled = 0
+			local disposed_tasks = {}
+			local handle_ready_tok = mare.task.token()
 			local abort_hold = mare.task.token()
-			local fake_panel = {
-				attach = function()
-					attached_tok:cancel()
-				end,
-				invalidate = function() end,
-				clear = function()
-					clear_calls = clear_calls + 1
-				end,
-				finish = function()
-					finish_calls = finish_calls + 1
-				end,
-			}
 			local err_eng = engine_mod.new({
 				ctx = {
 					bus = {
@@ -1565,26 +1594,47 @@ describe("workflow", function()
 				get_cfg = function()
 					return cfg
 				end,
-				svc = {},
-				panel = fake_panel,
-				runner = function()
+				svc = {
+					tasks = {
+						register = function(_, spec)
+							return function()
+								disposed_tasks[spec.task_id] = (disposed_tasks[spec.task_id] or 0) + 1
+							end
+						end,
+						update = function() end,
+						finish = function() end,
+					},
+				},
+				runner = function(_, opts)
+					if opts.on_handle then
+						opts.on_handle({
+							cancel = function()
+								abort_handle_cancelled = abort_handle_cancelled + 1
+							end,
+						})
+					end
+					handle_ready_tok:cancel()
 					abort_hold:wait()
 					return { ok = true, text = "ok" }
 				end,
 			})
 			local aborted_run_task = mare.task.spawn(function()
 				err_eng.run({
-					meta = { name = "abort-panel", description = "Task abort after attach" },
+					meta = { name = "abort-guard", description = "Task abort cleans up handles and disposers" },
 					script = [[ return agent("a") ]],
 				})
 			end)
-			attached_tok:wait()
+			handle_ready_tok:wait()
 			mare.task.sleep(10)
 			aborted_run_task:abort()
 			pcall(aborted_run_task.wait, aborted_run_task)
 			abort_hold:cancel()
-			expect.eq(clear_calls, 1)
-			expect.eq(finish_calls, 0)
+			expect.eq(abort_handle_cancelled, 1)
+			local total_disposed = 0
+			for _, cnt in pairs(disposed_tasks) do
+				total_disposed = total_disposed + cnt
+			end
+			expect.eq(total_disposed, 2)
 
 			-- 3. Unconfirmed stop via timeout settlement path counts in run.failed (matching normal path), not run.cancelled
 			local stuck_cfg = config.normalize({ stop_grace_ms = 20, sync_timeout_ms = 2000 })
@@ -1902,4 +1952,1589 @@ describe("workflow", function()
 			end
 		end
 	)
+
+	it(
+		"strips __wf_fatal Lua tracebacks from tool/summary errors and gives results.errors[i] readable __tostring (#75)",
+		function()
+			local vm_mod = require("workflow.vm")
+			local logged_msgs = {}
+			local ctx = {
+				spawn = function(_, fn)
+					return mare.task.spawn(fn)
+				end,
+			}
+			local cur_cfg = config.normalize({ max_total_agents = 1, sync_timeout_ms = 2000 })
+			local eng = engine_mod.new({
+				ctx = ctx,
+				get_cfg = function()
+					return cur_cfg
+				end,
+				svc = {
+					session = {
+						info = function()
+							return { session_id = "s-tb", session_epoch = "g-1", ephemeral = false, readonly = false }
+						end,
+					},
+				},
+				runner = function(spec)
+					if spec.task == "fail-child" then
+						return { ok = false, status = "failed", error = "child boom" }
+					end
+					return { ok = true, text = "ok" }
+				end,
+			})
+
+			-- 1. results.errors[i] has readable __tostring, and log(res.errors[i]) stays JSON-safe with strict encoder
+			local str_res = eng.run({
+				meta = { name = "err-tostring", description = "Error record formatting" },
+				script = [[
+					local res = parallel({
+						function() return agent("fail-child") end,
+						function() error("stage boom") end,
+					})
+					local s1 = tostring(res.errors[1])
+					local s2 = tostring(res.errors[2])
+					assert(not s1:find("table:", 1, true), s1)
+					assert(not s2:find("table:", 1, true), s2)
+					log(res.errors[1])
+					log(s1)
+					return { s1 = s1, s2 = s2, e1 = res.errors[1], e2 = res.errors[2] }
+				]],
+			})
+			expect.falsy(str_res.is_error, str_res.content)
+			expect.match(str_res.details.result.s1, "child boom")
+			expect.match(str_res.details.result.s2, "stage boom")
+			expect.falsy(str_res.details.result.s2:find("stack traceback", 1, true))
+			expect.truthy(mare.json.encode_strict(str_res.details.result.e1))
+
+			-- 2. Fatal __wf_fatal aborts strip Lua stack traceback frames from content and run.error
+			local tb_res = eng.run({
+				meta = { name = "fatal-tb", description = "Strip traceback on fatal error" },
+				script = [[
+					local function deep()
+						parallel({
+							function() return agent("one") end,
+							function() return agent("two") end,
+						})
+					end
+					deep()
+					return true
+				]],
+			})
+			expect.truthy(tb_res.is_error)
+			expect.match(tb_res.content, "max_total_agents")
+			expect.falsy(tb_res.content:find("stack traceback", 1, true))
+			expect.falsy(tb_res.content:find("__WF_FATAL__", 1, true))
+			expect.falsy(tostring(tb_res.details.run.error):find("stack traceback", 1, true))
+
+			-- 3. Simulated raw mlua traceback from vm.run is stripped cleanly for user output while diagnostics keep raw
+			local diag_logged = nil
+			local clean_out = vm_mod.run({
+				script = "return 1",
+				cfg = cur_cfg,
+				callbacks = {
+					phase = function() end,
+					log = function(m)
+						logged_msgs[#logged_msgs + 1] = m
+					end,
+					check_items = function() end,
+					agent = function()
+						return { ok = true, value = "ok" }
+					end,
+				},
+				sandbox_new = function()
+					return {
+						run = function()
+							return nil,
+								'runtime error: __WF_FATAL__:[string "=workflow"]:9: budget reached\nstack traceback:\n\t[C]: in function error\n\tworkflow:9: in main chunk'
+						end,
+					}
+				end,
+			})
+			expect.falsy(clean_out.ok)
+			expect.eq(clean_out.error, "budget reached")
+			expect.truthy(tostring(clean_out.raw_error):find("stack traceback", 1, true))
+			local orig_log = mare.log
+			mare.log = function(_, msg)
+				diag_logged = msg
+			end
+			local _restore_log <close> = setmetatable({}, {
+				__close = function()
+					mare.log = orig_log
+				end,
+			})
+			expect.eq(
+				vm_mod.strip_fatal_prefix(
+					"runtime error: __WF_FATAL__:plugins/workflow/lua/workflow/vm.lua:350: internal boom\nstack traceback:\n\tx"
+				),
+				"internal boom"
+			)
+		end
+	)
+
+	it(
+		"decouples background workflows from foreground exec_ctx, preserves narrowed policy, handles mid-queue switch, and exits non-zero on all-agent failure (#72)",
+		function()
+			local cur_sess = { session_id = "bg-s1", session_epoch = "bg-e1", ephemeral = false, readonly = false }
+			local cur_owner = "owner:bg-s1:bg-e1"
+			local cur_records = {}
+			local seen_specs = {}
+			local tracked_jobs = {}
+			local fg_cancel = mare.task.token()
+			local fg_exec_ctx = {
+				sandbox = {
+					level = "read-only",
+					network = false,
+					deny_read = { "/secret/key" },
+					accept_partial = { "fs_deny_read" },
+				},
+				cancel = fg_cancel,
+			}
+
+			local orig_exec = mare.exec
+			local orig_proc_sandbox = mare.proc and mare.proc.sandbox or nil
+			local _restore <close> = setmetatable({}, {
+				__close = function()
+					mare.exec = orig_exec
+					if mare.proc then
+						mare.proc.sandbox = orig_proc_sandbox
+					end
+				end,
+			})
+
+			local live_exec = nil
+			mare.exec = {
+				current = function()
+					return live_exec
+				end,
+			}
+
+			-- Mock ctx.spawn verifying it runs outside foreground exec_ctx and survives fg_cancel:cancel()
+			local apply_exec_at_spawn = nil
+			local ctx = {
+				spawn = function(_, fn)
+					local spawned_during_exec = mare.exec.current()
+					return mare.task.spawn(function()
+						if spawned_during_exec == nil then
+							local saved = live_exec
+							live_exec = nil
+							local _g <close> = setmetatable({}, {
+								__close = function()
+									live_exec = saved
+								end,
+							})
+							apply_exec_at_spawn = true
+							fn()
+						else
+							-- Simulate foreground exec_ctx cancellation killing any coupled task
+							apply_exec_at_spawn = false
+							fg_cancel:wait()
+							error("foreground exec_ctx cancelled", 0)
+						end
+					end)
+				end,
+			}
+
+			local cfg = config.normalize({ sync_timeout_ms = 2000, stop_grace_ms = 50 })
+			local fail_agent = false
+			-- Constructed outside any tool exec_ctx (like plugin apply())
+			local eng = engine_mod.new({
+				ctx = ctx,
+				get_cfg = function()
+					return cfg
+				end,
+				svc = {
+					session = {
+						info = function()
+							return cur_sess
+						end,
+						identity = function()
+							return cur_owner
+						end,
+						add_record = function(self, kind, data, opts)
+							if opts and opts.owner ~= cur_owner then
+								return nil, "stale_session"
+							end
+							cur_records[#cur_records + 1] = { kind = kind, data = data }
+							return { durable = true }
+						end,
+					},
+					jobs = {
+						track = function(_, j)
+							tracked_jobs[#tracked_jobs + 1] = j
+							return { job_id = "bg-job-" .. #tracked_jobs }
+						end,
+					},
+				},
+				runner = function(spec)
+					seen_specs[#seen_specs + 1] = spec
+					mare.task.sleep(20)
+					if fail_agent then
+						return { ok = false, status = "failed", error = "agent failed in bg" }
+					end
+					return { ok = true, text = "bg-ok" }
+				end,
+			})
+
+			-- 1. Launch background workflow under narrowed foreground exec_ctx, then cancel fg_cancel immediately
+			live_exec = fg_exec_ctx
+			local bg1 = eng.run({
+				meta = { name = "bg-decoupled", description = "Decoupled & policy preserved" },
+				script = [[
+					local r = parallel({ function() return agent("work") end })
+					return r[1]
+				]],
+				run_in_background = true,
+			}, {
+				cwd = "/repo",
+				cancel = fg_cancel,
+				permissions = { network = false, write = false },
+			})
+			live_exec = nil
+			expect.falsy(bg1.is_error, bg1.content)
+			expect.truthy(bg1.details.background)
+			fg_cancel:cancel()
+
+			local st1 = tracked_jobs[1].handle:wait({ timeout_ms = 2000 })
+			expect.eq(st1.state, "exited")
+			expect.eq(st1.code, 0)
+			expect.eq(apply_exec_at_spawn, true)
+			expect.eq(#seen_specs, 1)
+			expect.eq(seen_specs[1].permission, "read-only")
+			expect.eq(seen_specs[1].permission_ceiling, "read-only")
+			expect.eq(seen_specs[1].config.plugins.permissions.network, false)
+			expect.eq(seen_specs[1].config.plugins.permissions.deny_read[1], "/secret/key")
+
+			-- 2. All-agent failure (completed=0, failed>0) in background propagates exit code 1 even without throwing
+			fail_agent = true
+			local fg2 = mare.task.token()
+			local fg2_exec = {
+				sandbox = { level = "workspace-write", network = true },
+				cancel = fg2,
+			}
+			live_exec = fg2_exec
+			local bg2 = eng.run({
+				meta = { name = "bg-all-fail", description = "All agents fail" },
+				script = [[
+					local r = parallel({ function() return agent("fail") end })
+					return { failed = 1 }
+				]],
+				run_in_background = true,
+			}, { cwd = "/repo", cancel = fg2 })
+			live_exec = nil
+			fg2:cancel()
+			expect.falsy(bg2.is_error)
+			local st2 = tracked_jobs[2].handle:wait({ timeout_ms = 2000 })
+			expect.eq(st2.state, "exited")
+			expect.eq(st2.code, 1)
+
+			-- 3. Mid-queue session switch detected by owner identity change (even if session_id/epoch match!)
+			fail_agent = false
+			local recs_before_sw = #cur_records
+			local delayed_spawn_gate = mare.task.token()
+			local slow_ctx = {
+				spawn = function(_, fn)
+					return mare.task.spawn(function()
+						delayed_spawn_gate:wait()
+						fn()
+					end)
+				end,
+			}
+			local sw_job = nil
+			local sw_eng = engine_mod.new({
+				ctx = slow_ctx,
+				get_cfg = function()
+					return cfg
+				end,
+				svc = {
+					session = {
+						info = function()
+							return cur_sess
+						end,
+						identity = function()
+							return cur_owner
+						end,
+						add_record = function(_, k, d)
+							cur_records[#cur_records + 1] = { k = k, d = d }
+							return { durable = true }
+						end,
+					},
+					jobs = {
+						track = function(_, j)
+							sw_job = j
+							return { job_id = "bg-sw-owner" }
+						end,
+					},
+				},
+				runner = function()
+					return { ok = true, text = "should not run" }
+				end,
+			})
+			sw_eng.run({
+				meta = { name = "bg-owner-switch", description = "Owner switch mid-queue" },
+				script = [[ return agent("never") ]],
+				run_in_background = true,
+			})
+			cur_owner = "owner:bg-s1:different-identity"
+			sw_eng.on_session_changed()
+			delayed_spawn_gate:cancel()
+			local st3 = sw_job.handle:wait({ timeout_ms = 2000 })
+			expect.eq(st3.state, "exited")
+			expect.eq(st3.code, 1)
+			expect.eq(#cur_records, recs_before_sw)
+		end
+	)
+
+	it("reports 1-based user script lines without double runtime error prefixes (#86)", function()
+		local vm_mod = require("workflow.vm")
+		local cfg = config.normalize({ sync_timeout_ms = 2000, stop_grace_ms = 1000 })
+		local cb = {
+			phase = function() end,
+			log = function() end,
+			check_items = function() end,
+			agent = function()
+				return { ok = true, value = "ok" }
+			end,
+		}
+
+		local r1 = vm_mod.run({ script = 'error("boom")', cfg = cfg, callbacks = cb })
+		expect.falsy(r1.ok)
+		expect.match(r1.error, "sandbox:1:")
+		expect.match(r1.error, "boom")
+		expect.falsy(tostring(r1.raw_error):find("runtime error: runtime error:", 1, true))
+
+		local r2 = vm_mod.run({ script = "\n\n\nerror('boom4')", cfg = cfg, callbacks = cb })
+		expect.falsy(r2.ok)
+		expect.match(r2.error, "sandbox:4:")
+		expect.match(r2.error, "boom4")
+		expect.falsy(tostring(r2.raw_error):find("runtime error: runtime error:", 1, true))
+
+		local r3 = vm_mod.run({
+			script = 'local p = parallel({ function() error("pboom") end }); return tostring(p.errors[1])',
+			cfg = cfg,
+			callbacks = cb,
+		})
+		expect.truthy(r3.ok)
+		expect.match(r3.result, "sandbox:1:")
+		expect.match(r3.result, "pboom")
+	end)
+
+	it(
+		"resolves relative agent cwd against workflow cwd and rejects unresolvable relative cwd clearly (#86)",
+		function()
+			local spawned = {}
+			local cfg = config.normalize({ sync_timeout_ms = 2000 })
+			local eng = engine_mod.new({
+				ctx = {
+					spawn = function(_, fn)
+						return mare.task.spawn(fn)
+					end,
+				},
+				get_cfg = function()
+					return cfg
+				end,
+				svc = {},
+				runner = function(spec)
+					spawned[#spawned + 1] = spec
+					return { ok = true, text = tostring(spec.cwd) }
+				end,
+			})
+
+			local res = eng.run({
+				meta = { name = "rel-cwd", description = "Resolve relative cwd" },
+				script = [[
+				local a = agent("sub", { cwd = "sub3" })
+				local b = agent("norm", { cwd = "./sub1/../sub2" })
+				return { a = a, b = b }
+			]],
+			}, { cwd = "/repo" })
+			expect.falsy(res.is_error, res.content)
+			expect.eq(#spawned, 2)
+			expect.eq(spawned[1].cwd, "/repo/sub3")
+			expect.eq(spawned[2].cwd, "/repo/sub2")
+
+			local bad_res = eng.run({
+				meta = { name = "bad-cwd", description = "Reject empty/unresolvable cwd" },
+				script = [[ return agent("sub", { cwd = "   " }) ]],
+			}, { cwd = "/repo" })
+			expect.truthy(bad_res.is_error)
+			expect.match(bad_res.content, "cwd")
+
+			local orig_mare_cwd = mare.cwd
+			mare.cwd = nil
+			local no_base_res = eng.run({
+				meta = { name = "no-base-cwd", description = "Reject relative cwd without base" },
+				script = [[ return agent("sub", { cwd = "sub3" }) ]],
+			}, { cwd = "" })
+			mare.cwd = orig_mare_cwd
+			expect.truthy(no_base_res.is_error)
+			expect.match(no_base_res.content, "cwd")
+		end
+	)
+
+	it(
+		"settles foreground cancellation and persists agent-end/run-end strictly inside core cancel_grace_ms (#85)",
+		function()
+			local persisted = {}
+			local cur_sess = { session_id = "s-fg-cancel", session_epoch = "e1", ephemeral = false, readonly = false }
+			local default_cfg = config.normalize({}) -- stop_grace_ms = 3000 > core cancel_grace_ms = 2000
+			local orig_subagent = mare.subagent
+			local started_count = 0
+			local both_started = mare.task.token()
+			local release_children = mare.task.token()
+			local _restore_subagent <close> = setmetatable({}, {
+				__close = function()
+					release_children:cancel()
+					mare.subagent = orig_subagent
+				end,
+			})
+
+			mare.subagent = {
+				start = function()
+					started_count = started_count + 1
+					if started_count == 2 then
+						both_started:cancel()
+					end
+					return {
+						subagent_id = function()
+							return "sub-slow-" .. tostring(started_count)
+						end,
+						wait = function()
+							-- Simulates child work taking longer than core's 2000ms cancel grace
+							release_children:wait()
+							return { text = "too late" }
+						end,
+						cancel = function() end,
+					}
+				end,
+			}
+
+			local eng = engine_mod.new({
+				ctx = {
+					spawn = function(_, fn)
+						return mare.task.spawn(fn)
+					end,
+				},
+				get_cfg = function()
+					return default_cfg
+				end,
+				svc = {
+					session = {
+						info = function()
+							return cur_sess
+						end,
+						identity = function()
+							return "owner-fg-cancel"
+						end,
+						add_record = function(_, kind, data)
+							persisted[#persisted + 1] = { kind = kind, data = data }
+							return { durable = true }
+						end,
+						list_records = function(_, kind)
+							local out = {}
+							for _, rec in ipairs(persisted) do
+								if rec.kind == kind then
+									out[#out + 1] = rec.data
+								end
+							end
+							return { data = out }
+						end,
+					},
+				},
+			})
+
+			local fg_tok = mare.task.token()
+			local cancel_at_ms = nil
+			mare.task.spawn(function()
+				both_started:wait()
+				mare.task.sleep(30)
+				cancel_at_ms = mare.task.clock()
+				fg_tok:cancel()
+			end)
+
+			local settled_ok, fg_res = mare.task.timeout(1800, function()
+				return eng.run({
+					meta = { name = "fg-esc", description = "Slow children beyond core grace" },
+					script = [[
+					return parallel({
+						function() return agent("slow-1") end,
+						function() return agent("slow-2") end,
+					})
+				]],
+				}, { cancel = fg_tok, cwd = "/repo" })
+			end)
+			local cancel_elapsed = cancel_at_ms and (mare.task.clock() - cancel_at_ms) or 9999
+			expect.truthy(
+				settled_ok,
+				"foreground workflow must settle inside core 2000ms cancel grace (took "
+					.. tostring(cancel_elapsed)
+					.. "ms)"
+			)
+			expect.truthy(fg_res and fg_res.cancelled)
+
+			local kinds = {}
+			for _, rec in ipairs(persisted) do
+				kinds[rec.kind] = (kinds[rec.kind] or 0) + 1
+			end
+			expect.eq(kinds["workflow/run-start"], 1)
+			expect.eq(kinds["workflow/agent-start"], 2)
+			expect.eq(kinds["workflow/agent-end"], 2)
+			expect.eq(kinds["workflow/run-end"], 1)
+
+			local reconstructed = assert(records.reconstruct({
+				info = function()
+					return cur_sess
+				end,
+				identity = function()
+					return "owner-fg-cancel"
+				end,
+				list_records = function(_, kind)
+					local out = {}
+					for _, rec in ipairs(persisted) do
+						if rec.kind == kind then
+							out[#out + 1] = rec.data
+						end
+					end
+					return { data = out }
+				end,
+			}))
+			expect.eq(#reconstructed, 1)
+			expect.eq(reconstructed[1].status, "cancelled")
+			expect.truthy((reconstructed[1].duration_ms or 0) >= 20)
+			expect.eq(reconstructed[1].counts.failed, 0)
+
+			-- Also verify cooperative clean-cancel path writes cancelled agent-end & run-end
+			persisted = {}
+			started_count = 0
+			both_started = mare.task.token()
+			local clean_children = {}
+			mare.subagent = {
+				start = function()
+					started_count = started_count + 1
+					local idx = started_count
+					local c_tok = mare.task.token()
+					clean_children[idx] = c_tok
+					if idx == 2 then
+						both_started:cancel()
+					end
+					return {
+						subagent_id = function()
+							return "sub-clean-" .. tostring(idx)
+						end,
+						wait = function()
+							c_tok:wait()
+							return { error = "cancelled", error_kind = "cancelled" }
+						end,
+						cancel = function()
+							mare.task.spawn(function()
+								mare.task.sleep(25)
+								c_tok:cancel()
+							end)
+						end,
+					}
+				end,
+			}
+			local clean_tok = mare.task.token()
+			mare.task.spawn(function()
+				both_started:wait()
+				mare.task.sleep(30)
+				clean_tok:cancel()
+			end)
+			local ok_clean, clean_res = mare.task.timeout(1800, function()
+				return eng.run({
+					meta = { name = "fg-esc-clean", description = "Clean child cancel" },
+					script = [[
+					return parallel({
+						function() return agent("c1") end,
+						function() return agent("c2") end,
+					})
+				]],
+				}, { cancel = clean_tok, cwd = "/repo" })
+			end)
+			expect.truthy(ok_clean)
+			expect.truthy(clean_res and clean_res.cancelled)
+			local recon_clean = assert(records.reconstruct({
+				info = function()
+					return cur_sess
+				end,
+				identity = function()
+					return "owner-fg-cancel"
+				end,
+				list_records = function(_, kind)
+					local out = {}
+					for _, rec in ipairs(persisted) do
+						if rec.kind == kind then
+							out[#out + 1] = rec.data
+						end
+					end
+					return { data = out }
+				end,
+			}))
+			expect.eq(#recon_clean, 1)
+			expect.eq(recon_clean[1].status, "cancelled")
+			expect.eq(recon_clean[1].counts.cancelled, 2)
+			expect.eq(recon_clean[1].counts.failed, 0)
+			expect.truthy((recon_clean[1].duration_ms or 0) >= 20)
+		end
+	)
+
+	it(
+		"registers workflow runs and phase-grouped members with core tasks service without above-editor widgets (#81)",
+		function()
+			local registered = {}
+			local updates = {}
+			local finishes = {}
+			local disposed = {}
+			local widgets_created = {}
+
+			local tasks_svc = {
+				register = function(_, spec)
+					registered[#registered + 1] = spec
+					return function()
+						disposed[spec.task_id] = (disposed[spec.task_id] or 0) + 1
+					end
+				end,
+				update = function(_, spec)
+					updates[#updates + 1] = spec
+				end,
+				finish = function(_, task_id, status, opts)
+					finishes[#finishes + 1] = { task_id = task_id, status = status, opts = opts }
+				end,
+			}
+
+			wf_plugin.apply({
+				tools = { register = function() end, touch = function() end },
+				commands = { register = function() end },
+				context = { section = function() end, invalidate = function() end },
+				ui = {
+					widget = function(_, name, def)
+						widgets_created[name] = def
+					end,
+					invalidate = function() end,
+					register_entry_renderer = function() end,
+				},
+				session = {
+					info = function()
+						return { session_id = "wf-s-81", session_epoch = "e-1", ephemeral = false, readonly = false }
+					end,
+					list_records = function()
+						return { data = {} }
+					end,
+				},
+				provide = function() end,
+				on = function() end,
+				spawn = function(_, fn)
+					return mare.task.spawn(fn)
+				end,
+			}, support.default_config(wf_plugin))
+			expect.eq(widgets_created.workflow, nil)
+
+			local cfg = config.normalize({ sync_timeout_ms = 2000 })
+			local eng = engine_mod.new({
+				ctx = {
+					spawn = function(_, fn)
+						return mare.task.spawn(fn)
+					end,
+				},
+				get_cfg = function()
+					return cfg
+				end,
+				svc = { tasks = tasks_svc },
+				runner = function(spec, opts)
+					if opts.on_handle then
+						opts.on_handle({
+							subagent_id = function()
+								return "sa-" .. tostring(spec.seq)
+							end,
+							cancel = function() end,
+						})
+					end
+					if opts.on_event then
+						opts.on_event({
+							name = "item/started",
+							payload = { item = { type = "tool_call", name = "grep" } },
+						})
+					end
+					return { ok = true, text = "done-" .. tostring(spec.seq) }
+				end,
+			})
+
+			local res = eng.run({
+				meta = {
+					name = "tasks-sync",
+					description = "Sync run & members into core tasks",
+					phases = { { title = "Plan" }, { title = "Build" } },
+				},
+				script = [[
+				local a = agent("first", { label = "planner" })
+				phase("Build")
+				local b = agent("second", { label = "builder" })
+				return { a = a, b = b }
+			]],
+			}, { cwd = "/repo" })
+			expect.falsy(res.is_error, res.content)
+
+			expect.eq(#registered, 3)
+			expect.eq(registered[1].kind, "workflow")
+			expect.eq(registered[1].type, "workflow")
+			expect.eq(registered[1].label, "tasks-sync")
+			expect.eq(registered[1].phase, "Plan")
+			expect.eq(type(registered[1].cancel), "function")
+
+			local run_id = registered[1].task_id
+			expect.eq(registered[2].kind, "subagent")
+			expect.eq(registered[2].parent_id, run_id)
+			expect.eq(registered[2].phase, "Plan")
+			expect.eq(type(registered[2].cancel), "function")
+			expect.eq(registered[3].kind, "subagent")
+			expect.eq(registered[3].parent_id, run_id)
+			expect.eq(registered[3].phase, "Build")
+
+			local bound_sa1, phase_build, saw_tool = false, false, false
+			for _, u in ipairs(updates) do
+				if u.task_id == registered[2].task_id and u.subagent_id == "sa-1" then
+					bound_sa1 = true
+				end
+				if u.task_id == run_id and u.phase == "Build" then
+					phase_build = true
+				end
+				if u.task_id == registered[2].task_id and u.tool_count == 1 then
+					saw_tool = true
+				end
+			end
+			expect.truthy(bound_sa1)
+			expect.truthy(phase_build)
+			expect.truthy(saw_tool)
+
+			expect.eq(#finishes, 3)
+			expect.eq(finishes[3].task_id, run_id)
+			expect.eq(finishes[3].status, "completed")
+			expect.truthy((disposed[run_id] or 0) >= 1)
+			expect.truthy((disposed[registered[2].task_id] or 0) >= 1)
+			expect.truthy((disposed[registered[3].task_id] or 0) >= 1)
+
+			-- Individual member cancel stops only that member without aborting sibling, and stop_unconfirmed maps to interrupted
+			registered, updates, finishes, disposed = {}, {}, {}, {}
+			local member_eng = engine_mod.new({
+				ctx = {
+					spawn = function(_, fn)
+						return mare.task.spawn(fn)
+					end,
+				},
+				get_cfg = function()
+					return config.normalize({ sync_timeout_ms = 2000, stop_grace_ms = 50 })
+				end,
+				svc = { tasks = tasks_svc },
+				runner = function(spec, opts)
+					if spec.task == "stop-me" then
+						opts.cancel:wait()
+						return { ok = false, status = "cancelled", error = "cancelled" }
+					elseif spec.task == "stuck" then
+						return { ok = false, status = "stop_unconfirmed", stop_unconfirmed = true, error = "stuck" }
+					end
+					mare.task.sleep(20)
+					return { ok = true, text = "sibling-ok" }
+				end,
+			})
+			mare.task.spawn(function()
+				while #registered < 3 do
+					mare.task.sleep(5)
+				end
+				registered[2].cancel(registered[2].task_id)
+			end)
+			local mres = member_eng.run({
+				meta = { name = "member-stop", description = "Single member cancel + unconfirmed mapping" },
+				script = [[
+				local r = parallel({
+					function() return agent("stop-me", { label = "m1" }) end,
+					function() return agent("keep-going", { label = "m2" }) end,
+					function() return agent("stuck", { label = "m3" }) end,
+				})
+				return { ok2 = r[2], e1 = r.errors[1] and tostring(r.errors[1]), e3 = r.errors[3] and tostring(r.errors[3]) }
+			]],
+			}, { cwd = "/repo" })
+			expect.falsy(mres.is_error, mres.content)
+			expect.eq(mres.details.result.ok2, "sibling-ok")
+			local m_finishes = {}
+			for _, f in ipairs(finishes) do
+				m_finishes[f.task_id] = f.status
+			end
+			expect.eq(m_finishes[registered[2].task_id], "cancelled")
+			expect.eq(m_finishes[registered[3].task_id], "completed")
+			expect.eq(m_finishes[registered[4].task_id], "interrupted")
+			expect.eq(m_finishes[registered[1].task_id], "completed")
+		end
+	)
+
+	it("preserves genuine child failure racing foreground cancellation and settles each member once", function()
+		local persisted = {}
+		local completed_events = {}
+		local task_finishes = {}
+		local cur_sess = { session_id = "s-fg-race", session_epoch = "e1", ephemeral = false, readonly = false }
+		local default_cfg = config.normalize({})
+		local orig_subagent = mare.subagent
+		local both_started = mare.task.token()
+		local release_fail = mare.task.token()
+		local _restore_subagent <close> = setmetatable({}, {
+			__close = function()
+				release_fail:cancel()
+				mare.subagent = orig_subagent
+			end,
+		})
+
+		local started = 0
+		mare.subagent = {
+			start = function(opts)
+				started = started + 1
+				local idx = started
+				local prompt = opts and opts.prompt or ""
+				local child_tok = mare.task.token()
+				if started == 2 then
+					both_started:cancel()
+				end
+				return {
+					subagent_id = function()
+						return "sub-race-" .. tostring(idx)
+					end,
+					wait = function()
+						if prompt == "fail-on-race" then
+							-- Fail genuinely right after foreground Esc triggers cleanup wait
+							release_fail:wait()
+							error("child exploded", 0)
+						elseif prompt == "table-err-on-race" then
+							release_fail:wait()
+							return { error = "provider 503" }
+						end
+						child_tok:wait()
+						error("cancelled", 0)
+					end,
+					cancel = function()
+						if prompt == "fail-on-race" or prompt == "table-err-on-race" then
+							mare.task.spawn(function()
+								mare.task.sleep(15)
+								release_fail:cancel()
+							end)
+							return
+						end
+						mare.task.spawn(function()
+							mare.task.sleep(15)
+							child_tok:cancel()
+						end)
+					end,
+				}
+			end,
+		}
+
+		local eng = engine_mod.new({
+			ctx = {
+				emit = function(_, name, payload)
+					if name == "workflow/agent-completed" then
+						completed_events[#completed_events + 1] = payload
+					end
+				end,
+				spawn = function(_, fn)
+					return mare.task.spawn(fn)
+				end,
+			},
+			get_cfg = function()
+				return default_cfg
+			end,
+			svc = {
+				tasks = {
+					register = function()
+						return function() end
+					end,
+					update = function() end,
+					finish = function(_, task_id, status, extra)
+						task_finishes[#task_finishes + 1] = {
+							task_id = task_id,
+							status = status,
+							error = extra and extra.error,
+						}
+					end,
+				},
+				session = {
+					info = function()
+						return cur_sess
+					end,
+					identity = function()
+						return "owner-fg-race"
+					end,
+					add_record = function(_, kind, data)
+						persisted[#persisted + 1] = { kind = kind, data = data }
+						return { durable = true }
+					end,
+					list_records = function(_, kind)
+						local out = {}
+						for _, rec in ipairs(persisted) do
+							if rec.kind == kind then
+								out[#out + 1] = rec.data
+							end
+						end
+						return { data = out }
+					end,
+				},
+			},
+		})
+
+		local fg_tok = mare.task.token()
+		mare.task.spawn(function()
+			both_started:wait()
+			mare.task.sleep(20)
+			fg_tok:cancel()
+		end)
+
+		local settled_ok, fg_res = mare.task.timeout(1800, function()
+			return eng.run({
+				meta = { name = "fg-race-fail", description = "Child failure racing foreground cancel" },
+				script = [[
+					return parallel({
+						function() return agent("fail-on-race", { label = "failing" }) end,
+						function() return agent("cancel-clean", { label = "cancelling" }) end,
+					})
+				]],
+			}, { cancel = fg_tok, cwd = "/repo" })
+		end)
+		expect.truthy(settled_ok)
+		expect.truthy(fg_res and fg_res.cancelled)
+		expect.eq(fg_res.details.run.failed, 1)
+		expect.eq(fg_res.details.run.cancelled, 1)
+		expect.eq(fg_res.details.run.completed, 0)
+
+		local by_label = {}
+		for _, m in ipairs(fg_res.details.run.agents) do
+			by_label[m.label] = m
+		end
+		expect.eq(by_label.failing.status, "failed")
+		expect.eq(by_label.failing.ok, false)
+		expect.eq(by_label.failing.error, "child exploded")
+		expect.eq(by_label.cancelling.status, "cancelled")
+		expect.eq(by_label.cancelling.ok, false)
+		expect.eq(by_label.cancelling.error, "cancelled")
+
+		-- Each member was settled once (exact count of agent-completed events and agent-end records)
+		expect.eq(#completed_events, 2)
+		local agent_end_count = 0
+		for _, rec in ipairs(persisted) do
+			if rec.kind == "workflow/agent-end" then
+				agent_end_count = agent_end_count + 1
+			end
+		end
+		expect.eq(agent_end_count, 2)
+
+		local recon = assert(records.reconstruct({
+			info = function()
+				return cur_sess
+			end,
+			identity = function()
+				return "owner-fg-race"
+			end,
+			list_records = function(_, kind)
+				local out = {}
+				for _, rec in ipairs(persisted) do
+					if rec.kind == kind then
+						out[#out + 1] = rec.data
+					end
+				end
+				return { data = out }
+			end,
+		}))
+		expect.eq(#recon, 1)
+		expect.eq(recon[1].status, "cancelled")
+		expect.eq(recon[1].counts.failed, 1)
+		expect.eq(recon[1].counts.cancelled, 1)
+
+		-- Also verify table-shaped error returned by h.wait() racing foreground cancellation
+		persisted = {}
+		completed_events = {}
+		task_finishes = {}
+		started = 0
+		both_started = mare.task.token()
+		release_fail = mare.task.token()
+		local fg_tok2 = mare.task.token()
+		mare.task.spawn(function()
+			both_started:wait()
+			mare.task.sleep(20)
+			fg_tok2:cancel()
+		end)
+		local settled_ok2, fg_res2 = mare.task.timeout(1800, function()
+			return eng.run({
+				meta = { name = "fg-race-table-err", description = "Table error racing foreground cancel" },
+				script = [[
+					return parallel({
+						function() return agent("table-err-on-race", { label = "tblfail" }) end,
+						function() return agent("cancel-clean", { label = "cancelling" }) end,
+					})
+				]],
+			}, { cancel = fg_tok2, cwd = "/repo" })
+		end)
+		expect.truthy(settled_ok2)
+		expect.truthy(fg_res2 and fg_res2.cancelled)
+		expect.eq(fg_res2.details.run.failed, 1)
+		expect.eq(fg_res2.details.run.cancelled, 1)
+		expect.eq(#completed_events, 2)
+		local by_label2 = {}
+		for _, m in ipairs(fg_res2.details.run.agents) do
+			by_label2[m.label] = m
+		end
+		expect.eq(by_label2.tblfail.status, "failed")
+		expect.eq(by_label2.tblfail.error, "provider 503")
+		expect.eq(by_label2.cancelling.status, "cancelled")
+	end)
+
+	it("classifies wait outcomes strictly without substring-matching cancelled", function()
+		local cur_sess = { session_id = "s-wait-cls", session_epoch = "e1", ephemeral = false, readonly = false }
+		local default_cfg = config.normalize({})
+		local orig_subagent = mare.subagent
+		local _restore_subagent <close> = setmetatable({}, {
+			__close = function()
+				mare.subagent = orig_subagent
+			end,
+		})
+
+		mare.subagent = {
+			start = function(opts)
+				local prompt = opts and opts.prompt or ""
+				return {
+					subagent_id = function()
+						return "sub-cls-" .. prompt
+					end,
+					wait = function()
+						if prompt == "upstream-cancelled-failure" then
+							error("provider request was cancelled upstream", 0)
+						elseif prompt == "coded-provider-failed-cancelled" then
+							error({ code = "provider_failed", message = "cancelled" }, 0)
+						elseif prompt == "table-cancelled" then
+							error({ code = "cancelled", message = "cancelled" }, 0)
+						elseif prompt == "exact-cancelled" then
+							error("cancelled", 0)
+						elseif prompt == "returned-aborted-table" then
+							return { error = "interrupted", error_kind = "aborted" }
+						elseif prompt == "thrown-aborted-table" then
+							error({ error_kind = "aborted", message = "aborted" }, 0)
+						end
+						return { text = "ok" }
+					end,
+					cancel = function() end,
+				}
+			end,
+		}
+
+		local eng = engine_mod.new({
+			ctx = {
+				emit = function() end,
+				spawn = function(_, fn)
+					return mare.task.spawn(fn)
+				end,
+			},
+			get_cfg = function()
+				return default_cfg
+			end,
+			svc = {
+				session = {
+					info = function()
+						return cur_sess
+					end,
+					identity = function()
+						return "owner-wait-cls"
+					end,
+					add_record = function()
+						return { durable = true }
+					end,
+				},
+			},
+		})
+
+		-- (a) Provider failure containing "cancelled" classifies as "failed", not "cancelled"
+		local fail_res = eng.run({
+			meta = { name = "wait-cls-fail", description = "Provider error containing cancelled" },
+			script = [[
+				return parallel({
+					function() return agent("upstream-cancelled-failure", { label = "upstream_fail" }) end,
+				})
+			]],
+		}, { cwd = "/repo" })
+		expect.eq(fail_res.details.run.failed, 1)
+		expect.eq(fail_res.details.run.cancelled, 0)
+		expect.eq(fail_res.details.run.agents[1].status, "failed")
+		expect.eq(fail_res.details.run.agents[1].error, "provider request was cancelled upstream")
+
+		-- (b) Table { code = "cancelled", message = "cancelled" }, exact "cancelled", and aborted classify as "cancelled"
+		local cancel_res = eng.run({
+			meta = { name = "wait-cls-cancel", description = "Exact, coded cancelled, and aborted errors" },
+			script = [[
+				return parallel({
+					function() return agent("table-cancelled", { label = "coded" }) end,
+					function() return agent("exact-cancelled", { label = "exact" }) end,
+					function() return agent("returned-aborted-table", { label = "ret_aborted" }) end,
+					function() return agent("thrown-aborted-table", { label = "err_aborted" }) end,
+				})
+			]],
+		}, { cwd = "/repo" })
+		expect.eq(cancel_res.details.run.failed, 0)
+		expect.eq(cancel_res.details.run.cancelled, 4)
+		local by_label = {}
+		for _, m in ipairs(cancel_res.details.run.agents) do
+			by_label[m.label] = m
+		end
+		expect.eq(by_label.coded.status, "cancelled")
+		expect.eq(by_label.coded.error, "cancelled")
+		expect.eq(by_label.exact.status, "cancelled")
+		expect.eq(by_label.exact.error, "cancelled")
+		expect.eq(by_label.ret_aborted.status, "cancelled")
+		expect.eq(by_label.ret_aborted.error, "interrupted")
+		expect.eq(by_label.err_aborted.status, "cancelled")
+		expect.eq(by_label.err_aborted.error, "aborted")
+
+		-- (c) Explicit non-cancelled error code takes precedence over exact "cancelled" message text
+		local coded_fail_res = eng.run({
+			meta = { name = "wait-cls-coded-fail", description = "Explicit code beats cancelled message" },
+			script = [[
+				return parallel({
+					function() return agent("coded-provider-failed-cancelled", { label = "coded_fail" }) end,
+				})
+			]],
+		}, { cwd = "/repo" })
+		expect.eq(coded_fail_res.details.run.failed, 1)
+		expect.eq(coded_fail_res.details.run.cancelled, 0)
+		expect.eq(coded_fail_res.details.run.agents[1].status, "failed")
+		expect.eq(coded_fail_res.details.run.agents[1].error, "cancelled")
+	end)
+
+	it(
+		"persists all agent-end records and run-end when foreground cancellation hits during yielding writes (#85)",
+		function()
+			local persisted = {}
+			local counts = {}
+			local cur_sess = { session_id = "wf-fg-yield", session_epoch = "e-1", ephemeral = false, readonly = false }
+			local started_agents = 0
+			local two_started = mare.task.token()
+			local cancel_tok = mare.task.token()
+
+			local orig_subagent = mare.subagent
+			local _restore_subagent <close> = setmetatable({}, {
+				__close = function()
+					mare.subagent = orig_subagent
+				end,
+			})
+			local child_seq = 0
+			mare.subagent = {
+				start = function()
+					child_seq = child_seq + 1
+					local idx = child_seq
+					local stopped_tok = mare.task.token()
+					started_agents = started_agents + 1
+					if started_agents == 2 then
+						two_started:cancel()
+					end
+					return {
+						subagent_id = function()
+							return "sa-yield-" .. tostring(idx)
+						end,
+						cancel = function()
+							mare.task.spawn(function()
+								mare.task.sleep(15)
+								stopped_tok:cancel()
+							end)
+						end,
+						wait = function()
+							stopped_tok:wait()
+							return { error = "cancelled", error_kind = "cancelled" }
+						end,
+					}
+				end,
+			}
+
+			local eng = engine_mod.new({
+				ctx = {
+					emit = function() end,
+					spawn = function(_, fn)
+						return mare.task.spawn(fn)
+					end,
+				},
+				get_cfg = function()
+					-- Sandbox worker exit + child cancel finish within stop_grace_ms (200ms), while serialized
+					-- yielding agent-end writes (3 x 120ms = 360ms) exceed stop_grace_ms mid-write.
+					return config.normalize({ max_concurrent_agents = 2, stop_grace_ms = 200, sync_timeout_ms = 5000 })
+				end,
+				svc = {
+					session = {
+						info = function()
+							return cur_sess
+						end,
+						identity = function()
+							return "owner-fg-yield"
+						end,
+						add_record = function(_, kind, data)
+							if kind == "workflow/agent-end" then
+								mare.task.sleep(120)
+							end
+							persisted[#persisted + 1] = { kind = kind, data = data }
+							counts[kind] = (counts[kind] or 0) + 1
+							return { durable = true }
+						end,
+						list_records = function(_, kind)
+							local out = {}
+							for _, rec in ipairs(persisted) do
+								if rec.kind == kind then
+									out[#out + 1] = rec.data
+								end
+							end
+							return { data = out }
+						end,
+					},
+				},
+			})
+
+			mare.task.spawn(function()
+				two_started:wait()
+				mare.task.sleep(15)
+				cancel_tok:cancel()
+			end)
+
+			local res = eng.run({
+				meta = { name = "fg-yield-esc", description = "Foreground cancel during yielding agent-end" },
+				script = [[
+					return parallel({
+						function() return agent("one", { label = "m1" }) end,
+						function() return agent("two", { label = "m2" }) end,
+						function() return agent("three", { label = "m3" }) end,
+					})
+				]],
+			}, { cwd = "/repo", cancel = cancel_tok })
+
+			expect.truthy(res.cancelled)
+			expect.eq(counts["workflow/run-start"], 1)
+			expect.eq(counts["workflow/agent-start"], 3)
+			expect.eq(counts["workflow/agent-end"], 3)
+			expect.eq(counts["workflow/run-end"], 1)
+
+			local recon = select(
+				1,
+				records.reconstruct({
+					info = function()
+						return cur_sess
+					end,
+					identity = function()
+						return "owner-fg-yield"
+					end,
+					list_records = function(_, kind)
+						local out = {}
+						for _, rec in ipairs(persisted) do
+							if rec.kind == kind then
+								out[#out + 1] = rec.data
+							end
+						end
+						return { data = out }
+					end,
+				})
+			)
+			expect.eq(#recon, 1)
+			expect.eq(recon[1].status, "cancelled")
+			expect.eq(recon[1].counts.cancelled, 3)
+
+			-- Verify writer.run_end logs a clear warning when called with open sequences.
+			local orig_log = mare.log
+			local logs = {}
+			local _restore_log <close> = setmetatable({}, {
+				__close = function()
+					mare.log = orig_log
+				end,
+			})
+			mare.log = function(level, msg)
+				logs[#logs + 1] = { level = level, msg = msg }
+			end
+
+			local w_records = {}
+			local w = records.new_writer(function()
+				return {
+					info = function()
+						return cur_sess
+					end,
+					identity = function()
+						return "owner-open-warn"
+					end,
+					add_record = function(_, kind, data)
+						w_records[#w_records + 1] = { kind = kind, data = data }
+						return { durable = true }
+					end,
+				}
+			end, {
+				id = cur_sess.session_id,
+				generation = cur_sess.session_epoch,
+				ephemeral = false,
+				owner = "owner-open-warn",
+			})
+
+			expect.truthy(w.run_start({ run_id = "r-open", name = "open-warn", started_at_ms = 1 }))
+			expect.truthy(w.agent_start(2, { run_id = "r-open", seq = 2, label = "a2", started_at_ms = 2 }))
+			local early_end = w.run_end({ run_id = "r-open", name = "open-warn", status = "cancelled", total = 1 })
+			expect.eq(early_end, false)
+			expect.truthy(#logs >= 1)
+			expect.eq(logs[1].level, "warn")
+			expect.match(logs[1].msg, "2")
+
+			expect.truthy(w.agent_end(2, { run_id = "r-open", seq = 2, status = "cancelled", ok = false }))
+			expect.truthy(w.run_end({ run_id = "r-open", name = "open-warn", status = "cancelled", total = 1 }))
+		end
+	)
+
+	it(
+		"rejects background workflows when restricted read ceilings cannot be preserved and prevents widening",
+		function()
+			local orig_exec = mare.exec
+			local orig_proc_sandbox = mare.proc and mare.proc.sandbox or nil
+			local live_exec, live_sandbox = nil, nil
+			local _restore <close> = setmetatable({}, {
+				__close = function()
+					mare.exec = orig_exec
+					if mare.proc then
+						mare.proc.sandbox = orig_proc_sandbox
+					end
+				end,
+			})
+
+			mare.exec = {
+				current = function()
+					return live_exec
+				end,
+			}
+			if not mare.proc then
+				mare.proc = {}
+			end
+			local function normalize_root(p)
+				return p:gsub("/+$", "")
+			end
+			mare.proc.sandbox = {
+				current = function()
+					return live_sandbox
+				end,
+				within = function(path, roots)
+					local np = normalize_root(path)
+					for _, r in ipairs(roots or {}) do
+						local nr = normalize_root(r)
+						if np == nr or np:sub(1, #nr + 1) == (nr .. "/") then
+							return true
+						end
+					end
+					return false
+				end,
+				intersect = function(a, b)
+					return a or b
+				end,
+			}
+
+			local tracked_jobs, seen_specs = {}, {}
+			local eng = engine_mod.new({
+				ctx = {
+					spawn = function(_, fn)
+						return mare.task.spawn(fn)
+					end,
+				},
+				get_cfg = function()
+					return config.normalize({ sync_timeout_ms = 2000 })
+				end,
+				svc = {
+					session = {
+						info = function()
+							return {
+								session_id = "bg-read-s",
+								session_epoch = "e-1",
+								ephemeral = false,
+								readonly = false,
+							}
+						end,
+						identity = function()
+							return "owner-bg-read"
+						end,
+						add_record = function()
+							return { durable = true }
+						end,
+					},
+					jobs = {
+						track = function(_, j)
+							tracked_jobs[#tracked_jobs + 1] = j
+							return { job_id = "bg-rc-" .. #tracked_jobs }
+						end,
+					},
+				},
+				runner = function(spec)
+					seen_specs[#seen_specs + 1] = spec
+					return { ok = true, text = "ok" }
+				end,
+			})
+
+			-- (a) Originating restrict_read + reads_pinned rejected when live host sandbox does not enforce it
+			live_exec = {
+				sandbox = {
+					level = "workspace-write",
+					restrict_read = true,
+					reads_pinned = true,
+					readable = { "/repo/sub" },
+					write = { "/repo" },
+				},
+			}
+			live_sandbox = { level = "workspace-write", restrict_read = false, write = { "/repo" } }
+			local rej_unrestricted = eng.run({
+				meta = { name = "bg-rej-unrestricted", description = "Reject unpreserved restrict_read" },
+				script = [[ return agent("hi") ]],
+				run_in_background = true,
+			}, { cwd = "/repo" })
+			expect.truthy(rej_unrestricted.is_error)
+			expect.match(rej_unrestricted.content, "restricted read ceiling")
+			expect.eq(#tracked_jobs, 0)
+
+			-- (b) Originating permissions.read rejected when live sandbox allows wider read roots
+			live_exec = nil
+			live_sandbox = {
+				level = "workspace-write",
+				restrict_read = true,
+				reads_pinned = true,
+				readable = { "/repo" },
+			}
+			local rej_wider = eng.run({
+				meta = { name = "bg-rej-wider", description = "Reject wider live read roots" },
+				script = [[ return agent("hi") ]],
+				run_in_background = true,
+			}, { cwd = "/repo", permissions = { read = { "/repo/sub" } } })
+			expect.truthy(rej_wider.is_error)
+			expect.match(rej_wider.content, "restricted read ceiling")
+			expect.eq(#tracked_jobs, 0)
+
+			-- (c) When live sandbox enforces matching restrict_read + reads_pinned, background preserves readable roots
+			live_exec = {
+				sandbox = {
+					level = "workspace-write",
+					restrict_read = true,
+					reads_pinned = true,
+					readable = { "/repo/sub" },
+					write = { "/repo" },
+				},
+			}
+			live_sandbox = {
+				level = "workspace-write",
+				restrict_read = true,
+				reads_pinned = true,
+				readable = { "/repo/sub" },
+				write = { "/repo" },
+			}
+			local ok_narrow = eng.run({
+				meta = { name = "bg-keep-read", description = "Preserved read ceiling succeeds" },
+				script = [[ return agent("hi", { cwd = "/repo/sub" }) ]],
+				run_in_background = true,
+			}, { cwd = "/repo" })
+			expect.falsy(ok_narrow.is_error, ok_narrow.content)
+			local st = tracked_jobs[1].handle:wait({ timeout_ms = 2000 })
+			expect.eq(st.code, 0)
+			expect.eq(#seen_specs, 1)
+			expect.eq(seen_specs[1].permission, "auto")
+			expect.eq(#seen_specs[1].config.plugins.permissions.readable, 1)
+			expect.eq(seen_specs[1].config.plugins.permissions.readable[1], "/repo/sub")
+
+			-- (d) Empty readable={} with restrict_read=true stays read-only and preserves empty readable array
+			live_exec = {
+				sandbox = {
+					level = "read-only",
+					restrict_read = true,
+					reads_pinned = true,
+					readable = {},
+				},
+			}
+			live_sandbox = {
+				level = "read-only",
+				restrict_read = true,
+				reads_pinned = true,
+				readable = {},
+			}
+			local ok_empty = eng.run({
+				meta = { name = "bg-empty-read", description = "Empty readable preserved" },
+				script = [[ return agent("hi") ]],
+				run_in_background = true,
+			}, { cwd = "/repo" })
+			expect.falsy(ok_empty.is_error, ok_empty.content)
+			local st2 = tracked_jobs[2].handle:wait({ timeout_ms = 2000 })
+			expect.eq(st2.code, 0)
+			expect.eq(#seen_specs, 2)
+			expect.eq(seen_specs[2].permission, "read-only")
+			expect.eq(#seen_specs[2].config.plugins.permissions.readable, 0)
+		end
+	)
+
+	it("projects run and member errors before tasks:finish so secrets cannot leak to stderr", function()
+		local orig_projection = mare.projection
+		local _restore <close> = setmetatable({}, {
+			__close = function()
+				mare.projection = orig_projection
+			end,
+		})
+
+		local finishes = {}
+		local eng = engine_mod.new({
+			ctx = {
+				spawn = function(_, fn)
+					return mare.task.spawn(fn)
+				end,
+			},
+			get_cfg = function()
+				return config.normalize({ sync_timeout_ms = 2000 })
+			end,
+			svc = {
+				tasks = {
+					register = function()
+						return function() end
+					end,
+					update = function() end,
+					finish = function(_, task_id, status, opts)
+						finishes[#finishes + 1] = { task_id = task_id, status = status, opts = opts }
+					end,
+				},
+			},
+			runner = function()
+				return { ok = false, status = "failed", error = "member SECRET_API_KEY" }
+			end,
+		})
+
+		local function redact(val)
+			if type(val) == "string" then
+				return (val:gsub("SECRET_API_KEY", "[REDACTED]"))
+			end
+			return val
+		end
+		mare.projection = {
+			project = redact,
+		}
+
+		local fail_res = eng.run({
+			meta = { name = "proj-err", description = "Project errors before tasks:finish" },
+			script = [[
+				agent("child")
+				error("workflow SECRET_API_KEY failure")
+			]],
+		}, { cwd = "/repo" })
+		expect.truthy(fail_res.is_error)
+		expect.eq(#finishes, 2)
+		for _, f in ipairs(finishes) do
+			expect.falsy(tostring(f.opts.error or ""):find("SECRET_API_KEY", 1, true))
+			expect.falsy(tostring(f.opts.summary or ""):find("SECRET_API_KEY", 1, true))
+			expect.falsy(tostring(f.opts.last_action or ""):find("SECRET_API_KEY", 1, true))
+		end
+		expect.match(finishes[1].opts.error, "%[REDACTED%]")
+		expect.match(finishes[2].opts.error, "%[REDACTED%]")
+
+		-- Fail closed if projection raises an error.
+		finishes = {}
+		mare.projection = {
+			project = function()
+				error("projection blew up", 0)
+			end,
+		}
+		local fail_closed = eng.run({
+			meta = { name = "proj-fail-closed", description = "Projection error fails closed" },
+			script = [[ error("SECRET_API_KEY") ]],
+		}, { cwd = "/repo" })
+		expect.truthy(fail_closed.is_error)
+		expect.eq(#finishes, 1)
+		expect.falsy(tostring(finishes[1].opts.error or ""):find("SECRET_API_KEY", 1, true))
+		expect.match(finishes[1].opts.error, "projection failed")
+	end)
 end)

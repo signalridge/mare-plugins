@@ -122,7 +122,14 @@ function M.new(ctx)
 		end
 		local tx, rx = mare.task.channel()
 		local owner = ctx.session:info()
-		local item = { token = token, tx = tx, session_epoch = owner.session_epoch, session_id = owner.session_id }
+		local owner_token = require("mare_lib").callable(ctx.session.identity) and ctx.session:identity() or nil
+		local item = {
+			token = token,
+			tx = tx,
+			session_epoch = owner.session_epoch,
+			session_id = owner.session_id,
+			owner = owner_token,
+		}
 		local function close()
 			token:cancel()
 			local index = table.find(queue, item)
@@ -146,11 +153,17 @@ function M.new(ctx)
 				return nil
 			end
 		end
-		if token:is_cancelled() or ctx.session:info().session_epoch ~= item.session_epoch then
+		local cur_owner = require("mare_lib").callable(ctx.session.identity) and ctx.session:identity() or nil
+		if
+			token:is_cancelled()
+			or ctx.session:info().session_epoch ~= item.session_epoch
+			or (item.owner ~= nil and cur_owner ~= item.owner)
+		then
 			return nil
 		end
 		lease.session_epoch = item.session_epoch
 		lease.session_id = item.session_id
+		lease.owner = item.owner
 		cleanup:disarm()
 		return lease
 	end
@@ -162,7 +175,7 @@ function M.new(ctx)
 			require("mare_lib").all_records,
 			ctx.session,
 			"ask-user/draft",
-			{ session_id = lease.session_id, session_epoch = lease.session_epoch }
+			lease.owner and { owner = lease.owner } or nil
 		)
 		if not ok_r or not records then
 			lease.token:cancel()
@@ -187,9 +200,16 @@ function M.new(ctx)
 		then
 			return
 		end
-		if ctx.session:info().session_epoch ~= lease.session_epoch then
+		local cur_owner = require("mare_lib").callable(ctx.session.identity) and ctx.session:identity() or nil
+		if
+			ctx.session:info().session_epoch ~= lease.session_epoch or (lease.owner ~= nil and cur_owner ~= lease.owner)
+		then
 			lease.token:cancel()
 			return
+		end
+		local save_opts = { persist = true }
+		if lease.owner ~= nil then
+			save_opts.owner = lease.owner
 		end
 		local ok, saved, err = pcall(ctx.session.add_record, ctx.session, "ask-user/draft", {
 			version = 2,
@@ -197,10 +217,15 @@ function M.new(ctx)
 			questions = questions,
 			draft = draft and packed(draft) or nil,
 			closed = closed or false,
-		}, { persist = true, session_id = lease.session_id, session_epoch = lease.session_epoch })
+		}, save_opts)
+		local after_owner = require("mare_lib").callable(ctx.session.identity) and ctx.session:identity() or nil
 		if
 			(not ok or not saved)
-			and (lease.token:is_cancelled() or ctx.session:info().session_epoch ~= lease.session_epoch)
+			and (
+				lease.token:is_cancelled()
+				or ctx.session:info().session_epoch ~= lease.session_epoch
+				or (lease.owner ~= nil and after_owner ~= lease.owner)
+			)
 		then
 			lease.token:cancel()
 			return
@@ -210,7 +235,10 @@ function M.new(ctx)
 				or (require("mare_lib").error_message(err) or err)
 			error("Could not save question progress: " .. tostring(detail))
 		end
-		if ctx.session:info().session_epoch ~= lease.session_epoch then
+		if
+			ctx.session:info().session_epoch ~= lease.session_epoch
+			or (lease.owner ~= nil and after_owner ~= lease.owner)
+		then
 			lease.token:cancel()
 		end
 	end

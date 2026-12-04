@@ -56,8 +56,12 @@ return function(cmd, payload, env, operation)
 		end
 	else
 		local sh, err = mare.proc.shell({ model = true })
-		assert(sh, err)
-		assert(sh.transport == "argv", "hook requires a shell with argv transport")
+		if not sh then
+			error(tostring(err or "hook shell unavailable"), 0)
+		end
+		if sh.transport ~= "argv" then
+			error("hook requires a shell with argv transport", 0)
+		end
 		program = sh.path
 		args = {}
 		for i, a in ipairs(sh.args) do
@@ -171,9 +175,12 @@ return function(cmd, payload, env, operation)
 			spill_path = saved_spill,
 		}
 	end
-	assert(
-		result.code == 0,
-		"hook failed with exit code " .. tostring(result.code) .. (stderr ~= "" and ": " .. stderr or "")
-	)
+	if result.code ~= 0 then
+		local msg = "hook failed with exit code " .. tostring(result.code) .. (stderr ~= "" and ": " .. stderr or "")
+		if result.code == 127 then
+			msg = msg .. " (hooks run in the active session sandbox; check command path and sandbox visibility)"
+		end
+		error(msg, 0)
+	end
 	return { stdout = stdout, exit_code = result.code, stderr_summary = stderr, spill_path = saved_spill }
 end

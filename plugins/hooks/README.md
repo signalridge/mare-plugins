@@ -55,7 +55,7 @@ When an async hook completes in the same active session and generation, `additio
 
 ## Trust, sandbox, and limits
 
-Hooks run inside the current session sandbox, and no plugin option widens it. Top-level `requireTrust` sets the default, and individual sources can override `requireTrust`. When trust checking is enabled for a source, untrusted handlers (including async hooks) require SHA-256 confirmation via the interactive UI or `/hooks trust <n>` before running. When trust checking is enabled and a source has a `plugin_root`, Mare binds package file content fingerprints into the trust identity and re-verifies them before each run, failing closed on tampering, symlinks, or unreadable files.
+Hooks run inside the current session sandbox, and no plugin option widens it (if a hook exits with code `127` even though `!` shell mode sees the script, check that the command and script path are readable inside the active sandbox). Top-level `requireTrust` sets the default, and individual sources can override `requireTrust`. When trust checking is enabled for a source, untrusted handlers (including async hooks) require SHA-256 confirmation via the interactive UI or `/hooks trust <n>` before running. When trust checking is enabled and a source has a `plugin_root`, Mare binds package file content fingerprints into the trust identity and re-verifies them before each run, failing closed on tampering, symlinks, or unreadable files.
 
 Sync errors, timeouts, unspilled oversized output, and invalid structured output deny gating calls; `allow` cannot override another policy's denial. `statusMessage` updates `mare.ui.working` and `hooks` activity. `hooks/audit` records replay on session resume without re-running commands.
 

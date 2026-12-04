@@ -1,5 +1,5 @@
 local function fail_result(msg, code)
-	return { content = tostring(msg), is_error = true, error_code = code }
+	return { content = require("team.board").clean_error(msg), is_error = true, error_code = code }
 end
 
 local function ok_result(val)
@@ -65,6 +65,18 @@ local TASK_VIEW_SCHEMA = {
 		created_at_ms = { type = "integer" },
 		updated_at_ms = { type = "integer" },
 		completed_at_ms = { type = { "integer", "null" } },
+	},
+}
+
+local RELEASE_LEASE_RECEIPT_SCHEMA = {
+	type = "object",
+	additionalProperties = false,
+	required = { "id", "status", "revision", "updated_at_ms" },
+	properties = {
+		id = { type = "string" },
+		status = { type = "string", enum = { "pending", "in_progress", "completed", "cancelled" } },
+		revision = { type = "integer" },
+		updated_at_ms = { type = "integer" },
 	},
 }
 
@@ -359,7 +371,7 @@ return {
 						additionalProperties = false,
 					},
 					order = { "id", "expected_revision" },
-					result = TASK_VIEW_SCHEMA,
+					result = RELEASE_LEASE_RECEIPT_SCHEMA,
 					errors = { "unknown_task", "invalid_state", "conflict", "invalid_task" },
 				},
 				claim = {
@@ -503,7 +515,7 @@ return {
 
 		local function unwrap_or_fail(res, err, code)
 			if not res then
-				lib.fail(code or "team.invalid_task", tostring(err))
+				lib.fail(code or "team.invalid_task", require("team.board").clean_error(err))
 			end
 			return res
 		end
@@ -839,7 +851,7 @@ return {
 				if found.status ~= "in_progress" then
 					return lib.fail("team.invalid_state", "task is not in_progress")
 				end
-				return unwrap_or_fail(store.update({
+				local updated = unwrap_or_fail(store.update({
 					id = id,
 					status = "pending",
 					expected_revision = expected_revision or found.revision,
@@ -849,6 +861,12 @@ return {
 					note = "lease released from web panel",
 					note_author = "web_panel",
 				}))
+				return {
+					id = updated.id,
+					status = updated.status,
+					revision = updated.revision,
+					updated_at_ms = updated.updated_at_ms,
+				}
 			end,
 			claim = function(_, _, args, options)
 				return unwrap_or_fail(store.claim(args, options and options.cancel))
@@ -881,6 +899,9 @@ return {
 			summary = function(a)
 				return ("TeamCreate(%s)"):format(tostring(a and a.title or "?"))
 			end,
+			render = function(args, res, expanded)
+				return view_mod.render_tool("create", args, res, expanded)
+			end,
 			execute = function(args, tctx)
 				return run_tool(store.create, args, tctx)
 			end,
@@ -894,6 +915,9 @@ return {
 			parameters = LIST_ARGS_SCHEMA,
 			summary = function()
 				return "TeamList"
+			end,
+			render = function(args, res, expanded)
+				return view_mod.render_tool("list", args, res, expanded)
 			end,
 			execute = function(args)
 				return ok_result(store.list(args))
@@ -909,6 +933,9 @@ return {
 			summary = function(a)
 				return ("TeamClaim(%s)"):format(tostring(a and a.id or "next"))
 			end,
+			render = function(args, res, expanded)
+				return view_mod.render_tool("claim", args, res, expanded)
+			end,
 			execute = function(args, tctx)
 				return run_tool(store.claim, args, tctx)
 			end,
@@ -923,6 +950,9 @@ return {
 			summary = function(a)
 				return ("TeamUpdate(%s)"):format(tostring(a and a.id or "?"))
 			end,
+			render = function(args, res, expanded)
+				return view_mod.render_tool("update", args, res, expanded)
+			end,
 			execute = function(args, tctx)
 				return run_tool(store.update, args, tctx)
 			end,
@@ -936,6 +966,9 @@ return {
 			parameters = COMPLETE_ARGS_SCHEMA,
 			summary = function(a)
 				return ("TeamComplete(%s)"):format(tostring(a and a.id or "?"))
+			end,
+			render = function(args, res, expanded)
+				return view_mod.render_tool("complete", args, res, expanded)
 			end,
 			execute = function(args, tctx)
 				return run_tool(store.complete, args, tctx)
@@ -955,8 +988,8 @@ return {
 
 		ctx:inject({ "ui" }, function(sub)
 			sub.ui:widget("team", {
-				slot = "above-editor",
-				order = -15,
+				slot = "below-editor",
+				order = 310,
 				render = function(width)
 					return view_mod.widget_node(store, width, show_widget)
 				end,

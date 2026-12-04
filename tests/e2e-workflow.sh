@@ -139,4 +139,158 @@ export MARE_FAUX_SCRIPT="$tmp_root/faux-resume.json"
 "$mare_bin" -C "$tmp_root/work" --yolo -p --resume wf-e2e-01 'continue' >"$tmp_root/resume.txt"
 grep -q "resumed ok" "$tmp_root/resume.txt"
 
+# 4. Verify fatal workflow errors do not leak raw Lua stack tracebacks in tool output (#75).
+cat >"$tmp_root/faux-fatal.json" <<'JSON'
+[
+  {
+    "tool_calls": [
+      {
+        "name": "workflow",
+        "arguments": {
+          "meta": { "name": "e2e-fatal", "description": "Verify no raw traceback on fatal failure" },
+          "script": "return agent('bad provider', { provider = 'unsupported-provider' })"
+        }
+      }
+    ]
+  },
+  {"text":"handled clean fatal error"}
+]
+JSON
+export MARE_FAUX_SCRIPT="$tmp_root/faux-fatal.json"
+"$mare_bin" -C "$tmp_root/work" --yolo -p --json --session-id wf-e2e-fatal 'run fatal workflow' >"$tmp_root/fatal.jsonl"
+python3 - "$tmp_root/fatal.jsonl" <<'PY'
+import json, sys
+events = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
+wf_results = [
+    e["data"]["item"]
+    for e in events
+    if e.get("type") == "item/completed"
+    and isinstance(e.get("data"), dict)
+    and isinstance(e["data"].get("item"), dict)
+    and e["data"]["item"].get("name") == "workflow"
+]
+assert len(wf_results) == 1, wf_results
+item = wf_results[0]
+assert item["result_status"] == "error", item
+raw_content = item["message"]["content"]
+if isinstance(raw_content, list):
+    content = "\n".join(b.get("text", "") for b in raw_content if isinstance(b, dict))
+else:
+    content = str(raw_content)
+assert "unsupported workflow provider" in content, content
+assert "stack traceback:" not in content, content
+assert "__WF_FATAL__" not in content, content
+PY
+
+# 5. Verify run_in_background=true survives foreground tool exec_ctx completion and spawns real child (#72).
+cat >"$tmp_root/faux-bg.json" <<'JSON'
+[
+  {
+    "tool_calls": [
+      {
+        "name": "workflow",
+        "arguments": {
+          "meta": { "name": "e2e-bg", "description": "Background decoupled worker E2E" },
+          "run_in_background": true,
+          "script": "local r = parallel({ function() return agent('echo bg child', { label = 'bg-c1' }) end })\nreturn { out = r[1] }"
+        }
+      }
+    ]
+  },
+  {"text":"foreground launched background workflow"},
+  {"text":"bg child finished"},
+  {"text":"parent woke on background completion"}
+]
+JSON
+export MARE_FAUX_SCRIPT="$tmp_root/faux-bg.json"
+python3 - "$mare_bin" "$tmp_root/work" "$tmp_root/bg-events.jsonl" "$MARE_HOME/state/sessions" <<'PY'
+import glob, json, pathlib, queue, subprocess, sys, threading, time
+
+mare_bin, workdir, out_jsonl, sessions_dir = sys.argv[1:5]
+proc = subprocess.Popen(
+    [mare_bin, "-C", workdir, "--yolo", "--rpc"],
+    stdin=subprocess.PIPE,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    text=True,
+    bufsize=1,
+)
+incoming = queue.Queue()
+def reader():
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        line = line.strip()
+        if line:
+            incoming.put(json.loads(line))
+    incoming.put(None)
+threading.Thread(target=reader, daemon=True).start()
+
+req_id = 0
+events = []
+wf_done = False
+
+def call(method, params):
+    global req_id, wf_done
+    req_id += 1
+    wanted = req_id
+    assert proc.stdin is not None
+    proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": wanted, "method": method, "params": params}) + "\n")
+    proc.stdin.flush()
+    deadline = time.monotonic() + 30
+    while True:
+        msg = incoming.get(timeout=max(0.1, deadline - time.monotonic()))
+        if msg is None:
+            raise RuntimeError("RPC closed: " + proc.stderr.read())
+        if msg.get("method") == "event":
+            ev = msg["params"]
+            events.append(ev)
+            if ev.get("type") == "workflow/completed":
+                wf_done = True
+        if msg.get("id") == wanted:
+            assert "error" not in msg, msg
+            return msg.get("result")
+
+try:
+    init = call("initialize", {"protocol_version": "3.0"})
+    sid = init["session"]["session_id"]
+    call("events.subscribe", {"session_id": sid, "include": ["turn/*", "item/*", "workflow/*", "agent/*"]})
+    call("agent.prompt", {"session_id": sid, "input": "run background workflow"})
+
+    deadline = time.monotonic() + 30
+    while not wf_done or sum(1 for e in events if e.get("type") == "turn/completed") < 2:
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            raise TimeoutError(f"background workflow timed out; wf_done={wf_done}; events={events[-8:]}")
+        try:
+            msg = incoming.get(timeout=min(0.1, rem))
+        except queue.Empty:
+            continue
+        if msg is None:
+            raise RuntimeError("RPC ended early: " + proc.stderr.read())
+        if msg.get("method") == "event":
+            ev = msg["params"]
+            events.append(ev)
+            if ev.get("type") == "workflow/completed":
+                wf_done = True
+finally:
+    proc.terminate()
+    proc.wait(timeout=5)
+
+with open(out_jsonl, "w", encoding="utf-8") as fh:
+    for ev in events:
+        fh.write(json.dumps(ev) + "\n")
+
+wf_completed = [e for e in events if e.get("type") == "workflow/completed"]
+assert len(wf_completed) == 1, wf_completed
+assert wf_completed[0]["data"]["status"] == "completed", wf_completed[0]
+assert wf_completed[0]["data"]["completed"] == 1, wf_completed[0]
+
+child_files = [
+    p
+    for p in glob.glob(f"{sessions_dir}/**/agents/wf-*/*.jsonl", recursive=True)
+    if ".snapshots/" not in p
+]
+assert len(child_files) >= 3, f"expected >= 3 child transcripts (2 sync + 1 bg), got {child_files}"
+PY
+
 printf 'mare-plugins: workflow E2E passed\n'

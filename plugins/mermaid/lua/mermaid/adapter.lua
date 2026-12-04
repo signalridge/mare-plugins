@@ -68,6 +68,7 @@ function run(args, limit, timeoutMs, maxHeapMb) {
     child.stdin.end(args.includes('--version') ? undefined : source);
   });
 }
+let activeCfgDir;
 let source;
 const input=[];
 let inputSize=0;
@@ -90,6 +91,7 @@ process.stdin.on('end',async()=>{
     const version=(await run(['--version'],4096,timeoutMs,maxHeapMb)).bytes.toString('utf8').trim();
     if(!/^(1[2-9]|[2-9][0-9])\./.test(version)) throw new Error(`mmdc >=12 is required for the fixed PNG stdout protocol (found ${version}).`);
     const cfgDir=fs.mkdtempSync(path.join(os.tmpdir(),'mare-mermaid-'));
+    activeCfgDir=cfgDir;
     let result;
     try {
       const cfgPath=path.join(cfgDir,'config.json');
@@ -105,6 +107,7 @@ process.stdin.on('end',async()=>{
       fs.writeFileSync(cfgPath,JSON.stringify(hardened));
       result=await run(['-i','-','-o','-','-e','png','-q','-j','1','-c',cfgPath,'-t',profile.theme,'-b',profile.background,'--size',String(profile.size_px),'-s',String(profile.scale)],MAX_PNG,timeoutMs,maxHeapMb);
     } finally {
+      activeCfgDir=undefined;
       fs.rmSync(cfgDir,{recursive:true,force:true});
     }
     const png=result.bytes;
@@ -116,6 +119,7 @@ process.stdin.on('end',async()=>{
 });
 for(const signal of ['SIGTERM','SIGINT']) process.on(signal,()=>{
   if(active) active.kill(signal);
+  if(activeCfgDir) { try { fs.rmSync(activeCfgDir,{recursive:true,force:true}); } catch {} activeCfgDir=undefined; }
   process.exit(128+(signal==='SIGTERM'?15:2));
 });
 ]====]

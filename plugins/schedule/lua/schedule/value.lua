@@ -3,7 +3,7 @@ local M = {}
 function M.copy(value)
 	local decoded, err = mare.json.decode_lossless(mare.json.encode_strict(value))
 	if decoded == nil then
-		error(err)
+		error(err, 0)
 	end
 	return decoded
 end

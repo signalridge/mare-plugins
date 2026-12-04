@@ -65,7 +65,7 @@ function TeamService:snapshot() end
 ---@async
 ---@param id string
 ---@param expected_revision? integer
----@return mare.TeamTask
+---@return { id: string, status: mare.TeamTaskStatus, revision: integer, updated_at_ms: integer }
 function TeamService:release_lease(id, expected_revision) end
 ---@async
 ---@param args? {id?: string, owner?: string, lease_ms?: integer, force?: boolean}

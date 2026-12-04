@@ -2806,4 +2806,486 @@ describe("terminal", function()
 		expect.eq(rec.name, "dev")
 		reg:close(rec, 0)
 	end)
+
+	it("fences pending open across workspace/changed cleanup without leaking orphaned terminal", function()
+		local cfg = copy_cfg()
+		local listeners = {}
+		local ctx = {
+			agent = {
+				id = function()
+					return "agent-open-fence"
+				end,
+			},
+			on = function(_, ev, fn)
+				listeners[ev] = fn
+			end,
+			effect = function() end,
+			spawn = function(_, fn)
+				return mare.task.spawn(fn)
+			end,
+		}
+		local entered_tx, entered_rx = mare.task.channel()
+		local gate_tx, gate_rx = mare.task.channel()
+		local block_open = true
+		local stopped_calls = 0
+		local reg = Registry(ctx, cfg, {
+			get = function()
+				return {
+					name = "bash",
+					active = true,
+					removed = mare.task.token(),
+					open = function()
+						if block_open then
+							entered_tx:send(true)
+							gate_rx:recv()
+						end
+						return {
+							write = function() end,
+							view = function()
+								return { prompt_generation = 1, screen = "" }
+							end,
+							exit_status = function()
+								return nil
+							end,
+							try_wait = function()
+								return nil
+							end,
+							read_text = function()
+								return nil
+							end,
+							kill = function()
+								stopped_calls = stopped_calls + 1
+							end,
+							stop = function()
+								stopped_calls = stopped_calls + 1
+								return { stopped = true, stop_unconfirmed = false }
+							end,
+						}
+					end,
+				}
+			end,
+			on_remove = function() end,
+		})
+
+		local open_res_tx, open_res_rx = mare.task.channel()
+		mare.task.spawn(function()
+			local ok_open, err_or_rec = pcall(function()
+				return reg:open("fenced", "/tmp", { cancel = mare.task.token() }, "bash")
+			end)
+			open_res_tx:send({ ok = ok_open, val = err_or_rec })
+		end)
+
+		expect.eq(entered_rx:recv(), true)
+		listeners["workspace/changed"]()
+		gate_tx:send(true)
+		local outcome = open_res_rx:recv()
+		expect.falsy(outcome.ok)
+		expect.truthy(tostring(outcome.val):find("closed while opening", 1, true))
+		expect.eq(stopped_calls, 1)
+		expect.eq(#reg:list(), 0)
+
+		block_open = false
+		local fresh = reg:open("fenced", "/tmp", { cancel = mare.task.token() }, "bash")
+		expect.truthy(fresh)
+		expect.eq(fresh.generation, 1)
+		expect.eq(reg:get(fresh.id), fresh)
+		reg:close(fresh, 0)
+	end)
+
+	it("advances generation before yielding cleanup so late opens fail and retain unconfirmed handles", function()
+		local cfg = copy_cfg()
+		cfg.max_sessions = 1
+		local listeners = {}
+		local ctx = {
+			agent = {
+				id = function()
+					return "agent-cleanup-gen-race"
+				end,
+			},
+			on = function(_, ev, fn)
+				listeners[ev] = fn
+			end,
+			effect = function() end,
+			spawn = function(_, fn)
+				return mare.task.spawn(fn)
+			end,
+		}
+
+		local cleanup_stop_entered_tx, cleanup_stop_entered_rx = mare.task.channel()
+		local cleanup_stop_gate_tx, cleanup_stop_gate_rx = mare.task.channel()
+		local late_open_entered_tx, late_open_entered_rx = mare.task.channel()
+		local late_open_gate_tx, late_open_gate_rx = mare.task.channel()
+		local open_n = 0
+		local late_stop_result = { stopped = false, stop_unconfirmed = true }
+
+		local reg = Registry(ctx, cfg, {
+			get = function()
+				return {
+					name = "bash",
+					active = true,
+					removed = mare.task.token(),
+					open = function()
+						open_n = open_n + 1
+						local idx = open_n
+						if idx == 1 then
+							return {
+								write = function() end,
+								view = function()
+									return { prompt_generation = 1, screen = "" }
+								end,
+								exit_status = function()
+									return nil
+								end,
+								try_wait = function()
+									return nil
+								end,
+								read_text = function()
+									return nil
+								end,
+								kill = function() end,
+								stop = function()
+									cleanup_stop_entered_tx:send(true)
+									cleanup_stop_gate_rx:recv()
+									return { stopped = true, stop_unconfirmed = false }
+								end,
+							}
+						elseif idx == 2 then
+							late_open_entered_tx:send(true)
+							late_open_gate_rx:recv()
+							return {
+								write = function() end,
+								view = function()
+									return { prompt_generation = 1, screen = "" }
+								end,
+								exit_status = function()
+									return nil
+								end,
+								try_wait = function()
+									return nil
+								end,
+								read_text = function()
+									return nil
+								end,
+								kill = function() end,
+								stop = function()
+									return late_stop_result
+								end,
+							}
+						end
+						return {
+							write = function() end,
+							view = function()
+								return { prompt_generation = 1, screen = "" }
+							end,
+							exit_status = function()
+								return nil
+							end,
+							try_wait = function()
+								return nil
+							end,
+							read_text = function()
+								return nil
+							end,
+							kill = function() end,
+							stop = function()
+								return { stopped = true, stop_unconfirmed = false }
+							end,
+						}
+					end,
+				}
+			end,
+			on_remove = function() end,
+		})
+
+		-- Open terminal #1, close it so count=0 while keeping yield behavior testable on a live record,
+		-- actually keep #1 open? Raise max_sessions to 2 so #1 and #2 can overlap cleanly.
+		cfg.max_sessions = 2
+		local first = reg:open("existing", "/tmp", { cancel = mare.task.token() }, "bash")
+		expect.truthy(first)
+
+		local open2_tx, open2_rx = mare.task.channel()
+		mare.task.spawn(function()
+			local ok_o2, val_o2 = pcall(function()
+				return reg:open("reusable", "/tmp", { cancel = mare.task.token() }, "bash")
+			end)
+			open2_tx:send({ ok = ok_o2, val = val_o2 })
+		end)
+		expect.eq(late_open_entered_rx:recv(), true)
+
+		local cleanup_tx, cleanup_rx = mare.task.channel()
+		mare.task.spawn(function()
+			listeners["session/changed"]()
+			cleanup_tx:send(true)
+		end)
+		-- Wait until cleanup is actively yielding inside first's close_record/pty:stop.
+		expect.eq(cleanup_stop_entered_rx:recv(), true)
+
+		-- While cleanup is suspended, let late open #2 finish backend.open with an unconfirmed stop.
+		late_open_gate_tx:send(true)
+		local o2_res = open2_rx:recv()
+		expect.falsy(o2_res.ok)
+		expect.truthy(tostring(o2_res.val):find("closed while opening", 1, true))
+
+		-- Let cleanup finish closing terminal #1.
+		cleanup_stop_gate_tx:send(true)
+		expect.eq(cleanup_rx:recv(), true)
+
+		-- Unconfirmed late-open handle must be retained as retired+stop_unconfirmed for visibility/retry,
+		-- without blocking max_sessions or name reuse for fresh opens.
+		local listed = reg:list()
+		expect.eq(#listed, 1)
+		expect.eq(listed[1].name, "reusable")
+		expect.eq(listed[1].stop_unconfirmed, true)
+		expect.eq(listed[1].retired, true)
+
+		-- Verify max_sessions = 1 now still permits opening "reusable" in the new generation.
+		cfg.max_sessions = 1
+		local fresh = reg:open("reusable", "/tmp", { cancel = mare.task.token() }, "bash")
+		expect.truthy(fresh)
+		expect.eq(fresh.generation, 1)
+
+		-- Retrying close on the retired handle confirms stop and clears it cleanly.
+		late_stop_result = { stopped = true, stop_unconfirmed = false }
+		local stale_rec = reg:get_for_close(listed[1].session_id)
+		local retry_res = reg:close(stale_rec, 0)
+		expect.eq(retry_res.stopped, true)
+		reg:close(fresh, 0)
+		expect.eq(#reg:list(), 0)
+	end)
+
+	it(
+		"throttles partial progress updates to ~200 ms across 50 ms streaming output without delaying completion",
+		function()
+			local orig_clock, orig_sleep = mare.task.clock, mare.task.sleep
+			local fake_clock = 0
+			local _restore <close> = setmetatable({}, {
+				__close = function()
+					mare.task.clock = orig_clock
+					mare.task.sleep = orig_sleep
+				end,
+			})
+			local ocfg = copy_cfg()
+			ocfg.poll_interval_ms = 50
+			ocfg.read_max_bytes = 256 * 1024
+			local op_ctx = {
+				spawn = function(_, fn)
+					return {
+						fn = fn,
+					}
+				end,
+			}
+			local ops = Operation(op_ctx, ocfg, {}, { foreground = false, foreground_signals = false })
+			local fake_rec = {
+				busy = false,
+				closing = false,
+				eof = false,
+				last_output = 0,
+				buffer = Buffer.new(1024 * 1024, 10000),
+				pty = {
+					view = function()
+						return { prompt_generation = 1, tail = "" }
+					end,
+					foreground = function()
+						return nil
+					end,
+					write = function() end,
+				},
+			}
+			local tok = mare.task.token()
+			mare.task.clock = function()
+				return fake_clock
+			end
+			local op = ops:start(fake_rec, "seq 1 20\r", 5000, tok)
+			local chunk = string.rep("A", 16 * 1024)
+			mare.task.sleep = function(ms, sleep_tok)
+				if sleep_tok and sleep_tok:is_cancelled() then
+					return
+				end
+				fake_clock = fake_clock + ms
+				fake_rec.buffer:append(chunk)
+				op.buffer:append(chunk)
+			end
+
+			local update_calls = 0
+			local total_delta_bytes = 0
+			local res = op:wait({
+				timeout_ms = 1000,
+				cancel = tok,
+				update = function()
+					update_calls = update_calls + 1
+					local out = fake_rec.buffer:delta(op.initial_cursor, ocfg.read_max_bytes)
+					total_delta_bytes = total_delta_bytes + #out
+				end,
+			})
+			expect.eq(update_calls, 5)
+			expect.truthy(total_delta_bytes < 1000000)
+			local final_delta = fake_rec.buffer:delta(op.initial_cursor, 1024 * 1024)
+			expect.eq(#final_delta, 20 * 16 * 1024)
+			expect.truthy(res)
+		end
+	)
+
+	it(
+		"surfaces PTY read_error before eof, exposes wait_reason and nil code on background timeout (#77), and normalizes caught errors (#80)",
+		function()
+			local orig_clock = mare.task.clock
+			local orig_sleep = mare.task.sleep
+			local orig_pty_caps = mare.pty and mare.pty.capabilities or nil
+			local orig_policy = mare.policy
+			local orig_exec = mare.exec
+			local fake_clock = 1000
+			local _restore <close> = setmetatable({}, {
+				__close = function()
+					mare.task.clock = orig_clock
+					mare.task.sleep = orig_sleep
+					if mare.pty and orig_pty_caps then
+						mare.pty.capabilities = orig_pty_caps
+					end
+					mare.policy = orig_policy
+					mare.exec = orig_exec
+				end,
+			})
+			mare.task.clock = function()
+				return fake_clock
+			end
+			mare.task.sleep = function(ms, tok)
+				if tok and tok:is_cancelled() then
+					return
+				end
+				fake_clock = fake_clock + ms
+				orig_sleep(0)
+			end
+			if mare.pty then
+				mare.pty.capabilities = function()
+					return { foreground = true, foreground_signals = true, backend = "mock" }
+				end
+			end
+
+			-- 1. r.read_error checked before r.eof in poll_operation
+			local ocfg = copy_cfg()
+			ocfg.poll_interval_ms = 5
+			ocfg.idle_silence_ms = 5000
+			ocfg.timeout_ms = 200
+			local op_ctx = {
+				spawn = function(_, fn)
+					return mare.task.spawn(fn)
+				end,
+			}
+			local ops = Operation(op_ctx, ocfg, {}, { foreground = false, foreground_signals = false })
+			local err_rec = {
+				busy = false,
+				closing = false,
+				eof = false,
+				read_error = nil,
+				last_output = 1000,
+				buffer = Buffer.new(64 * 1024, 100),
+				pty = {
+					view = function()
+						return { prompt_generation = 1, tail = "" }
+					end,
+					foreground = function()
+						return nil
+					end,
+					write = function() end,
+				},
+			}
+			local read_err_op = ops:start(err_rec, "echo hi\r", 200, mare.task.token())
+			err_rec.eof = true
+			err_rec.read_error = "plugins/terminals/lua/terminal/registry.lua:322: read failed\nstack traceback:\n\tx"
+			local st_read_err = read_err_op:wait({})
+			expect.eq(st_read_err.state, "exited")
+			expect.eq(st_read_err.code, nil)
+			expect.eq(st_read_err.wait_reason, "read_error")
+			expect.eq(read_err_op.error, "read failed")
+
+			-- 2. Background wait timeout propagates wait_reason = "timeout", code = nil, and output notice; normal prompt exits 0
+			local bg_timeout_rec = {
+				busy = false,
+				closing = false,
+				eof = false,
+				last_output = 1000,
+				buffer = Buffer.new(64 * 1024, 100),
+				pty = {
+					view = function()
+						return { prompt_generation = 1, tail = "" }
+					end,
+					foreground = function()
+						return nil
+					end,
+					write = function() end,
+				},
+			}
+			local bg_timeout_op = ops:start(bg_timeout_rec, "sleep 10\r", 50, mare.task.token(), { background = true })
+			local st_timeout = bg_timeout_op:wait({})
+			expect.eq(st_timeout.state, "exited")
+			expect.eq(st_timeout.code, nil)
+			expect.eq(st_timeout.wait_reason, "timeout")
+			expect.match(bg_timeout_op:read({}).text, "wait_reason: timeout")
+
+			-- Normal prompt exit still returns code = 0 and wait_reason = "prompt"
+			local ok_gen = 1
+			local bg_ok_rec = {
+				busy = false,
+				closing = false,
+				eof = false,
+				last_output = 1000,
+				buffer = Buffer.new(64 * 1024, 100),
+				pty = {
+					view = function()
+						return { prompt_generation = ok_gen, tail = "mare> " }
+					end,
+					foreground = function()
+						return nil
+					end,
+					write = function()
+						ok_gen = 2
+					end,
+				},
+			}
+			local bg_ok_op = ops:start(bg_ok_rec, "echo ok\r", 200, mare.task.token(), { background = true })
+			local st_ok = bg_ok_op:wait({})
+			expect.eq(st_ok.state, "exited")
+			expect.eq(st_ok.code, 0)
+			expect.eq(st_ok.wait_reason, "prompt")
+
+			-- 3. #80: Error normalization across backends:register, operation:start (busy), tool wrapper, and view
+			local b_ctx = {
+				effect = function() end,
+				provide = function() end,
+			}
+			local b_svc_impl = nil
+			b_ctx.provide = function(_, name, impl)
+				if name == "terminals" then
+					b_svc_impl = impl
+				end
+			end
+			Backends(b_ctx, copy_cfg())
+			local ok_reg, reg_err = pcall(b_svc_impl.register, b_svc_impl, { effect = function() end }, "Bad!Name", {
+				open = function() end,
+			})
+			expect.falsy(ok_reg)
+			expect.eq(reg_err, "Invalid terminal backend type")
+
+			local ok_busy, busy_err = pcall(function()
+				return ops:start({ busy = true, closing = false, eof = false }, "x\r", 100, mare.task.token())
+			end)
+			expect.falsy(ok_busy)
+			expect.eq(busy_err, "Terminal busy, closing or exited")
+
+			expect.eq(
+				Config.clean_error(
+					"runtime error: plugins/terminals/lua/terminal/operation.lua:74: Terminal busy\nstack traceback:\n\tx"
+				),
+				"Terminal busy"
+			)
+
+			local rendered_err = mare.json.encode(View("terminal_send", { session_id = "s1" }, {
+				is_error = true,
+				content = "plugins/terminals/init.lua:946: broken pipe\nstack traceback:\n\tfoo.lua:1",
+			}, true))
+			expect.match(rendered_err, "broken pipe")
+			expect.falsy(rendered_err:find("init%.lua:", 1, true))
+			expect.falsy(rendered_err:find("stack traceback", 1, true))
+		end
+	)
 end)

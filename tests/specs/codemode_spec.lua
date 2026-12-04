@@ -453,4 +453,28 @@ describe("codemode", function()
 		expect.eq(plugin.config_schema.timeout_ms.min, 1)
 		expect.eq(plugin.config_schema.timeout_ms.max, 600000)
 	end)
+
+	it("strips Lua file:line prefixes and stack tracebacks from cell.error before bounding (#80)", function()
+		local present = require("codemode.present")
+		local presented = present({
+			status = "failed",
+			content = {},
+			error = 'runtime error: plugins/codemode/init.lua:42: script crashed\nstack traceback:\n\t[C]: in ?\n\t[string "=script"]:4: in main chunk',
+			is_error = true,
+		}, 128)
+		expect.eq(presented.is_error, true)
+		expect.eq(presented.content[#presented.content].text, "script crashed")
+		expect.eq(presented.details.error, "script crashed")
+
+		local bounded = present({
+			status = "failed",
+			content = {},
+			error = '[string "=script"]:19: ' .. string.rep("Z", 120) .. "\nstack traceback:\n\tfoo.lua:1",
+			is_error = true,
+		}, 16)
+		local text = bounded.content[#bounded.content].text
+		expect.falsy(text:find("stack traceback", 1, true))
+		expect.falsy(text:find('%[string "=script"%]', 1, true))
+		expect.truthy(text:find("Z", 1, true))
+	end)
 end)

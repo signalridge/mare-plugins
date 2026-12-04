@@ -52,7 +52,15 @@ end
 ---   - All appends are serialized via a FIFO queue; `failed` is rechecked on dequeue;
 ---     monotonic state advances only after confirmed `session:record` acknowledgement.
 function M.new_writer(get_session, owner)
-	local writable, info = session_writable(get_session())
+	local session = get_session()
+	local writable, info = session_writable(session)
+	local owner_token = owner and owner.owner or nil
+	if not owner_token and session and require("mare_lib").callable(session.identity) then
+		local ok_id, tok = pcall(session.identity, session)
+		if ok_id and type(tok) == "string" and tok ~= "" then
+			owner_token = tok
+		end
+	end
 	local state = {
 		disabled = not writable,
 		failed = false,
@@ -60,7 +68,9 @@ function M.new_writer(get_session, owner)
 		ended = false,
 		open_seqs = {},
 		seen_seqs = {},
-		owner = owner or (info and { id = info.session_id, generation = info.session_epoch }) or nil,
+		owner = owner and { id = owner.id, generation = owner.generation, owner = owner_token }
+			or (info and { id = info.session_id, generation = info.session_epoch, owner = owner_token })
+			or nil,
 		last_error = nil,
 	}
 
@@ -136,15 +146,28 @@ function M.new_writer(get_session, owner)
 			state.failed = true
 			return false
 		end
-		if state.owner and (cur.session_id ~= state.owner.id or cur.session_epoch ~= state.owner.generation) then
+		local cur_owner = nil
+		if require("mare_lib").callable(session.identity) then
+			local ok_id, tok = pcall(session.identity, session)
+			if ok_id and type(tok) == "string" and tok ~= "" then
+				cur_owner = tok
+			end
+		end
+		if
+			state.owner
+			and (
+				(state.owner.owner and cur_owner ~= state.owner.owner)
+				or cur.session_id ~= state.owner.id
+				or cur.session_epoch ~= state.owner.generation
+			)
+		then
 			state.failed = true
 			state.last_error = "session changed during workflow recording"
 			return false
 		end
 		local opts = { persist = true, sync = sync == true }
-		if state.owner then
-			opts.session_id = state.owner.id
-			opts.session_epoch = state.owner.generation
+		if state.owner and state.owner.owner then
+			opts.owner = state.owner.owner
 		end
 		local ok, saved, err = pcall(session.add_record, session, kind, data, opts)
 		if not ok or not saved then
@@ -213,6 +236,20 @@ function M.new_writer(get_session, owner)
 				return false
 			end
 			if next(state.open_seqs) ~= nil then
+				local open = {}
+				for seq in pairs(state.open_seqs) do
+					open[#open + 1] = tostring(seq)
+				end
+				table.sort(open)
+				if mare and type(mare.log) == "function" then
+					pcall(
+						mare.log,
+						"warn",
+						("workflow record workflow/run-end refused with open agent sequences: %s"):format(
+							table.concat(open, ", ")
+						)
+					)
+				end
 				return false
 			end
 			if not write_record("workflow/run-end", data, true) then
@@ -241,8 +278,16 @@ function M.reconstruct(session)
 	if not session or not require("mare_lib").callable(session.list_records) then
 		return {}
 	end
+	local owner = nil
+	if require("mare_lib").callable(session.identity) then
+		local ok_id, tok = pcall(session.identity, session)
+		if ok_id and type(tok) == "string" and tok ~= "" then
+			owner = tok
+		end
+	end
 	local function fetch(kind)
-		local ok, list, err = pcall(require("mare_lib").all_records, session, kind)
+		local list_opts = owner and { owner = owner } or nil
+		local ok, list, err = pcall(require("mare_lib").all_records, session, kind, list_opts)
 		if not ok then
 			local detail = require("mare_lib").error_message(list) or list
 			return nil, ("failed to load %s records: %s"):format(kind, tostring(detail))

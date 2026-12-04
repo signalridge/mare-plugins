@@ -125,6 +125,30 @@ describe("schedule durable domain", function()
 		expect.eq(env.cmds.schedule.run("view " .. rec_task.record.id).status, "rejected")
 	end)
 
+	it("formats /schedule list as readable text while preserving JSON for view and history", function()
+		env.ui_notices = {}
+		expect.eq(env.cmds.schedule.run("list").status, "completed")
+		expect.eq(env.ui_notices[#env.ui_notices].msg, "No scheduled tasks.")
+
+		local t = assert(domain.create(nil, nil, {
+			title = "Morning Check",
+			prompt = "Check inbox",
+			timing = { kind = "every", every_seconds = 120 },
+			target = { kind = "session", session_id = "sess-1" },
+		}))
+		env.ui_notices = {}
+		expect.eq(env.cmds.schedule.run("list").status, "completed")
+		local list_msg = env.ui_notices[#env.ui_notices].msg
+		expect.truthy(list_msg:find("Scheduled tasks:", 1, true))
+		expect.truthy(list_msg:find("Morning Check", 1, true))
+		expect.falsy(list_msg:find('{"items":', 1, true))
+
+		expect.eq(env.cmds.schedule.run("view " .. t.record.id).status, "completed")
+		expect.truthy(env.ui_notices[#env.ui_notices].msg:find('"title":"Morning Check"', 1, true))
+		expect.eq(env.cmds.schedule.run("history " .. t.record.id).status, "completed")
+		expect.truthy(env.ui_notices[#env.ui_notices].msg:find('"records":[]', 1, true))
+	end)
+
 	it(
 		"emits non-waking change notices for external edits, skips self-actor, and keeps delete_inactive silent",
 		function()
@@ -134,7 +158,20 @@ describe("schedule durable domain", function()
 				timing = { kind = "every", every_seconds = 60 },
 				target = { kind = "session", session_id = "sess-1" },
 			}))
+			env.agent_notices = {}
 			expect.eq(env.cmds.schedule.run("pause " .. p_task.record.id).status, "completed")
+			expect.eq(#env.agent_notices, 0)
+			expect.eq(env.cmds.schedule.run("resume " .. p_task.record.id).status, "completed")
+			expect.eq(#env.agent_notices, 0)
+			expect.eq(env.cmds.schedule.run("pause " .. p_task.record.id).status, "completed")
+			expect.eq(#env.agent_notices, 0)
+			expect.eq(
+				env.cmds.schedule.run(
+					'create {"title":"Slash created","prompt":"Check","timing":{"kind":"after","after_seconds":3600},"target":{"kind":"session","session_id":"sess-1"}}'
+				).status,
+				"completed"
+			)
+			expect.eq(#env.agent_notices, 0)
 
 			env.agent_notices = {}
 			local tool_created = env.tools.schedule_create.execute({

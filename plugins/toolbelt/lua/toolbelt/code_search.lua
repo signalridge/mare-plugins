@@ -118,7 +118,7 @@ return function(bin_path, cfg)
 
 			local outcome, err_res = common.run_proc(bin_path, argv, target, cfg, tctx, function(res)
 				return res.code == 1 and common.trim(res.stderr) == ""
-			end)
+			end, { json_stream = true })
 			if not outcome then
 				return err_res
 			end
@@ -126,11 +126,7 @@ return function(bin_path, cfg)
 				return { content = "No matches", details = { matches = 0 } }
 			end
 
-			local proc_dropped = (outcome.res.dropped or 0) > 0
-			local stdout = outcome.res.stdout or ""
-			if proc_dropped then
-				stdout = common.truncate_before_omission(stdout, false)
-			end
+			local stdout, proc_dropped, omitted_raw_bytes = common.prepare_stdout(outcome.res, false)
 
 			local entries = {}
 			for line in stdout:gmatch("[^\r\n]+") do
@@ -152,11 +148,17 @@ return function(bin_path, cfg)
 
 			local total = #entries
 			if total == 0 then
-				return common.empty_result(nil, proc_dropped)
+				return common.empty_result(nil, proc_dropped, omitted_raw_bytes)
 			end
 
-			local content, truncated =
-				common.join_capped(entries, total, 0, limit, cfg.max_output_bytes, { force_truncated = proc_dropped })
+			local content, truncated = common.join_capped(
+				entries,
+				total,
+				0,
+				limit,
+				cfg.max_output_bytes,
+				{ force_truncated = proc_dropped, omitted_raw_bytes = omitted_raw_bytes }
+			)
 			return {
 				content = content,
 				details = { matches = total, truncated = truncated },

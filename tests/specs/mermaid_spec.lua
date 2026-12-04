@@ -29,7 +29,7 @@ describe("mermaid", function()
 		local cfg = H.support.default_config(plugin)
 
 		expect.eq(cfg.streaming_preview, true)
-		expect.eq(cfg.expanded_max_rows, 200)
+		expect.eq(cfg.expanded_max_rows, 40)
 		expect.eq(cfg.max_nodes, 100)
 		expect.eq(cfg.max_edges, 200)
 		expect.eq(cfg.max_heap_mb, 512)
@@ -137,7 +137,7 @@ describe("mermaid", function()
 		expect.eq(type(res2), "table")
 		expect.truthy(res2.compact and res2.expanded)
 		expect.eq(res2.compact.max_rows, 20)
-		expect.eq(res2.expanded.max_rows, 200)
+		expect.eq(res2.expanded.max_rows, 40)
 
 		-- Verify --max-old-space-size and adapter timeout/heap input
 		local run1 = env.proc_runs[1]
@@ -679,9 +679,8 @@ describe("mermaid", function()
 			r_close_tx:send(true)
 		end)
 		local entered = r_enter_rx:recv()
-		expect.eq(entered.state, cordis.FiberState.LOADING)
+		expect.eq(entered.state, cordis.FiberState.UNLOADING)
 		expect.eq(entered.uid, nil)
-		expect.eq(real_close_done, false)
 		r_rel_resolve(nil)
 		r_close_rx:recv()
 		expect.eq(real_close_done, true)
@@ -791,5 +790,119 @@ function runCase(renderer, entry) {
 		expect.eq(out.defaultMmdc.args[1], cli_js)
 		expect.eq(out.explicitEntry.exe, "/fake/node.exe")
 		expect.eq(out.explicitEntry.args[1], "C:\\custom\\cli.js")
+
+		-- #69: SIGTERM/SIGINT while active cleans up mkdtempSync cfgDir before exiting.
+		local sig_probe_js = [=[
+const vm = require('node:vm');
+const fs = require('node:fs');
+const path = require('node:path');
+const { EventEmitter } = require('node:events');
+const code = process.env.MARE_ADAPTER_SRC;
+const tmpRoot = process.env.MARE_SIG_TMP;
+const stdin = new EventEmitter();
+const fakeProcess = new EventEmitter();
+Object.assign(fakeProcess, {
+  platform: 'linux',
+  execPath: '/usr/bin/node',
+  argv: ['node', 'mmdc', ''],
+  env: { PATH: '' },
+  stdin,
+  stdout: { write: () => {} },
+  stderr: { write: () => {} },
+  exitCode: 0,
+  exit: (c) => { fakeProcess.exitedCode = c; },
+});
+let childCount = 0;
+let killedSignal = null;
+const fakeChild = () => {
+  childCount += 1;
+  const idx = childCount;
+  const c = new EventEmitter();
+  c.stdout = new EventEmitter();
+  c.stderr = new EventEmitter();
+  c.kill = (sig) => { killedSignal = sig; };
+  c.stdin = {
+    on: () => {},
+    end: () => {
+      if (idx === 1) {
+        c.stdout.emit('data', Buffer.from('12.0.0\n'));
+        c.emit('close', 0, null);
+      } else {
+        setImmediate(() => fakeProcess.emit('SIGTERM'));
+      }
+    },
+  };
+  return c;
+};
+vm.runInNewContext(code, {
+  require: (id) => {
+    if (id === 'node:child_process') return { spawn: fakeChild };
+    if (id === 'node:os') return { tmpdir: () => tmpRoot };
+    return require(id);
+  },
+  process: fakeProcess,
+  Buffer,
+  setTimeout,
+  clearTimeout,
+});
+stdin.emit('data', Buffer.from(JSON.stringify({
+  source: 'graph TD\nA-->B',
+  profile: { size_px: 256, scale: 1, theme: 'dark', background: '#000000' },
+  timeout_ms: 5000,
+  max_heap_mb: 512,
+})));
+stdin.emit('end');
+setTimeout(() => {
+  const remaining = fs.readdirSync(tmpRoot);
+  process.stdout.write(JSON.stringify({ killedSignal, exitedCode: fakeProcess.exitedCode, remaining }));
+  process.exit(0);
+}, 50);
+]=]
+		local sig_tmp = mare.paths.state .. "/mermaid-sig-tmp-" .. mare.crypto.random_hex(4)
+		mare.fs.mkdir(sig_tmp)
+		local sig_res = mare.proc.run({
+			cmd = "node",
+			args = { "-e", sig_probe_js },
+			env = { MARE_ADAPTER_SRC = Adapter, MARE_SIG_TMP = sig_tmp },
+			timeout_ms = 5000,
+		})
+		mare.fs.remove(sig_tmp, true)
+		expect.truthy(sig_res and sig_res.success, sig_res and sig_res.stderr or "sig node failed")
+		local sig_out = mare.json.decode(sig_res.stdout)
+		expect.eq(sig_out.killedSignal, "SIGTERM")
+		expect.eq(sig_out.exitedCode, 143)
+		expect.eq(#sig_out.remaining, 0)
+	end)
+
+	it("passes caller-observed opts.owner into session:add_record even on ephemeral sessions (#78)", function()
+		env = H.make_env()
+		local seen_opts = {}
+		local eph_info = {
+			session_id = "eph-m1",
+			session_epoch = "ep-9",
+			readonly = false,
+			unstable = false,
+			ephemeral = true,
+		}
+		env.ctx.session.info = function()
+			return eph_info
+		end
+		env.ctx.session.identity = function()
+			return "owner:eph-m1:ep-9"
+		end
+		env.ctx.session.add_record = function(self, kind, data, sopts)
+			seen_opts[#seen_opts + 1] = { kind = kind, opts = sopts }
+			assert(sopts and sopts.owner == self:identity(), "expected opts.owner on add_record")
+			return { durable = false }
+		end
+		H.apply_plugin(env)
+
+		local tool_res = env.tools.mermaid.execute({ source = "graph TD\nE1-->E2" }, { cancel = mare.task.token() })
+		expect.truthy(tool_res.details and tool_res.details.artifact, tool_res.content)
+		expect.eq(#seen_opts, 1)
+		expect.eq(seen_opts[1].kind, "mermaid/artifact")
+		expect.eq(seen_opts[1].opts.persist, false)
+		expect.eq(seen_opts[1].opts.sync, false)
+		expect.eq(seen_opts[1].opts.owner, "owner:eph-m1:ep-9")
 	end)
 end)

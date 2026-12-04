@@ -50,6 +50,7 @@ test:
     ./tests/run-e2e-step.sh ./tests/e2e-hooks-events.sh
     ./tests/run-e2e-step.sh ./tests/e2e-hooks-input.sh
     ./tests/run-e2e-step.sh ./tests/e2e-hooks-parity.sh
+    ./tests/run-e2e-step.sh ./tests/e2e-hooks-subagent-inheritance.sh
     ./tests/run-e2e-step.sh ./tests/e2e-time-context.sh
     ./tests/run-e2e-step.sh python3 tests/e2e-peers.py
     ./tests/run-e2e-step.sh ./tests/e2e-mermaid.sh

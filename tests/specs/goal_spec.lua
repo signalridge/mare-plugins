@@ -97,14 +97,32 @@ describe("goal", function()
 				info = function()
 					return info
 				end,
+				identity = function()
+					return "owner:" .. tostring(info.session_id) .. ":" .. tostring(info.session_epoch)
+				end,
 				available = function()
 					return not info.readonly, "readonly"
 				end,
-				list_records = function()
+				list_records = function(self, _, opts)
+					assert(
+						not (opts and (opts.session_id ~= nil or opts.session_epoch ~= nil)),
+						"legacy session_id/session_epoch forbidden on list_records"
+					)
+					if opts and opts.owner ~= nil and opts.owner ~= self:identity() then
+						return nil, "stale_session"
+					end
 					return { data = records }
 				end,
-				add_record = function(_, _, value, opts)
+				add_record = function(self, _, value, opts)
 					expect.truthy(opts.sync)
+					assert(
+						not (opts and (opts.session_id ~= nil or opts.session_epoch ~= nil)),
+						"legacy session_id/session_epoch forbidden on add_record"
+					)
+					assert(opts and type(opts.owner) == "string" and opts.owner ~= "", "owner required on add_record")
+					if opts.owner ~= self:identity() then
+						return nil, "stale_session"
+					end
 					if fail then
 						error("disk full", 0)
 					end
@@ -2091,5 +2109,476 @@ describe("goal", function()
 		expect.falsy(st.writable())
 		expect.eq(st.get().objective, "Preserve me")
 		expect.eq(st.revision, 1)
+	end)
+
+	it("maps thrown coded resume_input errors (busy, stale_session, agent.rejected)", function()
+		local mode = "busy"
+		local gctx = {
+			session = {
+				info = function()
+					return { session_id = "coded-s", session_epoch = "coded-e", ephemeral = false, readonly = false }
+				end,
+				available = function()
+					return true
+				end,
+				list_records = function()
+					return { data = {} }
+				end,
+				add_record = function()
+					return { durable = true }
+				end,
+			},
+			agent = {
+				get = function()
+					return { busy = false, queued = 0 }
+				end,
+				prompt = function()
+					return { status = "started", turn_id = "t-1" }
+				end,
+				cancel = function() end,
+				resume_input = function()
+					if mode == "busy" then
+						error({ code = "busy", message = "agent is busy" })
+					elseif mode == "stale_session" then
+						error({ code = "stale_session", message = "session owner mismatch" })
+					end
+					error({ code = "agent.rejected", message = "input resume rejected" })
+				end,
+				list_queue = function()
+					return { data = {} }
+				end,
+			},
+			context = { invalidate = function() end },
+			policy = { voter = function() end },
+			bus = { emit = function() end },
+			on = function() end,
+			effect = function(_, setup)
+				setup()
+			end,
+			inject = function() end,
+		}
+		local st = state_factory(gctx)
+		local rt = runtime_factory(support.adapt_mock(gctx, true), st, queue_factory(), policy_mod.render(3), {
+			default_max_rounds = 256,
+			blocked_after_consecutive_rounds = 3,
+		})
+		local owner = st.owner()
+		local r1 = rt.resume_foreground(owner)
+		expect.eq(r1.status, "busy")
+		expect.eq(r1.error, "agent is busy")
+
+		mode = "stale_session"
+		local r2 = rt.resume_foreground(owner)
+		expect.eq(r2.status, "stale")
+		expect.eq(r2.error, "session owner mismatch")
+
+		mode = "agent.rejected"
+		local r3 = rt.resume_foreground(owner)
+		expect.eq(r3.status, "rejected")
+		expect.eq(r3.error, "input resume rejected")
+	end)
+
+	it(
+		"disambiguates model journal_revision from goal.ref.revision across get_goal -> journal advance -> update_goal",
+		function()
+			info = { session_id = "rev-session", session_epoch = "rev-epoch" }
+			ctx.agent = {
+				get = function()
+					return { busy = true, turn_id = "rev-turn", queued = 0 }
+				end,
+				steer = function() end,
+				register_activity = function() end,
+			}
+			if not mare.exec then
+				mare.exec = {}
+			end
+			mare.exec.current = function()
+				return true
+			end
+			local tools, sections, provided = {}, {}, nil
+			ctx.tools = {
+				register = function(_, name, spec)
+					tools[name] = spec
+				end,
+			}
+			ctx.commands = {
+				register = function() end,
+			}
+			ctx.context = {
+				invalidate = function() end,
+				section = function(_, sec)
+					sections[sec.name] = sec
+				end,
+			}
+			ctx.provide = function(_, name, svc)
+				if name == "goals" then
+					provided = svc
+				end
+			end
+
+			local st = state_factory(ctx)
+			st.restore()
+			local pol = policy_mod.render(3)
+			local rt = runtime_factory(ctx, st, queue_factory(), pol, {
+				default_max_rounds = 256,
+				blocked_after_consecutive_rounds = 3,
+			})
+			interface_factory(ctx, st, rt, pol)
+			service_factory(ctx, st, rt)
+
+			mare.crypto.random_hex = function()
+				return "rev-goal-1"
+			end
+
+			expect.match(tools.get_goal.description, "goal%.ref%.revision")
+			expect.match(tools.update_goal.parameters.properties.goal_id.description, "goal%.ref%.goal_id")
+			expect.match(tools.update_goal.parameters.properties.revision.description, "goal%.ref%.revision")
+			expect.match(pol.update, "goal%.ref%.revision")
+
+			local created = tools.create_goal.execute({ objective = "sequential revision test", token_budget = 1000 })
+			expect.falsy(created.is_error)
+			expect.eq(created.details.revision, nil)
+			expect.eq(created.details.journal_revision, 1)
+			expect.eq(created.details.goal.ref.goal_id, "rev-goal-1")
+			expect.eq(created.details.goal.ref.revision, 1)
+			expect.eq(provided.get().revision, 1)
+
+			local sec_json = sections["goal:state"].text():match("Current goal data .-\n(.+)$")
+			local sec_view = mare.json.decode(sec_json)
+			expect.eq(sec_view.revision, nil)
+			expect.eq(sec_view.journal_revision, 1)
+
+			local initial_get = tools.get_goal.execute({})
+			expect.falsy(initial_get.is_error)
+			expect.eq(initial_get.details.journal_revision, 1)
+			expect.eq(initial_get.details.goal.ref.revision, 1)
+
+			-- Advance store journal revision via usage accounting without advancing goal.ref.revision.
+			rt.start({ turn_id = "rev-turn-1", source = "human" })
+			rt.enter_request({ request_id = "rev-req-1" })
+			rt.usage({
+				purpose = "agent",
+				request_id = "rev-req-1",
+				usage = { input = 50, output = 10, cache_read = 0, cache_write = 0 },
+			})
+
+			local after_get = tools.get_goal.execute({})
+			expect.falsy(after_get.is_error)
+			expect.eq(after_get.details.revision, nil)
+			expect.truthy(after_get.details.journal_revision > after_get.details.goal.ref.revision)
+			expect.eq(provided.get().revision, after_get.details.journal_revision)
+
+			local stale_try = tools.update_goal.execute({
+				status = "complete",
+				goal_id = after_get.details.goal.ref.goal_id,
+				revision = after_get.details.journal_revision,
+			})
+			expect.truthy(stale_try.is_error)
+			expect.match(stale_try.content, "goal%.ref%.revision")
+
+			local good_try = tools.update_goal.execute({
+				status = "complete",
+				goal_id = after_get.details.goal.ref.goal_id,
+				revision = after_get.details.goal.ref.revision,
+			})
+			expect.falsy(good_try.is_error)
+			expect.eq(good_try.details.goal.status, "complete")
+			expect.eq(good_try.details.goal.ref.revision, 2)
+			expect.eq(good_try.details.revision, nil)
+			expect.truthy(good_try.details.journal_revision >= 3)
+		end
+	)
+
+	it("treats /goal pause and goals:pause on an already-paused goal as a clean no-op (#83)", function()
+		local notices, listeners, cmds, svcs = {}, {}, {}, {}
+		local records = {}
+		local orig_notify = mare.ui.notify
+		local _restore_notify <close> = setmetatable({}, {
+			__close = function()
+				mare.ui.notify = orig_notify
+			end,
+		})
+		mare.ui.notify = function(msg, level)
+			notices[#notices + 1] = { msg = msg, level = level }
+		end
+		local g_ctx = {
+			session = {
+				info = function()
+					return {
+						session_id = "s-pause",
+						session_epoch = "e1",
+						ephemeral = false,
+						readonly = false,
+						unstable = false,
+					}
+				end,
+				list_records = function()
+					return { data = records }
+				end,
+				add_record = function(_, _, value)
+					records[#records + 1] = value
+					return { durable = true }
+				end,
+			},
+			agent = {
+				get = function()
+					return { busy = false, queued = 0 }
+				end,
+				list_queue = function()
+					return { data = {} }
+				end,
+				prompt = function()
+					return { status = "started", turn_id = "turn-pause" }
+				end,
+				cancel = function() end,
+				register_activity = function() end,
+			},
+			context = { invalidate = function() end, section = function() end },
+			ui = { invalidate = function() end },
+			commands = {
+				register = function(_, name, def)
+					cmds[name] = def
+				end,
+			},
+			tools = { register = function() end },
+			policy = { voter = function() end },
+			bus = { emit = function() end },
+			on = function(_, name, fn)
+				listeners[name] = listeners[name] or {}
+				listeners[name][#listeners[name] + 1] = fn
+			end,
+			provide = function(_, name, svc)
+				svcs[name] = svc
+			end,
+			after = function()
+				return { cancel = function() end }
+			end,
+			effect = function() end,
+			inject = function() end,
+		}
+		plugin.apply(g_ctx, { default_max_rounds = 16, blocked_after_consecutive_rounds = 3 })
+		local goals = assert(svcs.goals)
+		goals:create(nil, "Pause idempotency check")
+		cmds.goal.run("pause", { content = {} })
+		local after_first = goals:get().goal
+		expect.eq(after_first.status, "paused")
+		local rev_after_first = after_first.ref.revision
+		local rec_count_after_first = #records
+
+		notices = {}
+		cmds.goal.run("pause", { content = {} })
+		expect.eq(goals:get().fault, nil)
+		expect.eq(goals:get().goal.status, "paused")
+		expect.eq(goals:get().goal.ref.revision, rev_after_first)
+		expect.eq(#records, rec_count_after_first)
+		expect.eq(notices[#notices].level, "info")
+		expect.truthy(notices[#notices].msg:lower():find("already paused", 1, true))
+
+		-- Service pause on an already-paused ref is also an idempotent no-op.
+		local svc_view = goals:pause(nil, after_first.ref)
+		expect.eq(svc_view.goal.status, "paused")
+		expect.eq(svc_view.goal.ref.revision, rev_after_first)
+		expect.eq(#records, rec_count_after_first)
+	end)
+
+	it("marks automatic goal turns as notifications with concise summary display_text (#88)", function()
+		local listeners, svcs = {}, {}
+		local records = {}
+		local g_ctx = {
+			session = {
+				info = function()
+					return {
+						session_id = "s-disp",
+						session_epoch = "e1",
+						ephemeral = false,
+						readonly = false,
+						unstable = false,
+					}
+				end,
+				list_records = function()
+					return { data = records }
+				end,
+				add_record = function(_, _, value)
+					records[#records + 1] = value
+					return { durable = true }
+				end,
+			},
+			agent = {
+				get = function()
+					return { busy = false, queued = 0 }
+				end,
+				list_queue = function()
+					return { data = {} }
+				end,
+				prompt = function()
+					return { status = "started", turn_id = "turn-disp" }
+				end,
+				cancel = function() end,
+				register_activity = function() end,
+			},
+			context = { invalidate = function() end, section = function() end },
+			ui = { invalidate = function() end },
+			commands = { register = function() end },
+			tools = { register = function() end },
+			policy = { voter = function() end },
+			bus = { emit = function() end },
+			on = function(_, name, fn)
+				listeners[name] = listeners[name] or {}
+				listeners[name][#listeners[name] + 1] = fn
+			end,
+			provide = function(_, name, svc)
+				svcs[name] = svc
+			end,
+			after = function()
+				return { cancel = function() end }
+			end,
+			effect = function() end,
+			inject = function() end,
+		}
+		plugin.apply(g_ctx, { default_max_rounds = 16, blocked_after_consecutive_rounds = 3 })
+		svcs.goals:create(nil, "Refactor module cleanly without leaking JSON")
+
+		expect.truthy(listeners["input/transform"] and #listeners["input/transform"] > 0)
+		local raw_prompt =
+			'POLICY\nGoal turn 1 (audit epoch 1)\n<objective>\nRefactor module\n</objective>\n{"goal":true}'
+		local transformed = nil
+		local msg = {
+			role = "user",
+			source = "goal",
+			content = { { type = "text", text = raw_prompt } },
+		}
+		for _, fn in ipairs(listeners["input/transform"]) do
+			local res = fn(msg, {
+				next = function(v)
+					transformed = v
+					return v
+				end,
+			})
+			transformed = transformed or res
+		end
+		expect.truthy(transformed)
+		expect.eq(transformed.notification, true)
+		expect.eq(type(transformed.display_text), "string")
+		expect.truthy(transformed.display_text:find("Goal turn 1", 1, true))
+		expect.falsy(transformed.display_text:find('"goal":true', 1, true))
+		expect.falsy(transformed.display_text:find("POLICY", 1, true))
+		expect.eq(transformed.content[1].text, raw_prompt)
+
+		local projector = require("mare_lib.transcript_projector")
+		expect.eq(projector.notification_visible_text(transformed), transformed.display_text)
+
+		-- Non-goal user messages must not be rewritten.
+		local human = { role = "user", content = { { type = "text", text = "hello" } } }
+		local human_out = human
+		for _, fn in ipairs(listeners["input/transform"]) do
+			local res = fn(human_out, {
+				next = function(v)
+					return v
+				end,
+			})
+			if res then
+				human_out = res
+			end
+		end
+		expect.falsy(human_out.notification)
+		expect.eq(human_out.display_text, nil)
+	end)
+
+	it("truncates goal turn display_text on valid UTF-8 boundaries for multibyte objectives", function()
+		local function run_summary_check(objective)
+			local listeners, svcs = {}, {}
+			local records = {}
+			local g_ctx = {
+				session = {
+					info = function()
+						return {
+							session_id = "s-utf8",
+							session_epoch = "e1",
+							ephemeral = false,
+							readonly = false,
+							unstable = false,
+						}
+					end,
+					list_records = function()
+						return { data = records }
+					end,
+					add_record = function(_, _, value)
+						records[#records + 1] = value
+						return { durable = true }
+					end,
+				},
+				agent = {
+					get = function()
+						return { busy = false, queued = 0 }
+					end,
+					list_queue = function()
+						return { data = {} }
+					end,
+					prompt = function()
+						return { status = "started", turn_id = "turn-utf8" }
+					end,
+					cancel = function() end,
+					register_activity = function() end,
+				},
+				context = { invalidate = function() end, section = function() end },
+				ui = { invalidate = function() end },
+				commands = { register = function() end },
+				tools = { register = function() end },
+				policy = { voter = function() end },
+				bus = { emit = function() end },
+				on = function(_, name, fn)
+					listeners[name] = listeners[name] or {}
+					listeners[name][#listeners[name] + 1] = fn
+				end,
+				provide = function(_, name, svc)
+					svcs[name] = svc
+				end,
+				after = function()
+					return { cancel = function() end }
+				end,
+				effect = function() end,
+				inject = function() end,
+			}
+			plugin.apply(g_ctx, { default_max_rounds = 16, blocked_after_consecutive_rounds = 3 })
+			svcs.goals:create(nil, objective)
+			local transformed = nil
+			local msg = {
+				role = "user",
+				source = "goal",
+				content = { { type = "text", text = "Goal turn 1" } },
+			}
+			for _, fn in ipairs(listeners["input/transform"]) do
+				local res = fn(msg, {
+					next = function(v)
+						transformed = v
+						return v
+					end,
+				})
+				transformed = transformed or res
+			end
+			return transformed
+		end
+
+		-- Multibyte Japanese characters straddling byte indices 75-85
+		local jp_boundary = string.rep("a", 76) .. "日本語テストの長い目標"
+		local jp_out = run_summary_check(jp_boundary)
+		expect.truthy(jp_out and type(jp_out.display_text) == "string")
+		expect.truthy(utf8.len(jp_out.display_text) ~= nil, "display_text must be valid UTF-8")
+		expect.truthy(mare.text.is_utf8(jp_out.display_text))
+		expect.truthy(jp_out.display_text:find("^Goal turn 1: a+"))
+		expect.falsy(jp_out.display_text:find("長い目標", 1, true))
+
+		-- Emoji / CJK sequence exceeding 80 display columns
+		local emoji_boundary = string.rep("漢", 37) .. "🚀🎉✨テスト"
+		local emoji_out = run_summary_check(emoji_boundary)
+		expect.truthy(emoji_out and type(emoji_out.display_text) == "string")
+		expect.truthy(utf8.len(emoji_out.display_text) ~= nil, "emoji display_text must be valid UTF-8")
+		expect.truthy(mare.text.is_utf8(emoji_out.display_text))
+		expect.falsy(emoji_out.display_text:find("テスト", 1, true))
+
+		-- Multibyte objective > 80 bytes but <= 80 display columns is preserved intact
+		local short_jp = string.rep("あ", 30)
+		local short_out = run_summary_check(short_jp)
+		expect.eq(short_out.display_text, "Goal turn 1: " .. short_jp)
 	end)
 end)

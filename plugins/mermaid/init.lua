@@ -63,7 +63,7 @@ return {
 		},
 		expanded_max_rows = {
 			type = "integer",
-			default = 200,
+			default = 40,
 			min = 1,
 			max = 296,
 			unit = "rows",

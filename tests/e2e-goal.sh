@@ -302,7 +302,7 @@ fi
 cat >"$tmp_root/script.json" <<'JSON'
 [
  {"tool_calls":[{"name":"create_goal","arguments":{"objective":"empty response fixture"}}]},
- {"text":"human round"},{"text":""},{"text":""},{"text":""}
+ {"text":"human round"},{"text":"","stop":"filtered"},{"text":"","stop":"filtered"},{"text":"","stop":"filtered"}
 ]
 JSON
 run_rpc_to_idle goal-empty-e2e 'Explicitly create the empty response fixture goal' "$tmp_root/empty.jsonl"
@@ -339,6 +339,22 @@ cat >"$tmp_root/script.json" <<'JSON'
 JSON
 "$mare_bin" -C "$tmp_root/work" --yolo -p --json --session-id goal-model-ref-e2e 'Explicitly create this goal and use the exact model reference' >"$tmp_root/model-ref.jsonl"
 jq -s -e '[.[]|select(.type=="item/completed" and .data.item.type=="tool_call" and .data.item.name=="update_goal" and (.data.item.message.is_error==true or .data.item.result.is_error==true))]|length==2' "$tmp_root/model-ref.jsonl" >/dev/null
+cat >"$tmp_root/script.json" <<'JSON'
+[
+ {"tool_calls":[{"name":"create_goal","arguments":{"objective":"journal revision vs goal.ref.revision e2e","token_budget":500}}]},
+ {"tool_calls":[{"name":"read","arguments":{"path":"go.mod"}}]},
+ {"tool_calls":[{"name":"get_goal","arguments":{}}]},
+ {"tool_calls":[{"name":"update_goal","arguments":{"goal_id":"__goal_journal_rev__","revision":99,"status":"complete"}}]},
+ {"tool_calls":[{"name":"update_goal","arguments":{"goal_id":"__goal__","revision":1,"status":"complete"}}]},
+ {"text":"completed using goal.ref.revision after journal_revision advance"}
+]
+JSON
+"$mare_bin" -C "$tmp_root/work" --yolo -p --json --session-id goal-journal-ref-e2e 'Explicitly create this goal, advance journal usage, read get_goal, and update using goal.ref.revision' >"$tmp_root/journal-ref.jsonl"
+jq -s -e '
+  any(.[]; .type=="item/completed" and .data.item.type=="tool_call" and .data.item.name=="get_goal" and ((.data.item.message.details // .data.item.result.details) | (.revision == null and (.journal_revision > .goal.ref.revision))))
+  and ([.[]|select(.type=="item/completed" and .data.item.type=="tool_call" and .data.item.name=="update_goal" and (.data.item.message.is_error==true or .data.item.result.is_error==true))] | length == 1)
+  and any(.[]; .type=="item/completed" and .data.item.type=="tool_call" and .data.item.name=="update_goal" and ((.data.item.message.details // .data.item.result.details).goal.status == "complete"))
+' "$tmp_root/journal-ref.jsonl" >/dev/null
 cat >"$tmp_root/script.json" <<'JSON'
 [
  {"tool_calls":[{"name":"create_goal","arguments":{"objective":"ephemeral model request must fail"}}]},

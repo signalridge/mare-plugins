@@ -54,12 +54,35 @@ describe("plan-mode", function()
 		local ctx = {
 			session = {
 				info = function()
-					return { session_epoch = generation, readonly = readonly, ephemeral = ephemeral }
+					return {
+						session_id = "sess-main",
+						session_epoch = generation,
+						readonly = readonly,
+						ephemeral = ephemeral,
+					}
 				end,
-				list_records = function()
+				identity = function()
+					return "owner:sess-main:" .. tostring(generation)
+				end,
+				list_records = function(self, _, opts)
+					assert(
+						not (opts and (opts.session_id ~= nil or opts.session_epoch ~= nil)),
+						"legacy session_id/session_epoch forbidden on list_records"
+					)
+					if opts and opts.owner ~= nil and opts.owner ~= self:identity() then
+						return nil, "stale_session"
+					end
 					return { data = records }
 				end,
-				add_record = function(_, _, value)
+				add_record = function(self, _, value, opts)
+					assert(
+						not (opts and (opts.session_id ~= nil or opts.session_epoch ~= nil)),
+						"legacy session_id/session_epoch forbidden on add_record"
+					)
+					assert(opts and type(opts.owner) == "string" and opts.owner ~= "", "owner required on add_record")
+					if opts.owner ~= self:identity() then
+						return nil, "stale_session"
+					end
 					writes = writes + 1
 					if on_record then
 						local hook = on_record
@@ -417,20 +440,52 @@ describe("plan-mode", function()
 				session = {
 					info = function()
 						return {
-							session_id = "sess-1",
+							session_id = st.session_id or "sess-1",
 							session_epoch = st.generation,
 							readonly = st.readonly,
 							ephemeral = false,
 						}
 					end,
-					list_records = function()
+					identity = function()
+						return "owner:" .. tostring(st.session_id or "sess-1") .. ":" .. tostring(st.generation)
+					end,
+					list_records = function(self, _, opts)
+						assert(
+							not (opts and (opts.session_id ~= nil or opts.session_epoch ~= nil)),
+							"legacy session_id/session_epoch forbidden on list_records"
+						)
+						if opts and opts.owner ~= nil and opts.owner ~= self:identity() then
+							return nil, "stale_session"
+						end
 						return { data = l_records }
 					end,
-					add_record = function(_, _, value)
+					add_record = function(self, _, value, opts)
+						assert(
+							not (opts and (opts.session_id ~= nil or opts.session_epoch ~= nil)),
+							"legacy session_id/session_epoch forbidden on add_record"
+						)
+						assert(
+							opts and type(opts.owner) == "string" and opts.owner ~= "",
+							"owner required on add_record"
+						)
+						if opts.owner ~= self:identity() then
+							return nil, "stale_session"
+						end
 						l_records[#l_records + 1] = value
 						return { durable = true }
 					end,
-					transition = function(_, spec, opts)
+					transition = function(self, spec, opts)
+						assert(
+							not (opts and (opts.session_id ~= nil or opts.session_epoch ~= nil)),
+							"legacy session_id/session_epoch forbidden on transition"
+						)
+						assert(
+							opts and type(opts.owner) == "string" and opts.owner ~= "",
+							"transition owner is required"
+						)
+						if opts.owner ~= self:identity() then
+							return { status = "stale", error = "transition owner mismatch" }
+						end
 						l_transitions[#l_transitions + 1] = { spec = spec, opts = opts }
 						return st.transition_result
 							or {
@@ -649,7 +704,12 @@ describe("plan-mode", function()
 		assert(#g1.cards == 1 and g1.cards[1].id == "clean-ok" and g1.cards[1].markdown == full_plan)
 		local tr = g1.transitions[2]
 		assert(
-			tr.spec.mode == "new" and tr.opts.defer == true and tr.opts.session_id == "sess-1" and tr.opts.cancel ~= nil
+			tr.spec.mode == "new"
+				and tr.opts.defer == true
+				and tr.opts.owner == "owner:sess-1:g1"
+				and tr.opts.session_id == nil
+				and tr.opts.session_epoch == nil
+				and tr.opts.cancel ~= nil
 		)
 		assert(
 			tr.spec.records[1].kind == "plan-mode/state"
@@ -707,6 +767,21 @@ describe("plan-mode", function()
 		g1.st.card_hook = nil
 		local recovered = exit_plan(g1, full_plan, "a-rec")
 		assert(not recovered.is_error and recovered.details.approved and not g1.service.active())
+
+		-- #63: clean-context handoff fails stale when session switches during mare.ui.select.
+		g1.command.run("on")
+		local switch_res = nil
+		mare.ui.select = function()
+			g1.st.session_id = "sess-2"
+			g1.st.generation = "g2"
+			return 2
+		end
+		switch_res = exit_plan(g1, full_plan, "clean-switch")
+		assert(switch_res.is_error and switch_res.error_code == "plan_review_stale")
+		g1.st.session_id = "sess-1"
+		g1.st.generation = "g1"
+		g1.emit_event("session/changed")
+		g1.command.run("off")
 
 		-- Parity coverage: distinct notices, completion, attachments, idle narration, error_codes, usage label, blank feedback
 		local ph = make_full_harness({ plan_effort = false })
@@ -2951,16 +3026,20 @@ describe("plan-mode", function()
 		local recs = { { version = 1, active = true, entered = true, revision = 2, plan = "# Saved plan" } }
 		local fail_query = false
 		local info = { session_id = "pm-err-1", session_epoch = "ep-1", ephemeral = false, readonly = false }
-		local listeners, services, sections = {}, {}, {}
+		local listeners, services, sections, widgets, notices, commands, voters = {}, {}, {}, {}, {}, {}, {}
 		local logs = {}
-		local orig_log = mare.log
+		local orig_log, orig_notify = mare.log, mare.ui.notify
 		local _restore <close> = setmetatable({}, {
 			__close = function()
 				mare.log = orig_log
+				mare.ui.notify = orig_notify
 			end,
 		})
 		mare.log = function(level, msg)
 			logs[#logs + 1] = { level = level, msg = msg }
+		end
+		mare.ui.notify = function(msg, level)
+			notices[#notices + 1] = { msg = msg, level = level }
 		end
 
 		local ctx = support.adapt_mock({
@@ -2968,16 +3047,34 @@ describe("plan-mode", function()
 				info = function()
 					return info
 				end,
+				identity = function()
+					return "owner:" .. tostring(info.session_id) .. ":" .. tostring(info.session_epoch)
+				end,
 				entries = function()
 					return { { type = "message" } }
 				end,
-				list_records = function()
+				list_records = function(self, _, opts)
+					assert(
+						not (opts and (opts.session_id ~= nil or opts.session_epoch ~= nil)),
+						"legacy session_id/session_epoch forbidden"
+					)
+					if opts and opts.owner ~= nil and opts.owner ~= self:identity() then
+						return nil, "stale_session"
+					end
 					if fail_query then
 						return nil, "session store unavailable"
 					end
 					return { data = recs }
 				end,
-				add_record = function(_, _, val)
+				add_record = function(self, _, val, opts)
+					assert(
+						not (opts and (opts.session_id ~= nil or opts.session_epoch ~= nil)),
+						"legacy session_id/session_epoch forbidden"
+					)
+					assert(opts and type(opts.owner) == "string" and opts.owner ~= "", "owner required")
+					if opts.owner ~= self:identity() then
+						return nil, "stale_session"
+					end
 					recs[#recs + 1] = val
 					return true
 				end,
@@ -2990,16 +3087,28 @@ describe("plan-mode", function()
 			},
 			ui = {
 				invalidate = function() end,
-				widget = function() end,
+				widget = function(_, name, def)
+					widgets[name] = def
+				end,
 			},
 			tools = { register = function() end },
-			commands = { register = function() end },
+			commands = {
+				register = function(_, name, def)
+					commands[name] = def
+				end,
+			},
 			agent = {
 				get = function()
 					return { busy = false }
 				end,
 				notify = function() end,
 				register_activity = function() end,
+			},
+			policy = {
+				voter = function(_, ev, fn)
+					voters[ev] = fn
+				end,
+				rewriter = function() end,
 			},
 			bus = { emit = function() end },
 			on = function(_, name, fn)
@@ -3019,36 +3128,73 @@ describe("plan-mode", function()
 				fn()
 			end
 		end
+		local function widget_text()
+			local w = assert(widgets["plan-mode"])
+			local lines = w.render(80, 2)
+			if type(lines) == "table" and type(lines.items) == "table" then
+				lines = lines.items
+			end
+			if type(lines) ~= "table" or #lines == 0 then
+				return ""
+			end
+			return mare.json.encode(lines)
+		end
 
 		plugin.apply(ctx, support.default_config(plugin))
 		local svc = assert(services.plan_mode)
+		local cmd = assert(commands.plan)
+		local gate_vote = assert(voters["tool/before"])
 		expect.eq(svc.active(), true)
 		expect.eq(svc.state().revision, 2)
 
-		-- Same-session restore failure must surface error and preserve confirmed active plan mode.
+		-- Same-session restore failure must surface error, preserve confirmed active plan mode,
+		-- show fault in widget + /plan status, and warn once per faulted identity.
 		fail_query = true
+		local warn_before_same = #notices
 		fire("session/transition-completed")
 		expect.eq(svc.active(), true)
 		expect.eq(svc.state().revision, 2)
 		expect.truthy(svc.state().fault)
 		expect.truthy(#logs >= 1)
+		expect.eq(#notices, warn_before_same + 1)
+		expect.eq(notices[#notices].level, "warning")
+		expect.truthy(widget_text():find("restore fault", 1, true))
+		expect.eq(gate_vote({ name = "write" }, { side_effect = "write" }).decision, "deny")
+		-- Repeated restore with same faulted identity does NOT spam duplicate warnings.
+		fire("session/transition-completed")
+		expect.eq(#notices, warn_before_same + 1)
+		local st_before = #notices
+		cmd.run("status")
+		expect.eq(#notices, st_before + 1)
+		expect.truthy(notices[#notices].msg:find("fault (writes blocked)", 1, true))
+		expect.truthy(notices[#notices].msg:find("session store unavailable", 1, true))
 
-		-- Recovery on subsequent restore clears fault and loads latest records.
+		-- Recovery on subsequent restore clears fault, clears banner, and loads latest records.
 		fail_query = false
 		recs[#recs + 1] = { version = 1, active = false, entered = true, revision = 3 }
 		fire("session/transition-completed")
 		expect.eq(svc.active(), false)
 		expect.eq(svc.state().revision, 3)
 		expect.eq(svc.state().fault, nil)
+		expect.eq(widget_text(), "")
 
-		-- New session restore failure clears previous session state, surfaces fault, and logs warning.
+		-- New session restore failure clears previous session state, surfaces fault without blanket write-lock,
+		-- renders fault in widget even when active == false, surfaces in /plan status, and warns once.
 		logs = {}
 		fail_query = true
+		local warn_before_new = #notices
 		info = { session_id = "pm-err-2", session_epoch = "ep-1", ephemeral = false, readonly = false }
 		fire("session/changed")
 		expect.eq(svc.active(), false)
 		expect.truthy(svc.state().fault)
 		expect.truthy(#logs >= 1)
+		expect.eq(gate_vote({ name = "write" }, { side_effect = "write" }), nil)
+		expect.truthy(widget_text():find("PLAN WARNING", 1, true))
+		expect.truthy(widget_text():find("writes unblocked", 1, true))
+		expect.eq(#notices, warn_before_new + 1)
+		expect.eq(notices[#notices].level, "warning")
+		cmd.run("status")
+		expect.truthy(notices[#notices].msg:find("fault (writes unblocked)", 1, true))
 
 		-- P2-4 targeted: when valid_count == 0 and corrupt current-format records exist,
 		-- same-session restore preserves confirmed state and surfaces fault;
@@ -3077,5 +3223,50 @@ describe("plan-mode", function()
 		fire("session/changed")
 		expect.eq(svc.active(), false)
 		expect.eq(svc.state().fault, nil)
+		expect.eq(widget_text(), "")
+
+		-- #71: fresh session with corrupt_current records keeps conservative write gate (blocks writes),
+		-- renders fault in widget + /plan status + once-per-identity warning, rejects /plan on,
+		-- and recovers cleanly via /plan off persisting active = false and clearing fault & banner.
+		recs = { { version = 1, active = "corrupt" } }
+		info = { session_id = "pm-err-5", session_epoch = "ep-1", ephemeral = false, readonly = false }
+		local warn_before_corrupt = #notices
+		fire("session/changed")
+		expect.eq(svc.active(), false)
+		expect.truthy(svc.state().fault)
+		expect.eq(svc.state().fault_kind, "corrupt_current")
+		expect.truthy(svc.state().writes_blocked)
+		expect.eq(gate_vote({ name = "write" }, { side_effect = "write" }).decision, "deny")
+		expect.truthy(widget_text():find("PLAN WARNING", 1, true))
+		expect.truthy(widget_text():find("writes blocked", 1, true))
+		expect.eq(#notices, warn_before_corrupt + 1)
+		expect.eq(notices[#notices].level, "warning")
+		cmd.run("status")
+		expect.truthy(notices[#notices].msg:find("fault (writes blocked)", 1, true))
+		expect.eq(cmd.run("on").status, "rejected")
+		local off_res = cmd.run("off")
+		expect.eq(off_res, nil)
+		expect.eq(svc.active(), false)
+		expect.eq(svc.state().fault, nil)
+		expect.eq(svc.state().writes_blocked, false)
+		expect.eq(gate_vote({ name = "write" }, { side_effect = "write" }), nil)
+		expect.eq(widget_text(), "")
+		expect.eq(recs[#recs].version, 1)
+		expect.eq(recs[#recs].active, false)
+
+		-- #88: Plan mode off status & exit notices must not say "(local writes blocked)" or "(soft guidance)".
+		cmd.run("status")
+		local off_status = notices[#notices].msg
+		expect.truthy(off_status:find("Plan mode off", 1, true))
+		expect.falsy(off_status:find("local writes blocked", 1, true))
+		expect.falsy(off_status:find("soft guidance", 1, true))
+
+		cmd.run("on")
+		expect.eq(svc.active(), true)
+		cmd.run("off")
+		local exit_notice = notices[#notices].msg
+		expect.truthy(exit_notice:find("Plan mode off", 1, true))
+		expect.falsy(exit_notice:find("local writes blocked", 1, true))
+		expect.falsy(exit_notice:find("soft guidance", 1, true))
 	end)
 end)

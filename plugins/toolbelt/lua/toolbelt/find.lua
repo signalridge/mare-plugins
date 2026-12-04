@@ -97,20 +97,22 @@ return function(bin_path, cfg)
 				return err_res
 			end
 
-			local proc_dropped = (outcome.res.dropped or 0) > 0
-			local raw_stdout = outcome.res.stdout or ""
-			if proc_dropped then
-				raw_stdout = common.truncate_before_omission(raw_stdout, true)
-			end
+			local raw_stdout, proc_dropped, omitted_raw_bytes = common.prepare_stdout(outcome.res, true)
 			local all_paths = common.split_nul(raw_stdout)
 			if #all_paths == 0 then
-				return common.empty_result(nil, proc_dropped)
+				return common.empty_result(nil, proc_dropped, omitted_raw_bytes)
 			end
 
 			local sorted = common.sort_by_mtime_desc(all_paths)
 			local rels = common.map_rel_paths(sorted, target)
-			local content, truncated =
-				common.join_capped(rels, #rels, 0, limit, cfg.max_output_bytes, { force_truncated = proc_dropped })
+			local content, truncated = common.join_capped(
+				rels,
+				#rels,
+				0,
+				limit,
+				cfg.max_output_bytes,
+				{ force_truncated = proc_dropped, omitted_raw_bytes = omitted_raw_bytes }
+			)
 			return {
 				content = content,
 				details = { matches = #rels, truncated = truncated },

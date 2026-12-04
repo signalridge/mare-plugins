@@ -1,5 +1,12 @@
 -- Schedule model management tools; CLI is a Mare UI adapter.
 return function(ctx, domain, engine)
+	local function call_domain(method, args, opts)
+		local by_actor = engine and (method == "create" or method == "edit") and engine[method .. "_by"]
+		if by_actor then
+			return by_actor(ctx.session:info().session_id, args, opts)
+		end
+		return domain[method](nil, nil, args, opts)
+	end
 	local function invoke(method, args, tctx)
 		if mare.agent_id then
 			return {
@@ -11,13 +18,7 @@ return function(ctx, domain, engine)
 			}
 		end
 		local opts = tctx and { cancel = tctx.cancel }
-		local by_actor = engine and (method == "create" or method == "edit") and engine[method .. "_by"]
-		local result, err
-		if by_actor then
-			result, err = by_actor(ctx.session:info().session_id, args, opts)
-		else
-			result, err = domain[method](nil, nil, args, opts)
-		end
+		local result, err = call_domain(method, args, opts)
 		return { content = mare.json.encode(result or err), is_error = result == nil }
 	end
 	local function destination(choice)
@@ -146,15 +147,43 @@ return function(ctx, domain, engine)
 				end
 				args = decoded
 			end
-			local result, err = domain[method](nil, nil, args)
-			mare.ui.notify(
-				result
-						and "Definition/history data (inbox receipt is not execution completion):\n" .. mare.json.encode(
-							result
-						)
-					or err.code .. ": " .. err.message,
-				result and "info" or "error"
-			)
+			local result, err = call_domain(method, args)
+			local function format_list(res)
+				local items = type(res) == "table" and res.items or nil
+				if type(items) ~= "table" or #items == 0 then
+					return "No scheduled tasks."
+				end
+				local lines = { "Scheduled tasks:" }
+				for _, item in ipairs(items) do
+					local rec = type(item) == "table" and type(item.record) == "table" and item.record or item
+					local title = (type(rec) == "table" and (rec.title or rec.id)) or tostring(item)
+					local id = type(rec) == "table" and rec.id or nil
+					local details = {}
+					if type(rec) == "table" and rec.kind then
+						details[#details + 1] = tostring(rec.kind)
+					end
+					if type(item) == "table" and item.status then
+						details[#details + 1] = tostring(item.status)
+					end
+					if type(rec) == "table" and rec.scheduled_at then
+						details[#details + 1] = "next: " .. tostring(rec.scheduled_at)
+					end
+					local prefix = (id and id ~= title) and ("[" .. tostring(id) .. "] ") or ""
+					local suffix = #details > 0 and (" (" .. table.concat(details, ", ") .. ")") or ""
+					lines[#lines + 1] = "• " .. prefix .. tostring(title) .. suffix
+				end
+				return table.concat(lines, "\n")
+			end
+			local msg
+			if not result then
+				msg = err.code .. ": " .. err.message
+			elseif action == "list" then
+				msg = format_list(result)
+			else
+				msg = "Definition/history data (inbox receipt is not execution completion):\n"
+					.. mare.json.encode(result)
+			end
+			mare.ui.notify(msg, result and "info" or "error")
 			return result and { status = "completed" } or { status = "rejected", reason = err.message }
 		end,
 	})

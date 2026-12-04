@@ -7,7 +7,7 @@ Shared multi-agent task board with directed acyclic dependencies, exclusive owne
 - `/team`: open a read-only tabbed task inspector (`All`, `Ready`, `Active`, `Blocked`, `Done`) with live task previews when tasks exist, or notify `Team board is empty.` when the board is empty.
 - `/team status`: notify counts of total, active, ready, blocked, and completed tasks.
 - `/team clear`: clear all tasks on the current session's board.
-- `/team widget on|off`: show or hide the compact `above-editor` summary widget.
+- `/team widget on|off`: show or hide the compact `below-editor` summary widget.
 
 Active and pending tasks are also injected into model context via the `team:board` section.
 

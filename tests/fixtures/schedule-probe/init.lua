@@ -176,11 +176,14 @@ return {
 					ctx.commands:run("/loop stop " .. command_task)
 					assert(#ctx.schedule:list() == 0)
 					local task = assert(ctx.schedule:create("paused before due", 60000))
-					assert(ctx.schedule:control("pause", task).ok == true)
+					local paused = ctx.schedule:control("pause", task)
+					assert(paused.status == "paused" and paused.ok == nil)
 					assert(ctx.schedule:list()[1].status == "paused")
-					assert(ctx.schedule:control("resume", task).ok == true)
+					local resumed = ctx.schedule:control("resume", task)
+					assert(resumed.status == "active" and resumed.ok == nil)
 					assert(ctx.schedule:list()[1].status == "active")
-					assert(ctx.schedule:control("stop", task).ok == true)
+					local stopped = ctx.schedule:control("stop", task)
+					assert(stopped.status == "stopped" and stopped.ok == nil)
 					assert(#ctx.schedule:list() == 0)
 					local ok_sub, sub_err = pcall(ctx.schedule.submit, ctx.schedule, {
 						task_id = task,
@@ -196,7 +199,8 @@ return {
 					assert(ctx.schedule:create("Watch and choose the next delay"))
 				elseif action == "stop" then
 					for _, task in ipairs(ctx.schedule:list()) do
-						assert(ctx.schedule:control("stop", task.id).ok == true)
+						local stopped = ctx.schedule:control("stop", task.id)
+						assert(stopped.status == "stopped" and stopped.ok == nil)
 					end
 				elseif action == "list" then
 					report.tasks = ctx.schedule:list()

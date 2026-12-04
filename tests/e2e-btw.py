@@ -428,7 +428,7 @@ def test_real_pty_flow():
         os.write(master, b"/side\r")
         until(b"SIDE")
         os.write(master, b"first pty side question\r")
-        until(b"side pty answer 1")
+        until(b"side pty", b"answer 1")
 
         # In a real PTY, parent-mutating slash commands are rejected in a side conversation.
         os.write(master, b"/retry\r")
@@ -441,13 +441,13 @@ def test_real_pty_flow():
 
         os.write(master, b"/side\r")
         fresh_side = until(b"SIDE")
-        assert "side pty answer 1" not in fresh_side, fresh_side
+        assert "side pty answer 1" not in fresh_side and "answer 1" not in fresh_side, fresh_side
 
         # Press Esc on side editor: returns to main without quitting or "again to exit".
         press_and_redraw(b"\x1b")
         # Submit /btw inline check right after Esc (fails or nests if Esc hadn't closed side!).
         os.write(master, b"/btw quick inline\r")
-        inline_screen = until(b"side pty inline answer")
+        inline_screen = until(b"side pty", b"inline answer")
         assert "again to exit" not in inline_screen, inline_screen
         os.write(master, b"/side close\r")
         until(b"Ask mare anything")

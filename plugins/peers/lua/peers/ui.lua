@@ -211,22 +211,20 @@ function M.run(ctx, args, helpers)
 			local can_message = type(info.allowed) ~= "table" or has_entry(info.allowed, "peer.message")
 			local supports_queue_only = has_entry(info.delivery_modes, "queue_only")
 			local mode = type(peer.mode) == "string" and peer.mode ~= "" and (", " .. peer.mode) or ""
-			local lines = {
-				("@%s (pid %d%s)"):format(tostring(peer.name), tonumber(peer.pid) or 0, mode),
-			}
+			local title = ("@%s (pid %d%s)"):format(tostring(peer.name), tonumber(peer.pid) or 0, mode)
+			local body = {}
 			if type(peer.cwd) == "string" and peer.cwd ~= "" then
-				lines[#lines + 1] = "cwd: " .. peer.cwd
+				body[#body + 1] = "cwd: " .. peer.cwd
 			end
 			local plugins = type(peer.plugins) == "table" and peer.plugins or {}
 			if type(plugins.session) == "table" and type(plugins.session.session_id) == "string" then
 				local sname = truncate_text(plugins.session.name, 40)
-				lines[#lines + 1] = "session: "
+				body[#body + 1] = "session: "
 					.. (sname and (sname .. " (" .. plugins.session.session_id .. ")") or plugins.session.session_id)
 			end
-			lines[#lines + 1] = "status: " .. state_line
-			lines[#lines + 1] = "delivery modes: " .. join_strings(info.delivery_modes, "trigger_turn")
-			lines[#lines + 1] = "allowed (self-reported): " .. join_strings(info.allowed, "unknown")
-			local title = table.concat(lines, "\n")
+			body[#body + 1] = "status: " .. state_line
+			body[#body + 1] = "delivery modes: " .. join_strings(info.delivery_modes, "trigger_turn")
+			body[#body + 1] = "allowed (self-reported): " .. join_strings(info.allowed, "unknown")
 
 			local actions = {}
 			if can_message then
@@ -243,7 +241,7 @@ function M.run(ctx, args, helpers)
 			for _, action in ipairs(actions) do
 				labels[#labels + 1] = action.label
 			end
-			local choice = mare.ui.select({ title = title, items = labels })
+			local choice = mare.ui.select({ title = title, body = body, items = labels })
 			if not choice or not actions[choice] then
 				return false
 			end

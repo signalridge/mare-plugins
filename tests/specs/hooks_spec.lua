@@ -1050,6 +1050,58 @@ describe("hooks", function()
 		expect.truthy(preview:find("... [truncated] ...", 1, true))
 	end)
 
+	it("sweeps expired and over-budget hooks spill logs while keeping active paths", function()
+		local spill = require("hooks.spill")
+		local orig_list = mare.fs.list
+		local orig_stat = mare.fs.stat
+		local removed = {}
+		local now = 1000000000000
+		local files = {
+			["/state/spill/hooks-expired.log"] = { kind = "file", mtime = now - 40 * 86400 * 1000, size = 100 },
+			["/state/spill/hooks-old.log"] = { kind = "file", mtime = now - 5 * 86400 * 1000, size = 600 },
+			["/state/spill/hooks-mid.log"] = { kind = "file", mtime = now - 2 * 86400 * 1000, size = 600 },
+			["/state/spill/hooks-new.log"] = { kind = "file", mtime = now - 1000, size = 400 },
+			["/state/spill/hooks-active.log"] = { kind = "file", mtime = now - 45 * 86400 * 1000, size = 5000 },
+			["/state/spill/bash-other.log"] = { kind = "file", mtime = now - 45 * 86400 * 1000, size = 5000 },
+		}
+		mare.fs.list = function(dir)
+			expect.eq(dir, "/state/spill")
+			return {
+				{ name = "hooks-expired.log", kind = "file" },
+				{ name = "hooks-old.log", kind = "file" },
+				{ name = "hooks-mid.log", kind = "file" },
+				{ name = "hooks-new.log", kind = "file" },
+				{ name = "hooks-active.log", kind = "file" },
+				{ name = "bash-other.log", kind = "file" },
+			}
+		end
+		mare.fs.stat = function(path)
+			return files[path]
+		end
+		local ok, err = pcall(function()
+			local n = spill.sweep({
+				state_dir = "/state",
+				now_ms = now,
+				max_age_ms = 30 * 86400 * 1000,
+				max_total_bytes = 1000,
+				active_paths = { ["/state/spill/hooks-active.log"] = true },
+				remove_fn = function(p)
+					removed[p] = true
+				end,
+			})
+			expect.eq(n, 2)
+		end)
+		mare.fs.list = orig_list
+		mare.fs.stat = orig_stat
+		assert(ok, err)
+		expect.truthy(removed["/state/spill/hooks-expired.log"])
+		expect.truthy(removed["/state/spill/hooks-old.log"])
+		expect.falsy(removed["/state/spill/hooks-mid.log"])
+		expect.falsy(removed["/state/spill/hooks-new.log"])
+		expect.falsy(removed["/state/spill/hooks-active.log"])
+		expect.falsy(removed["/state/spill/bash-other.log"])
+	end)
+
 	it(
 		"reacts to trust/changed, normalizes Claude tool_name (with Anthropic validator), aggregates votes, and fences sessions",
 		function()
@@ -1439,8 +1491,9 @@ describe("hooks", function()
 		expect.eq(S.events["agent/input-ready"](make_input("in-5", "fifth")).decision, "allow")
 
 		local orig_spill_write = mare.proc.spill_write
+		local orig_spill_save = mare.spill and mare.spill.save
 		local nested_triggered = false
-		mare.proc.spill_write = function(prefix, path, payload)
+		local function run_nested_once()
 			if not nested_triggered then
 				nested_triggered = true
 				local prev_stdout = S.result.stdout
@@ -1448,12 +1501,24 @@ describe("hooks", function()
 				expect.eq(S.events["agent/input-ready"](make_input("in-nested", "nested")).decision, "allow")
 				S.result.stdout = prev_stdout
 			end
+		end
+		mare.proc.spill_write = function(prefix, path, payload)
+			run_nested_once()
 			return orig_spill_write(prefix, path, payload)
+		end
+		if mare.spill and type(orig_spill_save) == "function" then
+			mare.spill.save = function(sid, payload, opts)
+				run_nested_once()
+				return orig_spill_save(sid, payload, opts)
+			end
 		end
 
 		S.result.stdout = string.rep("G", 2000)
 		local stale_denied = S.events["agent/input-ready"](make_input("in-6", "sixth"))
 		mare.proc.spill_write = orig_spill_write
+		if mare.spill and orig_spill_save ~= nil then
+			mare.spill.save = orig_spill_save
+		end
 		expect.truthy(nested_triggered)
 		expect.eq(stale_denied.decision, "deny")
 	end)
@@ -1881,5 +1946,46 @@ describe("hooks", function()
 		local fresh_ok, fresh_err = st_mod.new().is_enabled(cached_cmd)
 		expect.eq(fresh_ok, false)
 		expect.truthy(fresh_err)
+	end)
+
+	it("omits internal Lua file:line prefix on non-zero exit and notes sandbox on exit 127 (#88)", function()
+		local run_mod = require("hooks.run")
+		local orig_run = mare.proc.run
+		local orig_exists = mare.fs.exists
+		local orig_stat = mare.fs.stat
+		local orig_shell = mare.proc.shell
+		local _restore <close> = setmetatable({}, {
+			__close = function()
+				mare.proc.run = orig_run
+				mare.proc.shell = orig_shell
+				mare.fs.exists = orig_exists
+				mare.fs.stat = orig_stat
+			end,
+		})
+		mare.fs.exists = function()
+			return true
+		end
+		mare.fs.stat = function()
+			return { kind = "dir" }
+		end
+		mare.proc.shell = function()
+			return { path = "/bin/sh", args = { "-c" }, transport = "argv", kind = "sh" }
+		end
+		mare.proc.run = function()
+			return { code = 127, stdout = "", stderr = "command not found", dropped = 0 }
+		end
+		local ok, err = pcall(run_mod, {
+			id = "h-127",
+			event = "PreToolUse",
+			command = "/outside/sandbox/hook.sh",
+			source = { dialect = "claude-code" },
+			timeout = 1000,
+			stderr_limit = 500,
+		}, { cwd = "/repo" }, {})
+		expect.falsy(ok)
+		local msg = tostring(err)
+		expect.falsy(msg:find("run%.lua:%d+:", 1, false), "unexpected Lua file:line prefix: " .. msg)
+		expect.truthy(msg:find("hook failed with exit code 127", 1, true))
+		expect.truthy(msg:lower():find("sandbox", 1, true), "exit 127 should mention sandbox visibility: " .. msg)
 	end)
 end)

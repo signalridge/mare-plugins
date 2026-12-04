@@ -33,6 +33,7 @@ interface TerminalsSnapshot {
   sessions: TerminalSession[];
   backends: string[];
   max_sessions: number;
+  foreground_signals?: boolean;
   truncated?: boolean;
 }
 
@@ -87,7 +88,7 @@ export async function mountTerminalsPanel(ctx: MarePanelContext) {
   const canSignal = hasPanelMethod(ctx, "terminals.signal");
 
   const sendSignal = async (terminalId: string, signal: "SIGINT" | "SIGTERM" | "SIGHUP"): Promise<void> => {
-    if (!canSignal || signalling) return;
+    if (!canSignal || snapshot.foreground_signals === false || signalling) return;
     signalling = true;
     notice = null;
     actionError = null;
@@ -291,6 +292,12 @@ export async function mountTerminalsPanel(ctx: MarePanelContext) {
                 el("span", { className: "section-label", text: `Output · ${selected.name || selected.session_id}` }),
                 el("span", { className: "mono dim", text: lineMeta }),
               ]),
+              activeInspected?.read_error &&
+                el("div", {
+                  key: `read-error:${selected.session_id}`,
+                  className: "error-banner",
+                  text: activeInspected.read_error,
+                }),
               el("pre", {
                 key: `output:${selected.session_id}`,
                 className: "code-box",
@@ -301,6 +308,16 @@ export async function mountTerminalsPanel(ctx: MarePanelContext) {
                     : "(no terminal output yet)"),
               }),
               canSignal &&
+                !selected.retired &&
+                selected.status === "running" &&
+                snapshot.foreground_signals === false &&
+                el("div", {
+                  key: `signals-unsupported:${selected.session_id}`,
+                  className: "muted",
+                  text: "Foreground signals are unsupported on this platform.",
+                }),
+              canSignal &&
+                snapshot.foreground_signals !== false &&
                 !selected.retired &&
                 selected.status === "running" &&
                 el("div", { key: `signals:${selected.session_id}`, className: "row-wrap" }, [

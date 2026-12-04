@@ -63,13 +63,16 @@ describe("ask_user_question", function()
 				return nil, step.reason
 			end
 			if step.index then
-				return step.index
+				return step.index, step.tab
 			end
-			for i, row in ipairs(opts.items) do
+			local active_tab = step.tab or opts.tab or 1
+			local rows = (opts.tabs and opts.tabs[active_tab] and opts.tabs[active_tab].items) or opts.items or {}
+			for i, row in ipairs(rows) do
 				local label = type(row) == "string" and row or row.label
 				if label:find(step.label, 1, true) then
 					expect.falsy(type(row) ~= "string" and row.disabled, "clicked disabled row: " .. label)
-					return i
+					expect.falsy(type(row) ~= "string" and row.header, "clicked header row: " .. label)
+					return i, opts.tabs and active_tab or nil
 				end
 			end
 			error("missing row " .. tostring(step.label))
@@ -127,31 +130,51 @@ describe("ask_user_question", function()
 				info = function()
 					return session_info
 				end,
-				list_records = function(_, kind, opts)
+				identity = function()
+					return session_info.identity
+						or (
+							"owner:"
+							.. tostring(session_info.session_id)
+							.. ":"
+							.. tostring(session_info.session_epoch)
+						)
+				end,
+				list_records = function(self, kind, opts)
 					expect.eq(kind, "ask-user/draft")
+					assert(
+						not (opts and (opts.session_id ~= nil or opts.session_epoch ~= nil)),
+						"legacy session_id/session_epoch forbidden on list_records"
+					)
+					if opts and opts.owner ~= nil and opts.owner ~= self:identity() then
+						return nil, "stale_session"
+					end
 					if record_should_nil then
 						return nil
 					end
 					local out = {}
 					for _, rec in ipairs(stored_records) do
-						if
-							(not opts or not opts.session_id or rec.session_id == opts.session_id)
-							and (not opts or not opts.session_epoch or rec.session_epoch == opts.session_epoch)
-						then
+						if not opts or not opts.owner or rec.owner == opts.owner then
 							out[#out + 1] = rec.data
 						end
 					end
 					return { data = out }
 				end,
-				add_record = function(_, kind, data, opts)
+				add_record = function(self, kind, data, opts)
 					expect.eq(kind, "ask-user/draft")
 					expect.truthy(opts and opts.persist)
+					assert(
+						not (opts and (opts.session_id ~= nil or opts.session_epoch ~= nil)),
+						"legacy session_id/session_epoch forbidden on add_record"
+					)
+					assert(opts and type(opts.owner) == "string" and opts.owner ~= "", "owner token required")
+					if opts.owner ~= self:identity() then
+						return nil, "stale_session"
+					end
 					if save_should_fail then
 						error("disk write failed", 0)
 					end
 					stored_records[#stored_records + 1] = {
-						session_id = opts.session_id,
-						session_epoch = opts.session_epoch,
+						owner = opts.owner,
 						data = data,
 					}
 					return { durable = true }
@@ -285,9 +308,11 @@ describe("ask_user_question", function()
 		select_fn = function(opts)
 			step = step + 1
 			if step == 1 then
-				return 1
+				expect.truthy(opts.tabs and #opts.tabs == 2)
+				return 2, 1
 			end
-			expect.eq(opts.title, "Review questions")
+			expect.eq(opts.tab, 2)
+			expect.eq(opts.tabs[2].name, "Review")
 			ui_responders = false
 			return nil
 		end
@@ -311,7 +336,8 @@ describe("ask_user_question", function()
 			{
 				label = "Alpha",
 				check = function(opts)
-					for _, row in ipairs(opts.items) do
+					local active_rows = opts.tabs and opts.tabs[opts.tab].items or opts.items
+					for _, row in ipairs(active_rows) do
 						if row.label == "Done" then
 							expect.truthy(row.disabled)
 						end
@@ -386,8 +412,7 @@ describe("ask_user_question", function()
 
 		stored_records = {
 			{
-				session_id = "s1",
-				session_epoch = "g1",
+				owner = "owner:s1:g1",
 				data = {
 					version = 2,
 					execution_id = "exec-bad",
@@ -406,8 +431,7 @@ describe("ask_user_question", function()
 
 		stored_records = {
 			{
-				session_id = "s1",
-				session_epoch = "g1",
+				owner = "owner:s1:g1",
 				data = {
 					version = 2,
 					execution_id = "exec-resume",
@@ -424,9 +448,10 @@ describe("ask_user_question", function()
 			{
 				label = "Submit answers",
 				check = function(opts)
-					expect.eq(opts.title, "Review questions")
-					expect.truthy(opts.items[1].detail:find("Beta", 1, true))
-					expect.truthy(opts.items[1].detail:find("restored", 1, true))
+					expect.eq(opts.tab, 2)
+					expect.eq(opts.tabs[opts.tab].name, "Review")
+					expect.truthy(opts.tabs[opts.tab].items[1].detail:find("Beta", 1, true))
+					expect.truthy(opts.tabs[opts.tab].items[1].detail:find("restored", 1, true))
 				end,
 			},
 		}, { execution_id = "exec-resume" })
@@ -439,8 +464,11 @@ describe("ask_user_question", function()
 			{
 				label = "Alpha",
 				check = function(opts)
-					expect.eq(opts.title, "1/1 Target")
-					expect.match(opts.items[2].label, "^%[ %] Beta")
+					expect.eq(opts.tab, 1)
+					expect.truthy(opts.tabs[1].name:find("Target", 1, true))
+					expect.eq(opts.tabs[1].items[1].header, true)
+					expect.eq(opts.tabs[1].items[1].label, "Which target?")
+					expect.match(opts.tabs[1].items[3].label, "^%[ %] Beta")
 				end,
 			},
 			{ label = "Submit answers" },
@@ -451,8 +479,7 @@ describe("ask_user_question", function()
 		stored_records = {
 			"corrupted-non-table-record",
 			{
-				session_id = "s1",
-				session_epoch = "g1",
+				owner = "owner:s1:g1",
 				data = {
 					version = 2,
 					execution_id = "exec-crashed",
@@ -466,9 +493,10 @@ describe("ask_user_question", function()
 			{
 				label = "Alpha",
 				check = function(opts)
-					expect.eq(opts.title, "1/1 Target")
-					expect.match(opts.items[1].label, "^%[ %] Alpha")
-					expect.match(opts.items[2].label, "^%[ %] Beta")
+					expect.eq(opts.tab, 1)
+					expect.truthy(opts.tabs[1].name:find("Target", 1, true))
+					expect.match(opts.tabs[1].items[2].label, "^%[ %] Alpha")
+					expect.match(opts.tabs[1].items[3].label, "^%[ %] Beta")
 				end,
 			},
 			{ label = "Submit answers" },
@@ -479,8 +507,7 @@ describe("ask_user_question", function()
 
 		stored_records = {
 			{
-				session_id = "s1",
-				session_epoch = "g1",
+				owner = "owner:s1:g1",
 				data = {
 					version = 2,
 					execution_id = "exec-changed-qs",
@@ -494,8 +521,9 @@ describe("ask_user_question", function()
 			{
 				label = "Alpha",
 				check = function(opts)
-					expect.eq(opts.title, "1/1 Target")
-					expect.match(opts.items[2].label, "^%[ %] Beta")
+					expect.eq(opts.tab, 1)
+					expect.truthy(opts.tabs[1].name:find("Target", 1, true))
+					expect.match(opts.tabs[1].items[3].label, "^%[ %] Beta")
 				end,
 			},
 			{ label = "Submit answers" },
@@ -505,8 +533,7 @@ describe("ask_user_question", function()
 
 		stored_records = {
 			{
-				session_id = "s1",
-				session_epoch = "g1",
+				owner = "owner:s1:g1",
 				data = {
 					version = 2,
 					execution_id = "",
@@ -521,7 +548,8 @@ describe("ask_user_question", function()
 			{
 				label = "Alpha",
 				check = function(opts)
-					expect.eq(opts.title, "1/1 Target")
+					expect.eq(opts.tab, 1)
+					expect.truthy(opts.tabs[1].name:find("Target", 1, true))
 				end,
 			},
 			{ label = "Submit answers" },
@@ -589,8 +617,7 @@ describe("ask_user_question", function()
 			-- Oldest draft has option 1; newer matching draft has option 2; newest matching is closed.
 			stored_records = {
 				{
-					session_id = "s1",
-					session_epoch = "g1",
+					owner = "owner:s1:g1",
 					data = {
 						version = 2,
 						execution_id = "exec-back",
@@ -600,8 +627,7 @@ describe("ask_user_question", function()
 					},
 				},
 				{
-					session_id = "s1",
-					session_epoch = "g1",
+					owner = "owner:s1:g1",
 					data = {
 						version = 2,
 						execution_id = "exec-back",
@@ -611,8 +637,7 @@ describe("ask_user_question", function()
 					},
 				},
 				{
-					session_id = "s1",
-					session_epoch = "g1",
+					owner = "owner:s1:g1",
 					data = {
 						version = 2,
 						execution_id = "other-exec",
@@ -622,8 +647,7 @@ describe("ask_user_question", function()
 					},
 				},
 				{
-					session_id = "s1",
-					session_epoch = "g1",
+					owner = "owner:s1:g1",
 					data = {
 						version = 1,
 						execution_id = "exec-back",
@@ -643,8 +667,7 @@ describe("ask_user_question", function()
 
 			-- Appending a closed record for the same execution_id must return nil (never fall back to older open draft).
 			stored_records[#stored_records + 1] = {
-				session_id = "s1",
-				session_epoch = "g1",
+				owner = "owner:s1:g1",
 				data = {
 					version = 2,
 					execution_id = "exec-back",
@@ -709,7 +732,8 @@ describe("ask_user_question", function()
 				{
 					label = "Alpha",
 					check = function(opts)
-						for _, row in ipairs(opts.items) do
+						local active_rows = opts.tabs and opts.tabs[opts.tab].items or opts.items
+						for _, row in ipairs(active_rows) do
 							if row.label == "Done" then
 								expect.falsy(row.disabled)
 							end
@@ -719,7 +743,8 @@ describe("ask_user_question", function()
 				{
 					label = "Beta",
 					check = function(opts)
-						for _, row in ipairs(opts.items) do
+						local active_rows = opts.tabs and opts.tabs[opts.tab].items or opts.items
+						for _, row in ipairs(active_rows) do
 							if row.label == "Done" then
 								expect.truthy(row.disabled)
 							end
@@ -779,6 +804,7 @@ describe("ask_user_question", function()
 						end
 						return orig_info()
 					end,
+					identity = ctx.session.identity,
 					list_records = ctx.session.list_records,
 					add_record = ctx.session.add_record,
 				},
@@ -791,6 +817,141 @@ describe("ask_user_question", function()
 			end, "session info exploded")
 			local recovered <close> = rt_err:enter()
 			expect.truthy(recovered)
+
+			-- Stale-owner save after session switch does not overwrite new session and cancels old lease.
+			local rt_stale = runtime_mod.new(ctx)
+			local stale_lease <close> = rt_stale:enter()
+			expect.truthy(stale_lease)
+			local q_stale = base_q()
+			local before_stale = #stored_records
+			session_info = { session_id = "s2", session_epoch = "g2", ephemeral = false, readonly = false }
+			rt_stale:save(stale_lease, "exec-stale", { q_stale }, { position = 1, drafts = {} }, false)
+			expect.eq(#stored_records, before_stale)
+			expect.truthy(stale_lease.token:is_cancelled())
 		end
 	)
+
+	it(
+		"renders questions + Review as ui.select tabs, preserves drafts across tab switches, and enforces answering all (#82)",
+		function()
+			local q1 = base_q({ id = "q1", header = "Scope", question = "Single select question?" })
+			local q2 = base_q({
+				id = "q2",
+				header = "Features",
+				question = "Multi select question?",
+				multi_select = true,
+			})
+			local q3 = base_q({
+				id = "q3",
+				header = "PreviewQ",
+				question = "Preview question?",
+				options = {
+					{ label = "Alpha", description = "With preview", preview = "line1\nline2" },
+					{ label = "Beta", description = "Plain" },
+				},
+			})
+
+			local res = run_tool({ q1, q2, q3 }, {
+				-- Starts on tab 1; user switches straight to tab 3 (PreviewQ) via →/Tab and selects Alpha
+				{
+					tab = 3,
+					label = "Alpha",
+					check = function(opts)
+						expect.eq(opts.tab, 1)
+						expect.truthy(opts.tabs and #opts.tabs == 4)
+						expect.eq(opts.tabs[4].name, "Review")
+						-- No Previous question / Review questions navigation clutter rows
+						for t = 1, 3 do
+							for _, row in ipairs(opts.tabs[t].items) do
+								local lbl = type(row) == "string" and row or row.label
+								expect.falsy(lbl == "Previous question")
+								expect.falsy(lbl == "Review questions")
+							end
+						end
+						-- Question 3 option preserves preview node
+						expect.truthy(opts.tabs[3].items[2].preview)
+					end,
+				},
+				-- Advances to Review (tab 4), but Q1 & Q2 are still unanswered -> Submit answers must be disabled;
+				-- user switches back to tab 2 (Features multi_select) and toggles Alpha
+				{
+					tab = 2,
+					label = "Alpha",
+					check = function(opts)
+						expect.eq(opts.tab, 4)
+						local review_rows = opts.tabs[4].items
+						expect.eq(opts.tabs[4].selected, 1)
+						expect.truthy(review_rows[4].label == "Submit answers" and review_rows[4].disabled)
+						expect.truthy(review_rows[3].detail:find("Alpha", 1, true))
+					end,
+				},
+				-- Multi-select stays on tab 2; user toggles Beta too, then switches directly to tab 1 to skip Q1
+				{ label = "Beta" },
+				{ tab = 1, label = "Skip this question" },
+				-- Back on tab 2, previously toggled Alpha and Beta survived tab switches; click Done
+				{
+					tab = 2,
+					label = "Done",
+					check = function(opts)
+						expect.match(opts.tabs[2].items[2].label, "^%[x%] Alpha")
+						expect.match(opts.tabs[2].items[3].label, "^%[x%] Beta")
+						expect.eq(opts.tabs[2].items[4].label, "Other — write an answer")
+						expect.falsy(opts.tabs[2].items[6].disabled)
+					end,
+				},
+				-- Advances to tab 3; user switches to Review (tab 4) and clicks Submit answers (now enabled)
+				{
+					tab = 4,
+					label = "Submit answers",
+					check = function(opts)
+						expect.eq(opts.tabs[4].selected, 4)
+						expect.falsy(opts.tabs[4].items[4].disabled)
+					end,
+				},
+				-- Q1 was explicitly skipped, so confirmation dialog appears
+				{ label = "Submit answers" },
+			})
+			expect.falsy(res.is_error)
+			expect.eq(#res.details.answers, 3)
+			expect.eq(#res.details.answers[1].selected, 0)
+			expect.eq(res.details.answers[2].selected[1], "Alpha")
+			expect.eq(res.details.answers[2].selected[2], "Beta")
+			expect.eq(res.details.answers[3].selected[1], "Alpha")
+		end
+	)
+
+	it("focuses the first unanswered question row on Review tab when answers are missing (#82)", function()
+		local q1 = base_q({ id = "q1", header = "First", question = "First question?" })
+		local q2 = base_q({ id = "q2", header = "Second", question = "Second question?" })
+
+		local res = run_tool({ q1, q2 }, {
+			-- Answer Q1; advances to Q2, user switches to Review while Q2 is still unanswered.
+			{ label = "Alpha" },
+			{
+				tab = 3,
+				label = "Second — unanswered",
+				check = function(opts)
+					expect.eq(opts.tab, 2)
+					expect.eq(opts.tabs[3].name, "Review")
+					expect.eq(opts.tabs[3].selected, 2)
+					expect.truthy(opts.tabs[3].items[3].label == "Submit answers" and opts.tabs[3].items[3].disabled)
+				end,
+			},
+			-- Clicking the unanswered Q2 row navigates back to tab 2; user now answers Q2.
+			{ label = "Alpha" },
+			{
+				tab = 3,
+				label = "Submit answers",
+				check = function(opts)
+					expect.eq(opts.tab, 3)
+					expect.eq(opts.tabs[3].selected, 3)
+					expect.falsy(opts.tabs[3].items[3].disabled)
+				end,
+			},
+		})
+		expect.falsy(res.is_error)
+		expect.eq(#res.details.answers, 2)
+		expect.eq(res.details.answers[1].selected[1], "Alpha")
+		expect.eq(res.details.answers[2].selected[1], "Alpha")
+	end)
 end)

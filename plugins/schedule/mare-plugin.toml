@@ -43,5 +43,5 @@ icon = "chart"
 slot = "inspector"
 entry = "index.html"
 scope = "session"
-requires_services = [{ service = "schedule", methods = ["snapshot", "view", "history", "control", "toggle_durable"] }]
+requires_services = [{ service = "schedule", methods = ["snapshot"], optional_methods = ["view", "history", "control", "toggle_durable"] }]
 order = 50

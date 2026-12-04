@@ -87,13 +87,17 @@ class Client:
                 if step[0] == "ui.input":
                     result = {"text": step[1]}
                 else:
+                    tab_idx = params.get("tab", 0)
+                    items = params["tabs"][tab_idx]["items"] if params.get("tabs") else params["items"]
                     if isinstance(step[1], int):
                         result = {"index": step[1]}
                     else:
-                        indexes = [i for i, item in enumerate(params["items"]) if step[1] in item["label"]]
+                        indexes = [i for i, item in enumerate(items) if step[1] in item["label"]]
                         assert indexes, (step, params)
                         result = {"index": indexes[0]}
-                        assert not params["items"][indexes[0]].get("disabled"), params
+                        assert not items[indexes[0]].get("disabled"), params
+                    if params.get("tabs"):
+                        result["tab"] = tab_idx
                 self.send({"jsonrpc": "2.0", "id": value["id"], "result": result})
             elif value.get("id") == target and "method" not in value:
                 assert "error" not in value, value
@@ -219,7 +223,7 @@ c.close()
 
 # A connected responder cannot choose a disabled Done row or send non-text input.
 c = Client("ask-disabled", script([question("Disabled", multi=True)]))
-c.prompt_wait("ask", [sel(4)])
+c.prompt_wait("ask", [sel(5)])
 assert any(r.get("error", {}).get("code") == "BAD_ANSWER" and r["answers"] == [] for r in results(c.history()))
 c.close()
 # (non-string ui.input answers: core RPC forwarding turns them into "no answer" before the plugin
@@ -238,8 +242,8 @@ pending = None
 while pending is None:
     value = c.read()
     if value.get("method") == "ui.select":
-        if value["params"]["title"].startswith("1/2"):
-            c.send({"jsonrpc": "2.0", "id": value["id"], "result": {"index": 0}})
+        if value["params"].get("tab", 0) == 0:
+            c.send({"jsonrpc": "2.0", "id": value["id"], "result": {"index": 1, "tab": 0}})
         else:
             pending = value["id"]
 abort_id = c.request("agent.cancel", {"session_id": c.session_id, "turn_id": started["turn_id"]})
@@ -255,7 +259,7 @@ assert saw_cancel, "aborted question callback was not cancelled"
 # Wait for turn settlement before asserting history.
 c.call("agent.wait", {"session_id": c.session_id, "turn_id": started["turn_id"]})
 # A stale UI answer must not be accepted after its cancellation.
-c.send({"jsonrpc": "2.0", "id": pending, "result": {"index": 0}})
+c.send({"jsonrpc": "2.0", "id": pending, "result": {"index": 1, "tab": 1}})
 assert not any(not r.get("error") and not r.get("note") for r in results(c.history()))
 c.close()
 # Switching sessions opens an independent session in multi-host RPC; cancelling the old
@@ -267,8 +271,8 @@ pending = None
 while pending is None:
     value = c.read()
     if value.get("method") == "ui.select":
-        if value["params"]["title"].startswith("1/2"):
-            c.send({"jsonrpc": "2.0", "id": value["id"], "result": {"index": 0}})
+        if value["params"].get("tab", 0) == 0:
+            c.send({"jsonrpc": "2.0", "id": value["id"], "result": {"index": 1, "tab": 0}})
         else:
             pending = value["id"]
 created = c.call("session.create", {})
@@ -285,7 +289,7 @@ while True:
         break
 assert saw_cancel
 c.call("agent.wait", {"session_id": old_sid, "turn_id": started["turn_id"]})
-c.send({"jsonrpc": "2.0", "id": pending, "result": {"index": 0}})
+c.send({"jsonrpc": "2.0", "id": pending, "result": {"index": 1, "tab": 1}})
 assert c.sid() == new_sid
 assert not results(c.history()), "the new session received an old answer"
 old_messages = c.call("agent.list_messages", {"session_id": old_sid})["data"]
@@ -300,10 +304,10 @@ c.request("agent.prompt", {"session_id": c.session_id, "input": "ask then interr
 while True:
     value = c.read()
     if value.get("method") == "ui.select":
-        if value["params"]["title"].startswith("1/2"):
-            c.send({"jsonrpc": "2.0", "id": value["id"], "result": {"index": 1}})
+        if value["params"].get("tab", 0) == 0:
+            c.send({"jsonrpc": "2.0", "id": value["id"], "result": {"index": 2, "tab": 0}})
         else:
-            assert value["params"]["title"].startswith("2/2"), value
+            assert value["params"].get("tab") == 1, value
             break
 # Prove there is an actual saved v2 draft, so isolation cannot pass by silently
 # disabling persistence or dropping the execution identity from the tool context.
@@ -326,14 +330,14 @@ assert orphans[0]["content"][0]["text"].startswith("interrupted: this call did n
 assert not results(resumed_messages), resumed_messages
 
 def assert_fresh_q1(params):
-    assert params["title"].startswith("1/2 "), params
-    labels = [item["label"] for item in params["items"]]
+    assert params.get("tab", 0) == 0 and params.get("tabs"), params
+    labels = [item["label"] for item in params["tabs"][0]["items"]]
     assert any(label.startswith("[ ] Alpha") for label in labels), labels
     assert any(label.startswith("[ ] Beta") for label in labels), labels
 
 def assert_fresh_q2(params):
-    assert params["title"].startswith("2/2 "), params
-    labels = [item["label"] for item in params["items"]]
+    assert params.get("tab") == 1 and params.get("tabs"), params
+    labels = [item["label"] for item in params["tabs"][1]["items"]]
     assert any(label.startswith("[ ] Alpha") for label in labels), labels
     assert any(label.startswith("[ ] Beta") for label in labels), labels
 

@@ -277,17 +277,20 @@ def run_enabled(binary, env, base, home, work_a, work_b):
         a_sid, started_a = a.start_prompt("list, status, and send")
         prompt_id = a.request("agent.wait", {"session_id": a_sid, "turn_id": started_a["turn_id"]})
         ask1 = b.until(lambda v: v.get("method") == "ui.select")
-        assert "hello trigger" in ask1["params"]["title"], ask1
+        assert ask1["params"]["title"].startswith("Message from @"), ask1
+        assert "hello trigger" in "\n".join(ask1["params"].get("body") or []), ask1
         b.send({"jsonrpc": "2.0", "id": ask1["id"], "result": {"index": 0}})
         b.until(
             lambda v: v.get("method") == "event"
             and v["params"].get("type") == "turn/completed"
         )
         ask2 = b.until(lambda v: v.get("method") == "ui.select")
-        assert "please reject" in ask2["params"]["title"], ask2
+        assert ask2["params"]["title"].startswith("Message from @"), ask2
+        assert "please reject" in "\n".join(ask2["params"].get("body") or []), ask2
         b.send({"jsonrpc": "2.0", "id": ask2["id"], "result": {"index": 1}})
         ask3 = b.until(lambda v: v.get("method") == "ui.select")
-        assert "stay queued" in ask3["params"]["title"], ask3
+        assert ask3["params"]["title"].startswith("Message from @"), ask3
+        assert "stay queued" in "\n".join(ask3["params"].get("body") or []), ask3
         b.send({"jsonrpc": "2.0", "id": ask3["id"], "result": {"index": 0}})
 
         a.wait_response(prompt_id)
@@ -327,7 +330,8 @@ def run_enabled(binary, env, base, home, work_a, work_b):
         inp = a.until(lambda v: v.get("method") == "ui.input")
         a.send({"jsonrpc": "2.0", "id": inp["id"], "result": {"text": "from slash ui"}})
         ask4 = b.until(lambda v: v.get("method") == "ui.select")
-        assert "from slash ui" in ask4["params"]["title"], ask4
+        assert ask4["params"]["title"].startswith("Message from @"), ask4
+        assert "from slash ui" in "\n".join(ask4["params"].get("body") or []), ask4
         b.send({"jsonrpc": "2.0", "id": ask4["id"], "result": {"index": 0}})
         a.wait_response(cmd_id)
         assert b.wait_response(b.request("status.get", {}))["state"] == "idle"
@@ -427,7 +431,8 @@ def run_enabled(binary, env, base, home, work_a, work_b):
         wait_for_peers(home, 2)
         a.start_prompt("first turn")
         ask_held = b.until(lambda v: v.get("method") == "ui.select")
-        assert "held while caller aborts" in ask_held["params"]["title"], ask_held
+        assert ask_held["params"]["title"].startswith("Message from @"), ask_held
+        assert "held while caller aborts" in "\n".join(ask_held["params"].get("body") or []), ask_held
         # Queue a follow-up prompt on A while A is blocked in peer_send, then abort A.
         a.start_prompt("queued follow-up", when_busy="queue")
         a.wait_response(a.request("agent.cancel", {"session_id": a.sid()}))
@@ -510,7 +515,8 @@ def run_enabled(binary, env, base, home, work_a, work_b):
         wait_for_peers(home, 2)
         b.start_prompt("ping A and block")
         ask_ping = a.until(lambda v: v.get("method") == "ui.select")
-        assert "working ping" in ask_ping["params"]["title"], ask_ping
+        assert ask_ping["params"]["title"].startswith("Message from @"), ask_ping
+        assert "working ping" in "\n".join(ask_ping["params"].get("body") or []), ask_ping
         # B is deterministically working while waiting on ask_ping.
         a.prompt_wait("check working")
         a.send({"jsonrpc": "2.0", "id": ask_ping["id"], "result": {"index": 1}})

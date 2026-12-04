@@ -61,7 +61,17 @@ describe("team", function()
 				info = function()
 					return session_info
 				end,
-				list_records = function(_, kind)
+				identity = function()
+					return "owner:" .. tostring(session_info.session_id) .. ":" .. tostring(session_info.session_epoch)
+				end,
+				list_records = function(self, kind, opts)
+					assert(
+						not (opts and (opts.session_id ~= nil or opts.session_epoch ~= nil)),
+						"legacy session_id/session_epoch forbidden on list_records"
+					)
+					if opts and opts.owner ~= nil and opts.owner ~= self:identity() then
+						return nil, "stale_session"
+					end
 					local out = {}
 					for _, r in ipairs(records) do
 						if r.kind == kind then
@@ -70,7 +80,15 @@ describe("team", function()
 					end
 					return { data = out }
 				end,
-				add_record = function(_, kind, data)
+				add_record = function(self, kind, data, opts)
+					assert(
+						not (opts and (opts.session_id ~= nil or opts.session_epoch ~= nil)),
+						"legacy session_id/session_epoch forbidden on add_record"
+					)
+					assert(opts and type(opts.owner) == "string" and opts.owner ~= "", "owner required on add_record")
+					if opts.owner ~= self:identity() then
+						return nil, "stale_session"
+					end
 					if fail_persist then
 						error("disk error", 0)
 					end
@@ -1454,11 +1472,29 @@ describe("team", function()
 				info = function()
 					return sess_info
 				end,
-				add_record = function(_, _, rec)
+				identity = function()
+					return "owner:" .. tostring(sess_info.session_id) .. ":" .. tostring(sess_info.session_epoch)
+				end,
+				add_record = function(self, _, rec, opts)
+					assert(
+						not (opts and (opts.session_id ~= nil or opts.session_epoch ~= nil)),
+						"legacy session_id/session_epoch forbidden"
+					)
+					assert(opts and type(opts.owner) == "string" and opts.owner ~= "", "owner required")
+					if opts.owner ~= self:identity() then
+						return nil, "stale_session"
+					end
 					journal_records[#journal_records + 1] = mare.json.decode(mare.json.encode(rec))
 					return { durable = true }
 				end,
-				list_records = function()
+				list_records = function(self, _, opts)
+					assert(
+						not (opts and (opts.session_id ~= nil or opts.session_epoch ~= nil)),
+						"legacy session_id/session_epoch forbidden"
+					)
+					if opts and opts.owner ~= nil and opts.owner ~= self:identity() then
+						return nil, "stale_session"
+					end
 					if fail_list_records then
 						return nil, "journal read unavailable"
 					end
@@ -1880,4 +1916,188 @@ describe("team", function()
 			expect.eq(#parent.list().tasks, 2)
 		end
 	)
+
+	it(
+		"normalizes Lua file:line prefixes and stack tracebacks out of S.fault, run_tool, and service errors (#80)",
+		function()
+			local orig_list_records = records
+			local bad_ctx_records = nil
+			records = setmetatable({}, {
+				__len = function()
+					return #orig_list_records
+				end,
+				__ipairs = function()
+					return ipairs(orig_list_records)
+				end,
+			})
+			-- Replace session.list_records temporarily on a fresh store via team.apply
+			local l_tools, l_events, l_provided = {}, {}, nil
+			local l_ctx = {
+				tools = {
+					register = function(_, name, def)
+						l_tools[name] = def
+					end,
+				},
+				commands = { register = function() end },
+				context = { invalidate = function() end, section = function() end },
+				ui = { invalidate = function() end, widget = function() end },
+				session = {
+					info = function()
+						return { session_id = "s-norm", session_epoch = "e-1", ephemeral = false, readonly = false }
+					end,
+					identity = function()
+						return "owner:s-norm:e-1"
+					end,
+					list_records = function()
+						error(
+							"runtime error: plugins/team/lua/team/store.lua:740: store IO error\nstack traceback:\n\tfoo.lua:1"
+						)
+					end,
+					add_record = function()
+						error("plugins/team/lua/team/store.lua:388: write boom\nstack traceback:\n\tbar.lua:2")
+					end,
+				},
+				provide = function(_, name, impl)
+					if name == "team" then
+						l_provided = impl
+					end
+				end,
+				on = function(_, ev, fn)
+					l_events[ev] = fn
+				end,
+				inject = function(_, _, fn)
+					fn(_)
+				end,
+				emit = function() end,
+			}
+			l_ctx.inject = function(_, _, fn)
+				fn(l_ctx)
+			end
+			team_plugin.apply(l_ctx, { shared_file = false, default_lease_ms = 5000 })
+			l_events["session/loaded"]()
+
+			local tool_err = l_tools.team_create.execute(
+				{ title = "Fail while faulted" },
+				{ cancel = mare.task.token() }
+			)
+			expect.truthy(tool_err.is_error)
+			expect.eq(tool_err.content, "Failed to load team journal: store IO error")
+			expect.falsy(tool_err.content:find("stack traceback", 1, true))
+			expect.falsy(tool_err.content:find("store%.lua:", 1, true))
+
+			local ok_svc, svc_err = pcall(l_provided.create, l_provided, nil, { title = "Svc fail" })
+			expect.falsy(ok_svc)
+			local svc_msg = tostring(svc_err)
+			expect.match(svc_msg, "Failed to load team journal: store IO error")
+			expect.falsy(svc_msg:find("stack traceback", 1, true))
+			expect.falsy(svc_msg:find("store%.lua:", 1, true))
+			expect.eq(bad_ctx_records, nil)
+		end
+	)
+
+	it("places the summary widget below-editor so notifications do not cover it (#87)", function()
+		expect.eq(widgets.team.slot, "below-editor")
+	end)
+
+	it("renders team_* tool results cleanly and skips lock creation on unused sessions (#88)", function()
+		-- 1. render() formats each team_* tool cleanly without raw pretty JSON dumps
+		local sample_task = {
+			id = "t-1",
+			seq = 1,
+			title = "Wire team renderer",
+			description = "Avoid raw JSON in transcript",
+			status = "in_progress",
+			priority = "high",
+			owner = "worker-1",
+			ready = false,
+			blocked = false,
+			blocked_by = {},
+			blocks = {},
+			unresolved_blockers = {},
+			revision = 2,
+			notes = { { author = "worker-1", text = "started" } },
+			result = "done cleanly",
+		}
+		local cases = {
+			{
+				tool = tools.team_create,
+				args = { title = "Wire team renderer" },
+				val = sample_task,
+				needle = "Wire team renderer",
+			},
+			{ tool = tools.team_claim, args = { id = "t-1" }, val = sample_task, needle = "worker-1" },
+			{ tool = tools.team_update, args = { id = "t-1" }, val = sample_task, needle = "Wire team renderer" },
+			{
+				tool = tools.team_complete,
+				args = { id = "t-1" },
+				val = { task = sample_task, unblocked = { "t-2" } },
+				needle = "t-2",
+			},
+			{
+				tool = tools.team_list,
+				args = {},
+				val = {
+					tasks = { sample_task },
+					counts = {
+						total = 1,
+						pending = 0,
+						ready = 0,
+						blocked = 0,
+						in_progress = 1,
+						completed = 0,
+						cancelled = 0,
+					},
+				},
+				needle = "Wire team renderer",
+			},
+		}
+		for _, tc in ipairs(cases) do
+			expect.eq(type(tc.tool.render), "function")
+			local res = { content = mare.json.encode(tc.val, { pretty = true }), details = tc.val }
+			local compact = mare.json.encode(tc.tool.render(tc.args, res, false))
+			expect.truthy(compact:find(tc.needle, 1, true))
+			expect.falsy(compact:find('"revision"', 1, true))
+			local expanded = mare.json.encode(tc.tool.render(tc.args, res, true))
+			expect.truthy(expanded:find(tc.needle, 1, true))
+			expect.falsy(expanded:find('"revision"', 1, true))
+			expect.eq(tc.tool.render(tc.args, { content = "boom", is_error = true }, false), nil)
+		end
+
+		-- 2. restore() does not create <state>/team/<id>.json.lock when session has no mirror file & no team records
+		local store_mod = require("team.store")
+		local orig_lock = mare.lock
+		local orig_exists = mare.fs.exists
+		local orig_mkdir = mare.fs.mkdir
+		local lock_calls = 0
+		local _restore_fs <close> = setmetatable({}, {
+			__close = function()
+				mare.lock = orig_lock
+				mare.fs.exists = orig_exists
+				mare.fs.mkdir = orig_mkdir
+			end,
+		})
+		mare.lock = {
+			file = function()
+				lock_calls = lock_calls + 1
+				return { release = function() end }
+			end,
+		}
+		mare.fs.exists = function()
+			return false
+		end
+		mare.fs.mkdir = function() end
+		local st_unused = store_mod.create({}, { shared_file = true, default_lease_ms = 5000 }, {
+			session = {
+				info = function()
+					return { session_id = "s-unused", session_epoch = "ep-1", ephemeral = false, readonly = false }
+				end,
+				list_records = function()
+					return { data = {} }
+				end,
+			},
+		})
+		local ok_res = st_unused.restore()
+		expect.truthy(ok_res)
+		expect.eq(lock_calls, 0)
+	end)
 end)

@@ -54,9 +54,7 @@ function M.plugin_content_hash(root)
 	if normalized == "" then
 		normalized = "/"
 	end
-	local fs_api = mare.fs --[[@as { lstat?: fun(p: string, opts?: table): (table|nil, string|nil), stat: fun(p: string, opts?: table): (table|nil, string|nil) }]]
-	local stat_fn = type(fs_api.lstat) == "function" and fs_api.lstat or mare.fs.stat
-	local ok_root, root_st = pcall(stat_fn, normalized)
+	local ok_root, root_st = pcall(mare.fs.stat, normalized)
 	if not ok_root or type(root_st) ~= "table" or root_st.kind ~= "dir" then
 		return nil, "plugin root is not a directory: " .. root
 	end
@@ -110,7 +108,7 @@ function M.plugin_content_hash(root)
 			if entry.kind ~= nil and entry.kind ~= "dir" and entry.kind ~= "file" then
 				return nil, "unsupported plugin entry type: " .. child_full
 			end
-			local ok_st, st = pcall(stat_fn, child_full)
+			local ok_st, st = pcall(mare.fs.stat, child_full)
 			if not ok_st or type(st) ~= "table" then
 				return nil, "failed to stat plugin entry: " .. child_full
 			end

@@ -378,4 +378,39 @@ describe("schedule /loop scheduler", function()
 			expect.truthy(pm_sched.control(nil, nil, "stop", id))
 		end
 	)
+
+	it(
+		"formats /loop list due and expires timestamps as human-readable time instead of epoch ms floats (#88)",
+		function()
+			now = 1796313000000
+			local cmds, notices = {}, {}
+			local orig_notify = mare.ui.notify
+			local _restore_n <close> = setmetatable({}, {
+				__close = function()
+					mare.ui.notify = orig_notify
+				end,
+			})
+			mare.ui.notify = function(text, level)
+				notices[#notices + 1] = { text = text, level = level }
+			end
+			local iface_ctx = support.adapt_mock({
+				commands = {
+					register = function(_, name, def)
+						cmds[name] = def
+					end,
+				},
+				tools = { register = function() end },
+			})
+			make_interface(iface_ctx, scheduler)
+			assert(scheduler.create(nil, nil, "check ci", 60000))
+			cmds.loop.run("list")
+			expect.eq(#notices, 1)
+			local out = notices[1].text
+			expect.falsy(out:find("1796313", 1, true), "raw epoch ms float leaked in /loop list: " .. out)
+			expect.falsy(out:find("%.0%s"), "raw .0 float leaked in /loop list: " .. out)
+			expect.truthy(out:find("due=", 1, true))
+			expect.truthy(out:find("expires=", 1, true))
+			expect.match(out, "%d%d:%d%d")
+		end
+	)
 end)

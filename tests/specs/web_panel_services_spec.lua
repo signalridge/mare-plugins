@@ -12,7 +12,6 @@ local wf_plugin = support.load_plugin("workflow", {
 	"workflow.events",
 	"workflow.records",
 	"workflow.vm",
-	"workflow.panel",
 	"workflow.summary",
 	"workflow.engine",
 })
@@ -294,6 +293,7 @@ describe("web panel service projections", function()
 			run_id = giant_id_2,
 			name = "giant-two",
 			status = giant_status,
+			stop_unconfirmed = true,
 			started_at_ms = 4000,
 			phases = {},
 			agents = {},
@@ -304,6 +304,7 @@ describe("web panel service projections", function()
 		expect.eq(#giant_snap.runs, 2)
 		expect.truthy(#giant_snap.runs[1].run_id <= 128)
 		expect.truthy(#giant_snap.runs[2].run_id <= 128)
+		expect.eq(giant_snap.runs[2].stop_unconfirmed, true)
 		expect.truthy(giant_snap.runs[1].run_id ~= giant_snap.runs[2].run_id)
 		expect.truthy(#mare.json.encode_strict(giant_snap) <= 512 * 1024)
 
@@ -568,9 +569,28 @@ describe("web panel service projections", function()
 		expect.eq(snap.now_ms, fake_now)
 
 		local released = team.release_lease(nil, nil, task.id, mare.json.null)
+		expect.eq(released.id, task.id)
 		expect.eq(released.status, "pending")
+		expect.eq(math.type(released.revision), "integer")
+		expect.eq(math.type(released.updated_at_ms), "integer")
 		expect.eq(released.owner, nil)
-		expect.eq(released.notes[#released.notes].author, "web_panel")
+		expect.eq(released.notes, nil)
+		expect.eq(released.description, nil)
+		local after_release = team.snapshot()
+		expect.eq(after_release.tasks[1].status, "pending")
+		expect.eq(after_release.tasks[1].owner, nil)
+		expect.eq(after_release.tasks[1].notes[#after_release.tasks[1].notes].author, "web_panel")
+
+		local huge_task = team.create(nil, nil, {
+			title = "Huge board task",
+			description = string.rep("D", 1024 * 1024),
+			owner = "worker-big",
+			lease_ms = 5000,
+		})
+		local huge_released = team.release_lease(nil, nil, huge_task.id, huge_task.revision)
+		expect.eq(huge_released.id, huge_task.id)
+		expect.eq(huge_released.status, "pending")
+		expect.truthy(#mare.json.encode_strict(huge_released) < 1024)
 
 		local ok_bad, err_bad = pcall(team.release_lease, nil, nil, task.id)
 		expect.falsy(ok_bad)
@@ -710,6 +730,7 @@ describe("web panel service projections", function()
 		local snap = svc:snapshot()
 		expect.eq(#snap.sessions, 1)
 		expect.eq(snap.sessions[1].session_id, sid)
+		expect.eq(snap.foreground_signals, true)
 
 		local page = svc:inspect(nil, sid, 0, 50)
 		expect.eq(page.session_id, sid)
@@ -1252,6 +1273,7 @@ describe("web panel service projections", function()
 			return { status = "ok", snapshot = { revision = new_rev } }
 		end
 
+		local notices = {}
 		local ctx = {
 			agent = {
 				get = function()
@@ -1262,6 +1284,9 @@ describe("web panel service projections", function()
 				end,
 				cancel = function()
 					return false
+				end,
+				notify = function(_, msg)
+					notices[#notices + 1] = msg
 				end,
 			},
 			session = {
@@ -1289,7 +1314,9 @@ describe("web panel service projections", function()
 			after = function()
 				return { abort = function() end }
 			end,
-			spawn = function() end,
+			spawn = function(_, fn)
+				return mare.task.spawn(fn)
+			end,
 			effect = function() end,
 		}
 
@@ -1304,6 +1331,10 @@ describe("web panel service projections", function()
 				timing = { kind = "every", every_seconds = 3600 },
 				target = { kind = "session", session_id = "s-sched" },
 			})
+			mare.task.sleep(20)
+			expect.eq(#notices, 1)
+			expect.match(notices[1], "change: created")
+			notices = {}
 			local did = created.record.id
 			local receipt = {
 				message_id = "msg-1",
@@ -1339,12 +1370,52 @@ describe("web panel service projections", function()
 			expect.eq(snap.durable.items[1].delivery_history.last_delivery.input_id, "msg-1")
 			expect.eq(snap.limits.minimum_seconds, 60)
 
+			local ctrl_pause = sched.control(nil, nil, "pause", loop_id)
+			expect.eq(ctrl_pause.id, loop_id)
+			expect.eq(ctrl_pause.action, "pause")
+			expect.eq(ctrl_pause.status, "paused")
+			expect.eq(ctrl_pause.ok, nil)
+			expect.eq(ctrl_pause.note, "Task paused")
+			local ctrl_resume = sched.control(nil, nil, "resume", loop_id)
+			expect.eq(ctrl_resume.action, "resume")
+			expect.eq(ctrl_resume.status, "active")
+			expect.eq(ctrl_resume.ok, nil)
+
 			local hist = sched.history(nil, nil, { id = did, limit = 15 })
 			expect.eq(#hist.records, 1)
 			expect.eq(hist.records[1].input_id, "msg-1")
+			expect.eq(hist.truncated, false)
 
 			local toggled = sched.toggle_durable(nil, nil, did, false, mare.json.null)
+			expect.eq(toggled.id, did)
 			expect.eq(toggled.status, "paused")
+			expect.eq(math.type(toggled.revision), "integer")
+			expect.eq(type(toggled.updated_at), "string")
+			expect.eq(type(toggled.scheduled_at), "string")
+			expect.eq(toggled.record, nil)
+			expect.eq(toggled.delivery_history, nil)
+			-- Same-session panel toggles must attribute actor_session_id so no external change notice fires.
+			mare.task.sleep(20)
+			expect.eq(#notices, 0)
+
+			-- Unattributed edit from outside this session still emits the external-change notice.
+			sched.edit(nil, nil, {
+				id = did,
+				action = "update",
+				patch = { active = true },
+			})
+			mare.task.sleep(20)
+			expect.eq(#notices, 1)
+			expect.match(notices[1], "changed outside this session")
+			-- Reset back to paused for subsequent conflict/cleanup checks.
+			local restored_toggle = sched.toggle_durable(nil, nil, did, false, mare.json.null)
+			expect.eq(restored_toggle.status, "paused")
+			mare.task.sleep(20)
+			expect.eq(#notices, 1)
+
+			local ok_conflict, err_conflict = pcall(sched.toggle_durable, nil, nil, did, true, created.updated_at)
+			expect.falsy(ok_conflict)
+			expect.eq(err_conflict.code, "schedule.conflict")
 
 			local ok_miss, err_miss = pcall(sched.toggle_durable, nil, nil, "missing-id", false)
 			expect.falsy(ok_miss)
@@ -1388,8 +1459,80 @@ describe("web panel service projections", function()
 			-- Oversized top-level item.last_delivery.prompt is clipped cleanly instead of evicting the durable item.
 			durable_ns["schedule.tasks"].value.tasks = mare.json.array({ stored_task })
 			local huge_prompt = string.rep("L", 600 * 1024)
+			stored_task.record.prompt = huge_prompt
 			stored_task.last_delivery.prompt = huge_prompt
 			stored_task.delivery_history.records[1].prompt = huge_prompt
+			durable_ns["schedule.tasks"].revision = durable_ns["schedule.tasks"].revision + 1
+			local huge_toggle = sched.toggle_durable(nil, nil, did, false, mare.json.null)
+			expect.eq(huge_toggle.id, did)
+			expect.eq(huge_toggle.status, "paused")
+			expect.truthy(#mare.json.encode_strict(huge_toggle) < 1024)
+
+			local clipped_hist = sched.history(nil, nil, { id = did, limit = 15 })
+			expect.eq(#clipped_hist.records, 1)
+			expect.eq(clipped_hist.truncated, true)
+			expect.eq(clipped_hist.next_before, nil)
+			expect.truthy(#mare.json.encode_strict(clipped_hist) <= 512 * 1024)
+
+			-- Multi-record byte-bounded history stops below 512 KiB and yields working next_before pagination.
+			local r_chunk = string.rep("H", 200 * 1024)
+			local rec_h1 = {
+				message_id = "h-1",
+				input_id = "h-1",
+				target_session_id = "s-sched",
+				scheduled_at = created.record.scheduled_at,
+				delivered_at = created.record.scheduled_at,
+				prompt = r_chunk,
+			}
+			local rec_h2 = {
+				message_id = "h-2",
+				input_id = "h-2",
+				target_session_id = "s-sched",
+				scheduled_at = created.record.scheduled_at,
+				delivered_at = created.record.scheduled_at,
+				prompt = r_chunk,
+			}
+			local rec_h3 = {
+				message_id = "h-3",
+				input_id = "h-3",
+				target_session_id = "s-sched",
+				scheduled_at = created.record.scheduled_at,
+				delivered_at = created.record.scheduled_at,
+				prompt = r_chunk,
+			}
+			stored_task.delivery_history.records = mare.json.array({ rec_h1, rec_h2, rec_h3 })
+			stored_task.last_delivery = mare.json.decode_lossless(mare.json.encode_strict(rec_h3))
+			durable_ns["schedule.tasks"].revision = durable_ns["schedule.tasks"].revision + 1
+			local hp1 = sched.history(nil, nil, { id = did, limit = 15 })
+			expect.eq(#hp1.records, 2)
+			expect.eq(hp1.records[1].message_id, "h-3")
+			expect.eq(hp1.records[2].message_id, "h-2")
+			expect.eq(hp1.truncated, true)
+			expect.eq(hp1.next_before, "h-2")
+			expect.truthy(#mare.json.encode_strict(hp1) <= 512 * 1024)
+			local hp2 = sched.history(nil, nil, { id = did, limit = 15, before = hp1.next_before })
+			expect.eq(#hp2.records, 1)
+			expect.eq(hp2.records[1].message_id, "h-1")
+			expect.eq(hp2.truncated, false)
+			expect.eq(hp2.next_before, nil)
+			stored_task.delivery_history.records = mare.json.array({
+				{
+					message_id = "msg-1",
+					input_id = "msg-1",
+					target_session_id = "s-sched",
+					scheduled_at = created.record.scheduled_at,
+					delivered_at = created.record.scheduled_at,
+					prompt = huge_prompt,
+				},
+			})
+			stored_task.last_delivery = {
+				message_id = "msg-1",
+				input_id = "msg-1",
+				target_session_id = "s-sched",
+				scheduled_at = created.record.scheduled_at,
+				delivered_at = created.record.scheduled_at,
+				prompt = huge_prompt,
+			}
 			durable_ns["schedule.tasks"].revision = durable_ns["schedule.tasks"].revision + 1
 			local clipped_snap = sched.snapshot()
 			expect.eq(clipped_snap.truncated, true)

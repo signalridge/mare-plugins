@@ -23,9 +23,12 @@ return function(ctx, store, serial, policy, cfg)
 				return nil, "stale goal revision or session"
 			end
 			local g, r = snapshot()
-			local next, failure = fn(g)
+			local next, failure, noop = fn(g)
 			if failure then
 				return nil, failure
+			end
+			if noop then
+				return next, nil, false, nil
 			end
 			local ok, error, published = store.commit(next, r, owner)
 			if ok and on_commit then
@@ -41,15 +44,72 @@ return function(ctx, store, serial, policy, cfg)
 		return value, err, written
 	end
 	M.mutate = mutate
+	local function truncate_summary(text, max_width)
+		if utf8.len(text) and mare and mare.text and type(mare.text.trunc_width) == "function" then
+			return mare.text.trunc_width(text, max_width)
+		end
+		local char_len = utf8.len(text)
+		if char_len then
+			if char_len <= max_width then
+				return text
+			end
+			local cut_byte = utf8.offset(text, math.max(1, max_width - 2))
+			return (cut_byte and text:sub(1, cut_byte - 1) or "") .. "..."
+		end
+		if #text <= max_width then
+			return text
+		end
+		if mare and mare.text and type(mare.text.cut) == "function" then
+			return mare.text.cut(text, math.max(0, max_width - 3)) .. "..."
+		end
+		return text:sub(1, math.max(0, max_width - 3)) .. "..."
+	end
+	local function turn_display_summary(g)
+		local round = (g and tonumber(g.audit_rounds) or 0) + 1
+		local obj = g and type(g.objective) == "string" and (g.objective:gsub("%s+", " "):match("^%s*(.-)%s*$") or "")
+			or ""
+		obj = truncate_summary(obj, 80)
+		return obj ~= "" and ("Goal turn %d: %s"):format(round, obj) or ("Goal turn %d"):format(round)
+	end
+	ctx:on("input/transform", function(msg, ev)
+		if type(msg) == "table" and msg.source == "goal" and msg.notification ~= true then
+			local out = {}
+			for k, v in pairs(msg) do
+				out[k] = v
+			end
+			out.notification = true
+			out.display_text = turn_display_summary(store.get())
+			if type(ev) == "table" and type(ev.next) == "function" then
+				return ev.next(out)
+			end
+			return out
+		end
+		if type(ev) == "table" and type(ev.next) == "function" then
+			return ev.next(msg)
+		end
+		return msg
+	end)
 	require("goal.control")(ctx, store, serial, cfg, M, mutate)
 	function M.resume_foreground(owner, input_id)
 		if not (ctx.agent and require("mare_lib").callable(ctx.agent.resume_input)) then
 			return { status = "empty" }
 		end
-		local result = ctx.agent:resume_input(
+		local ok, result = pcall(
+			ctx.agent.resume_input,
+			ctx.agent,
 			{ session_id = owner.id, session_epoch = owner.generation },
 			input_id and { input_id = input_id } or nil
 		)
+		if not ok then
+			local code = type(result) == "table" and result.code or nil
+			local msg = type(result) == "table" and result.message or tostring(result)
+			if code == "busy" then
+				return { status = "busy", error = msg }
+			elseif code == "stale_session" then
+				return { status = "stale", error = msg }
+			end
+			return { status = "rejected", error = msg }
+		end
 		if result.status == "started" then
 			local g = store.get()
 			local reference = M.reference_inputs[result.input_id]
@@ -127,7 +187,7 @@ return function(ctx, store, serial, policy, cfg)
 					.. ")\n<objective>\n"
 					.. g.objective
 					.. "\n</objective>\n"
-					.. mare.json.encode(M.view())
+					.. mare.json.encode(M.model_view())
 				local info = ctx.session:info()
 				local ok, result = pcall(ctx.agent.prompt, ctx.agent, prompt, {
 					when_busy = "reject",
@@ -578,7 +638,7 @@ return function(ctx, store, serial, policy, cfg)
 			request.tools = tools
 			request.messages[#request.messages + 1] = {
 				role = "user",
-				content = { { type = "text", text = policy.budget .. "\n" .. mare.json.encode(M.view()) } },
+				content = { { type = "text", text = policy.budget .. "\n" .. mare.json.encode(M.model_view()) } },
 			}
 		end
 		if M.run and M.run.wrap_up then

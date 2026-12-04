@@ -22,6 +22,7 @@ function M.new(identity, committed, rev, deps)
 	return setmetatable({
 		id = identity.session_id,
 		generation = identity.session_epoch,
+		owner = identity.owner,
 		ephemeral = identity.ephemeral,
 		open = true,
 		committed = committed,
@@ -59,14 +60,20 @@ function M:status()
 end
 
 --- Record a selection; returns the desired entry. Same-direction repeats keep their seq.
-function M:intend(active, narrate, plan)
+function M:intend(active, narrate, plan, force)
 	local d = self.desired
-	if d and d.active == active and plan == nil then
+	if d and d.active == active and plan == nil and not force then
 		d.narrate = d.narrate or narrate
 		return d
 	end
 	self.seq = self.seq + 1
-	self.desired = { seq = self.seq, active = active, plan = plan, narrate = narrate }
+	self.desired = {
+		seq = self.seq,
+		active = active,
+		plan = plan,
+		narrate = narrate,
+		force = (d and d.force) or (force == true),
+	}
 	return self.desired
 end
 
@@ -108,7 +115,7 @@ function M:run()
 	local written
 	while self.open and self.desired do
 		local want = self.desired
-		if not self.dirty and want.plan == nil and want.active == self.committed.active then
+		if not self.dirty and not want.force and want.plan == nil and want.active == self.committed.active then
 			self.desired = nil
 			break
 		end

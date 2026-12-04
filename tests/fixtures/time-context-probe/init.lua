@@ -38,42 +38,58 @@ return {
 		elseif admission == "write-fail" then
 			-- A public store adapter injects a failure at the shared step batch boundary.
 			-- Delegation is restricted to the documented StoreFile API, with no private fields.
-			local original, failed = mare.store.open, false
-			local replacement
-			replacement = function(path, opts)
-				local file = original(path, opts)
-				local wrapper = {}
-				for _, method in ipairs({
-					"append",
-					"append_batch",
-					"activate",
-					"flush",
-					"close",
-					"path",
-					"matches_path",
-					"checkpoint",
-					"stats",
-				}) do
-					wrapper[method] = function(_, ...)
-						if method == "append_batch" and not failed then
-							local entries = ...
-							for _, entry in ipairs(entries) do
-								if entry.type == "custom" and entry.kind == "agent/step-state" then
-									failed = true
-									error("TIME_STEP_BATCH_WRITE_FAILURE")
+			local original_open = mare.store.open
+			local original_open_async = mare.store.open_async
+			local failed = false
+			local function wrap_open(open_fn)
+				if type(open_fn) ~= "function" then
+					return nil
+				end
+				return function(path, opts)
+					local file = open_fn(path, opts)
+					local wrapper = {}
+					for _, method in ipairs({
+						"append",
+						"append_batch",
+						"activate",
+						"flush",
+						"close",
+						"path",
+						"matches_path",
+						"checkpoint",
+						"stats",
+					}) do
+						wrapper[method] = function(_, ...)
+							if method == "append_batch" and not failed then
+								local entries = ...
+								for _, entry in ipairs(entries) do
+									if entry.type == "custom" and entry.kind == "agent/step-state" then
+										failed = true
+										error("TIME_STEP_BATCH_WRITE_FAILURE")
+									end
 								end
 							end
+							return file[method](file, ...)
 						end
-						return file[method](file, ...)
 					end
+					return wrapper
 				end
-				return wrapper
 			end
-			mare.store.open = replacement
+			local replacement_open = wrap_open(original_open)
+			local replacement_open_async = wrap_open(original_open_async)
+			if replacement_open then
+				mare.store.open = replacement_open
+			end
+			if replacement_open_async then
+				mare.store.open_async = replacement_open_async
+			end
 			ctx:effect(function()
 				return function()
-					if mare.store.open == replacement then
-						mare.store.open = original
+					if mare.store.open == replacement_open then
+						mare.store.open = original_open
+					end
+					if replacement_open_async and mare.store.open_async == replacement_open_async then
+						mare.store.open_async = original_open_async
 					end
 				end
 			end)
@@ -137,8 +153,8 @@ return {
 			provider = "time-faux",
 			default_model = "echo",
 			models = {
-				{ model_id = "echo", context_window = 100000, max_output = 4096, images = true },
-				{ model_id = "echo2", context_window = 100000, max_output = 4096, images = true },
+				{ model_id = "echo", context_window = 100000, max_output = 4096, input = { "text", "image" } },
+				{ model_id = "echo2", context_window = 100000, max_output = 4096, input = { "text", "image" } },
 			},
 			is_configured = function()
 				return true

@@ -23,7 +23,7 @@ LUA
 
 "$mare_bin" -C "$tmp_root/work" plugin sync
 
-printf '[{"text":"probe complete"}]' >"$tmp_root/probe-script.json"
+printf '[{"text":"side before main"},{"text":"probe complete"}]' >"$tmp_root/probe-script.json"
 MARE_FAUX_SCRIPT="$tmp_root/probe-script.json" BTW_PROBE_REPORT="$tmp_root/probe-report.json" \
   "$mare_bin" -C "$tmp_root/work" -p --no-session 'run btw probes' >"$tmp_root/probe.txt"
 jq -e '.ok == true and .detail == "passed"' "$tmp_root/probe-report.json" >/dev/null \

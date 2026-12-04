@@ -55,7 +55,7 @@ return function(ctx, run, register, turn)
 					abort = vote.abort,
 				}
 			end
-			local capped, err = spill.cap_context(vote.context, 65536)
+			local capped, err = spill.cap_context(vote.context, 65536, { session_id = owner_id })
 			if not capped then
 				return { decision = "deny", reason = err, abort = vote.abort }
 			end

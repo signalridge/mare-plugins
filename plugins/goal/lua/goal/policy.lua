@@ -18,7 +18,7 @@ function M.render(threshold, target)
 		tostring(threshold) .. " consecutive automatic goal rounds; ordinary human work does not consume this allowance"
 	)
 	out.update = out.update
-		.. " Read get_goal and supply its exact goal_id/revision for updates. blocked_reason must describe the concrete obstacle when blocking."
+		.. " Read get_goal and supply its exact goal.ref.goal_id and goal.ref.revision (never top-level journal_revision) for updates. blocked_reason must describe the concrete obstacle when blocking."
 	out.threshold = threshold
 	return out
 end

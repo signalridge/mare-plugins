@@ -370,11 +370,16 @@ def main():
         assert proc.returncode == 0, proc.stderr.read()
         # The actual HTTP backend runs through the same direct RPC service and the frozen
         # session network policy, rather than a separate RPC networking implementation.
-        (config / "init.lua").write_text(base_config, encoding="utf-8")  # the core HTTP backend is used from here on
+        (config / "init.lua").write_text(
+            base_config
+            + 'mare.plugin("permissions", { preset = "auto", untrusted_preset = "auto", network = { default = "deny", allow = { "127.0.0.1" }, allow_local = true } })\n'
+            + 'mare.plugin("approvals", { policy = "never" })\n',
+            encoding="utf-8",
+        )  # the core HTTP backend is used from here on
         with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
             threading.Thread(target=server.serve_forever, daemon=True).start()
             proc = subprocess.Popen(
-                [BIN, "-C", str(work), "--yolo", "--rpc"],
+                [BIN, "-C", str(work), "--permission", "auto", "--approval-policy", "never", "--rpc"],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,

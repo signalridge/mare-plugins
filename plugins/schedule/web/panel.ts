@@ -48,6 +48,7 @@ interface DurableSchedule {
   };
   status: "active" | "paused" | "ended";
   updated_at: string;
+  last_error?: { code?: string; message?: string; at?: string } | string | null;
 }
 
 interface DeliveryHistoryRecord {
@@ -80,6 +81,15 @@ interface ScheduleSnapshot {
 
 type ScheduleTab = "all" | "durable" | "loops";
 
+function formatScheduleError(err: DurableSchedule["last_error"]): string | null {
+  if (!err) return null;
+  if (typeof err === "string") return err;
+  const code = err.code ? `[${err.code}] ` : "";
+  const msg = err.message ?? "Delivery failed";
+  const at = err.at ? ` (${err.at})` : "";
+  return `${code}${msg}${at}`;
+}
+
 function scheduleBadge(status: string): string {
   switch (status) {
     case "active":
@@ -105,6 +115,9 @@ export async function mountSchedulePanel(ctx: MarePanelContext) {
   let activeTab: ScheduleTab = "all";
   let expandedId: string | null = null;
   let expandedHistory: DeliveryHistoryRecord[] = [];
+  let historyTruncated = false;
+  let historyNextBefore: string | null = null;
+  let historyLoading = false;
   let historySeq = 0;
   let refreshError: string | null = null;
   let actionError: string | null = null;
@@ -163,32 +176,79 @@ export async function mountSchedulePanel(ctx: MarePanelContext) {
       historySeq += 1;
       expandedId = null;
       expandedHistory = [];
+      historyTruncated = false;
+      historyNextBefore = null;
+      historyLoading = false;
       render();
       return;
     }
     const reqSeq = ++historySeq;
     expandedId = id;
     expandedHistory = [];
+    historyTruncated = false;
+    historyNextBefore = null;
+    historyLoading = Boolean(canHistory);
     actionError = null;
     render();
     if (canHistory) {
       try {
-        const res = await callPanelMethod<{ records?: DeliveryHistoryRecord[] }>(
-          ctx,
-          "schedule.history",
-          { request: { id, limit: 15 } },
-        );
+        const res = await callPanelMethod<{
+          records?: DeliveryHistoryRecord[];
+          truncated?: boolean;
+          next_before?: string | null;
+        }>(ctx, "schedule.history", { request: { id, limit: 15 } });
         if (ctx.signal.aborted || expandedId !== id || reqSeq !== historySeq) {
           return;
         }
         expandedHistory = Array.isArray(res?.records) ? res.records : [];
+        historyTruncated = res?.truncated === true;
+        historyNextBefore = typeof res?.next_before === "string" ? res.next_before : null;
       } catch (err) {
         if (!ctx.signal.aborted && expandedId === id && reqSeq === historySeq) {
           actionError = formatError(err);
         }
+      } finally {
+        if (!ctx.signal.aborted && expandedId === id && reqSeq === historySeq) {
+          historyLoading = false;
+        }
       }
     }
     if (!ctx.signal.aborted && expandedId === id && reqSeq === historySeq) {
+      render();
+    }
+  };
+
+  const loadOlderHistory = async (): Promise<void> => {
+    const targetId = expandedId;
+    const before = historyNextBefore;
+    if (!canHistory || !targetId || !before || historyLoading) return;
+    const reqSeq = ++historySeq;
+    historyLoading = true;
+    actionError = null;
+    render();
+    try {
+      const res = await callPanelMethod<{
+        records?: DeliveryHistoryRecord[];
+        truncated?: boolean;
+        next_before?: string | null;
+      }>(ctx, "schedule.history", { request: { id: targetId, limit: 15, before } });
+      if (ctx.signal.aborted || expandedId !== targetId || reqSeq !== historySeq) {
+        return;
+      }
+      const nextRecords = Array.isArray(res?.records) ? res.records : [];
+      expandedHistory = [...expandedHistory, ...nextRecords];
+      historyTruncated = res?.truncated === true;
+      historyNextBefore = typeof res?.next_before === "string" ? res.next_before : null;
+    } catch (err) {
+      if (!ctx.signal.aborted && expandedId === targetId && reqSeq === historySeq) {
+        actionError = formatError(err);
+      }
+    } finally {
+      if (!ctx.signal.aborted && expandedId === targetId && reqSeq === historySeq) {
+        historyLoading = false;
+      }
+    }
+    if (!ctx.signal.aborted && expandedId === targetId && reqSeq === historySeq) {
       render();
     }
   };
@@ -231,6 +291,9 @@ export async function mountSchedulePanel(ctx: MarePanelContext) {
       activeTab,
       expandedId,
       expandedHistory,
+      historyTruncated,
+      historyNextBefore,
+      historyLoading,
       refreshError,
       actionError,
       mutating,
@@ -325,6 +388,7 @@ export async function mountSchedulePanel(ctx: MarePanelContext) {
         } else {
           for (const item of durableItems) {
             const isExpanded = expandedId === item.record.id;
+            const lastErrorText = formatScheduleError(item.last_error);
             bodyChildren.push(
               el(
                 "div",
@@ -341,6 +405,12 @@ export async function mountSchedulePanel(ctx: MarePanelContext) {
                     }),
                   ]),
                   el("div", { className: "muted", text: item.record.prompt }),
+                  lastErrorText &&
+                    el("div", {
+                      key: `last-error:${item.record.id}`,
+                      className: "error-banner",
+                      text: lastErrorText,
+                    }),
                   el("div", { className: "row" }, [
                     el("div", { className: "row-wrap muted mono" }, [
                       el("span", { text: `next: ${item.record.scheduled_at}` }),
@@ -368,16 +438,35 @@ export async function mountSchedulePanel(ctx: MarePanelContext) {
                     ]),
                   ]),
                   isExpanded &&
-                    el("div", { key: `histbox:${item.record.id}`, className: "code-box" }, [
-                      expandedHistory.length === 0
-                        ? "No delivery records yet."
-                        : expandedHistory
-                            .map((h) => {
-                              const ref = h.input_id ?? h.message_id ?? "enqueued";
-                              const target = h.target_session_id ? ` → ${h.target_session_id}` : "";
-                              return `${h.delivered_at ?? "?"} · ${ref}${target}`;
-                            })
-                            .join("\n"),
+                    el("div", { key: `histbox:${item.record.id}`, className: "card" }, [
+                      el("div", { className: "code-box" }, [
+                        expandedHistory.length === 0
+                          ? historyLoading
+                            ? "Loading delivery records..."
+                            : "No delivery records yet."
+                          : expandedHistory
+                              .map((h) => {
+                                const ref = h.input_id ?? h.message_id ?? "enqueued";
+                                const target = h.target_session_id ? ` → ${h.target_session_id}` : "";
+                                return `${h.delivered_at ?? "?"} · ${ref}${target}`;
+                              })
+                              .join("\n"),
+                      ]),
+                      historyTruncated &&
+                        el("div", {
+                          key: `hist-trunc:${item.record.id}`,
+                          className: "muted",
+                          text: "History page truncated to fit panel payload budget.",
+                        }),
+                      historyNextBefore &&
+                        el("button", {
+                          key: `hist-older:${item.record.id}`,
+                          className: "btn btn-sm",
+                          type: "button",
+                          disabled: historyLoading,
+                          text: historyLoading ? "Loading..." : "Load older",
+                          onClick: () => void loadOlderHistory(),
+                        }),
                     ]),
                 ],
               ),

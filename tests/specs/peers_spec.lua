@@ -320,9 +320,13 @@ describe("peers", function()
 			expect.eq(calls.last_send.queue_only, true)
 			expect.eq(mock_client.closed, true)
 			expect.eq(notices[#notices].msg, "Message msg-1: delivered")
-			expect.match(calls.last_select_opts.title, "allowed %(self%-reported%):")
-			expect.match(calls.last_select_opts.title, "peer%.message")
-			expect.match(calls.last_select_opts.title, "delivery modes: trigger_turn, queue_only")
+			expect.falsy(tostring(calls.last_select_opts.title):find("\n", 1, true))
+			local body_text = type(calls.last_select_opts.body) == "table"
+					and table.concat(calls.last_select_opts.body, "\n")
+				or tostring(calls.last_select_opts.body or "")
+			expect.match(body_text, "allowed %(self%-reported%):")
+			expect.match(body_text, "peer%.message")
+			expect.match(body_text, "delivery modes: trigger_turn, queue_only")
 
 			-- /peers other handoff skips peer picker
 			select_queue = { 3 }

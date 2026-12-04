@@ -1,10 +1,20 @@
 return function(ctx)
-	if not (ctx.session and require("mare_lib").callable(ctx.session.info)) then
-		return nil, nil
+	local sess = ctx and ctx.session
+	if not sess then
+		return nil, nil, nil
 	end
-	local ok, info = pcall(ctx.session.info, ctx.session)
-	if not ok or type(info) ~= "table" then
-		return nil, nil
+	local id, epoch, token
+	if require("mare_lib").callable(sess.info) then
+		local ok, info = pcall(sess.info, sess)
+		if ok and type(info) == "table" then
+			id, epoch = info.session_id, info.session_epoch
+		end
 	end
-	return info.session_id, info.session_epoch
+	if require("mare_lib").callable(sess.identity) then
+		local ok, owner = pcall(sess.identity, sess)
+		if ok and type(owner) == "string" and owner ~= "" then
+			token = owner
+		end
+	end
+	return id, epoch, token
 end

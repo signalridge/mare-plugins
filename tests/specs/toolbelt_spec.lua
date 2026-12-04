@@ -949,8 +949,49 @@ describe("toolbelt", function()
 			expect.truthy(expanded)
 			expect.match(mare.json.encode(expanded), "a.lua")
 
+			-- Runtime passes content as a block array rather than a plain string (#84)
+			local block_res = { content = { { type = "text", text = "a.lua\nb.lua\nc.lua" } } }
+			local block_collapsed = tc.tool.render(tc.args, block_res, false)
+			expect.truthy(block_collapsed)
+			expect.match(mare.json.encode(block_collapsed), "3 lines")
+			local block_expanded = tc.tool.render(tc.args, block_res, true)
+			expect.truthy(block_expanded)
+			expect.match(mare.json.encode(block_expanded), "3 lines")
+			expect.match(mare.json.encode(block_expanded), "a%.lua")
+			expect.match(mare.json.encode(block_expanded), "c%.lua")
+
 			expect.eq(tc.tool.render(tc.args, { content = "err", is_error = true }, false), nil)
 		end
+
+		-- 4. grep content JSON capture headroom avoids premature proc truncation & truncation_line includes count (#88)
+		apply_with({ max_output_bytes = 2048 })
+		run_handler = function()
+			return { code = 0, success = true, stdout = "", stderr = "" }
+		end
+		tools.grep.execute({ pattern = "hit", head_limit = 6000 }, {})
+		local json_call = run_calls[#run_calls]
+		expect.truthy(json_call.max_output > 2048)
+
+		local cs_calls_before = #run_calls
+		local cs_res = tools.code_search.execute({ pattern = "fn", lang = "lua", head_limit = 6000 }, {})
+		expect.falsy(cs_res.is_error, tostring(cs_res.content))
+		local cs_call = run_calls[cs_calls_before + 1]
+		expect.truthy(cs_call.max_output > 2048)
+
+		run_handler = function()
+			return {
+				code = 0,
+				success = true,
+				stderr = "",
+				dropped = 420,
+				stdout = "/repo/a.lua\0/repo/sub/b.lua\0/repo/partial_trun\n... 420 bytes omitted ...\n/repo/tail.lua\0",
+			}
+		end
+		local drop_res = tools.find.execute({ pattern = "*.lua" }, {})
+		expect.falsy(drop_res.content:find("bytes omitted", 1, true))
+		expect.match(drop_res.content, "%d+")
+		expect.truthy(drop_res.content:find("truncated", 1, true))
+
 		_G.ui = orig_ui
 	end)
 end)

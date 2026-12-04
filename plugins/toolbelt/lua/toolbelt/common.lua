@@ -327,14 +327,33 @@ function M.truncate_before_omission(stdout, is_nul)
 	return last_nl and head:sub(1, last_nl) or ""
 end
 
-function M.truncation_line(omitted)
+function M.truncation_line(omitted, omitted_raw_bytes)
 	if omitted and omitted > 0 then
+		if omitted_raw_bytes and omitted_raw_bytes > 0 then
+			return ("[... %d+ more results truncated; narrow the path, glob or pattern]"):format(omitted)
+		end
 		return ("[... %d more results truncated; narrow the path, glob or pattern]"):format(omitted)
+	end
+	if omitted_raw_bytes and omitted_raw_bytes > 0 then
+		return ("[... more results truncated (%d raw bytes dropped); narrow the path, glob or pattern]"):format(
+			omitted_raw_bytes
+		)
 	end
 	return "[... more results truncated; narrow the path, glob or pattern]"
 end
 
-function M.empty_result(mode, truncated)
+function M.prepare_stdout(res, is_nul)
+	local raw = (res and res.stdout) or ""
+	local raw_dropped = (res and res.dropped) or 0
+	if raw_dropped <= 0 then
+		return raw, false, 0
+	end
+	local head = M.truncate_before_omission(raw, is_nul)
+	local omitted_raw_bytes = raw_dropped + math.max(0, #raw - #head)
+	return head, true, omitted_raw_bytes
+end
+
+function M.empty_result(mode, truncated, omitted_raw_bytes)
 	local details = {}
 	if mode then
 		details.mode = mode
@@ -345,7 +364,7 @@ function M.empty_result(mode, truncated)
 	details.matches = 0
 	if truncated then
 		details.truncated = true
-		return { content = M.truncation_line(), details = details }
+		return { content = M.truncation_line(0, omitted_raw_bytes), details = details }
 	end
 	return { content = "No matches", details = details }
 end
@@ -355,6 +374,7 @@ function M.join_capped(items, total_available, omitted_before, limit, max_bytes,
 	local start_idx = opts.start_idx or 1
 	local trailer_lines = opts.trailer_lines
 	local force_truncated = opts.force_truncated == true
+	local omitted_raw_bytes = tonumber(opts.omitted_raw_bytes) or 0
 	local stop_at = limit and math.min(#items, start_idx - 1 + limit) or #items
 
 	local out = {}
@@ -367,7 +387,10 @@ function M.join_capped(items, total_available, omitted_before, limit, max_bytes,
 	for _, extra in ipairs(trailer_lines or {}) do
 		reserve = reserve + #extra + 1
 	end
-	local notice_reserve = math.max(#M.truncation_line(math.max(1, total_available)), #M.truncation_line(0)) + 1
+	local notice_reserve = math.max(
+		#M.truncation_line(math.max(1, total_available), omitted_raw_bytes),
+		#M.truncation_line(0, omitted_raw_bytes)
+	) + 1
 
 	for i = start_idx, stop_at do
 		local item = items[i]
@@ -411,18 +434,24 @@ function M.join_capped(items, total_available, omitted_before, limit, max_bytes,
 	end
 	local truncated = dropped_entries > 0 or force_truncated or single_line_cut
 	if truncated then
-		out[#out + 1] = M.truncation_line(dropped_entries)
+		out[#out + 1] = M.truncation_line(dropped_entries, omitted_raw_bytes)
 	end
 	return table.concat(out, "\n"), truncated
 end
 
-function M.run_proc(bin_path, argv, target, cfg, tctx, is_empty_exit)
+function M.run_proc(bin_path, argv, target, cfg, tctx, is_empty_exit, proc_opts)
+	local max_output = cfg.max_output_bytes
+	if proc_opts and proc_opts.json_stream then
+		-- Intermediate JSON lines are ~6-16x larger than rendered lines; allow larger capture
+		-- so formatted results can fill cfg.max_output_bytes without premature HeadTail drops.
+		max_output = math.min(math.max(cfg.max_output_bytes * 16, cfg.max_output_bytes), 32 * 1024 * 1024)
+	end
 	local res = mare.proc.run({
 		cmd = bin_path,
 		args = argv,
 		cwd = target.run_cwd,
 		timeout_ms = cfg.timeout_ms,
-		max_output = cfg.max_output_bytes,
+		max_output = max_output,
 		cancel = tctx and tctx.cancel or nil,
 	})
 	if res.cancelled then
@@ -600,7 +629,7 @@ function M.run_rg_like(bin_path, cfg, args, tctx, opts)
 
 	local outcome, err_res = M.run_proc(bin_path, argv, target, cfg, tctx, function(res)
 		return res.code == 1 and M.trim(res.stderr) == ""
-	end)
+	end, { json_stream = mode == "content" })
 	if not outcome then
 		return err_res
 	end
@@ -608,18 +637,14 @@ function M.run_rg_like(bin_path, cfg, args, tctx, opts)
 		return { content = "No matches", details = { matches = 0 } }
 	end
 
-	local proc_dropped = (outcome.res.dropped or 0) > 0
-	local stdout = outcome.res.stdout or ""
-	if proc_dropped then
-		stdout = M.truncate_before_omission(stdout, mode == "files_with_matches")
-	end
+	local stdout, proc_dropped, omitted_raw_bytes = M.prepare_stdout(outcome.res, mode == "files_with_matches")
 
 	if mode == "content" then
 		local show_nums = args["-n"] ~= false
 		local entries = parse_rg_content(stdout, target, show_nums)
 		local total = #entries
 		if total == 0 or offset >= total then
-			return M.empty_result(mode, proc_dropped)
+			return M.empty_result(mode, proc_dropped, omitted_raw_bytes)
 		end
 		local content, truncated = M.join_capped(
 			entries,
@@ -627,7 +652,7 @@ function M.run_rg_like(bin_path, cfg, args, tctx, opts)
 			offset,
 			limit,
 			cfg.max_output_bytes,
-			{ start_idx = offset + 1, force_truncated = proc_dropped }
+			{ start_idx = offset + 1, force_truncated = proc_dropped, omitted_raw_bytes = omitted_raw_bytes }
 		)
 		return {
 			content = content,
@@ -637,7 +662,7 @@ function M.run_rg_like(bin_path, cfg, args, tctx, opts)
 		local all_paths = M.split_nul(stdout)
 		local total = #all_paths
 		if total == 0 or offset >= total then
-			return M.empty_result(mode, proc_dropped)
+			return M.empty_result(mode, proc_dropped, omitted_raw_bytes)
 		end
 		local sorted = M.sort_by_mtime_desc(all_paths)
 		local rels = M.map_rel_paths(sorted, target)
@@ -647,7 +672,7 @@ function M.run_rg_like(bin_path, cfg, args, tctx, opts)
 			offset,
 			limit,
 			cfg.max_output_bytes,
-			{ start_idx = offset + 1, force_truncated = proc_dropped }
+			{ start_idx = offset + 1, force_truncated = proc_dropped, omitted_raw_bytes = omitted_raw_bytes }
 		)
 		return {
 			content = content,
@@ -666,18 +691,35 @@ function M.run_rg_like(bin_path, cfg, args, tctx, opts)
 		end
 		local total_files = #entries
 		if total_files == 0 or offset >= total_files then
-			return M.empty_result(mode, proc_dropped)
+			return M.empty_result(mode, proc_dropped, omitted_raw_bytes)
 		end
 		local content, truncated = M.join_capped(entries, total_files, offset, limit, cfg.max_output_bytes, {
 			start_idx = offset + 1,
 			trailer_lines = { "total: " .. tostring(total_matches) },
 			force_truncated = proc_dropped,
+			omitted_raw_bytes = omitted_raw_bytes,
 		})
 		return {
 			content = content,
 			details = { mode = mode, files = total_files, matches = total_matches, truncated = truncated },
 		}
 	end
+end
+
+local function extract_content_text(content)
+	if type(content) == "string" then
+		return content
+	end
+	if type(content) == "table" then
+		local parts = {}
+		for _, block in ipairs(content) do
+			if type(block) == "table" and type(block.text) == "string" then
+				parts[#parts + 1] = block.text
+			end
+		end
+		return table.concat(parts, "\n")
+	end
+	return ""
 end
 
 function M.render_result(label, res, expanded)
@@ -687,7 +729,7 @@ function M.render_result(label, res, expanded)
 	if type(mare) ~= "table" or type(mare.ui) ~= "table" or type(mare.ui.Span) ~= "function" then
 		return nil
 	end
-	local text = type(res and res.content) == "string" and res.content or ""
+	local text = extract_content_text(res and res.content)
 	local count = 0
 	for _ in text:gmatch("[^\r\n]+") do
 		count = count + 1

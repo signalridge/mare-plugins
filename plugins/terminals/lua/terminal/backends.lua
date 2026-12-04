@@ -11,18 +11,18 @@ return function(ctx, cfg)
 		if shell == nil then
 			return nil
 		end
-		assert(
+		Config.ensure(
 			shell == "bash" or shell == "powershell" or shell == "pwsh",
 			"Terminal backend shell must be bash, powershell, or pwsh"
 		)
 		return shell == "pwsh" and "powershell" or shell
 	end
 	function service:register(caller, name, backend)
-		assert(not disposing, "Terminal service is disposing")
-		assert(type(name) == "string" and name:match("^[a-z][a-z0-9_-]*$"), "Invalid terminal backend type")
-		assert(type(backend) == "table" and type(backend.open) == "function", "Terminal backend requires open")
-		assert(not entries[name], "Terminal backend type already registered")
-		assert(
+		Config.ensure(not disposing, "Terminal service is disposing")
+		Config.ensure(type(name) == "string" and name:match("^[a-z][a-z0-9_-]*$"), "Invalid terminal backend type")
+		Config.ensure(type(backend) == "table" and type(backend.open) == "function", "Terminal backend requires open")
+		Config.ensure(not entries[name], "Terminal backend type already registered")
+		Config.ensure(
 			backend.bootstrap == nil or type(backend.bootstrap) == "string",
 			"Terminal backend bootstrap must be a string"
 		)
@@ -58,24 +58,21 @@ return function(ctx, cfg)
 		return mare.json.array(names)
 	end
 	function service:snapshot()
-		assert(
-			session_handlers and type(session_handlers.snapshot) == "function",
-			"Terminal session registry unavailable"
-		)
+		if not (session_handlers and type(session_handlers.snapshot) == "function") then
+			error("Terminal session registry unavailable", 0)
+		end
 		return session_handlers.snapshot()
 	end
 	function service:inspect(_, session_id, offset, count)
-		assert(
-			session_handlers and type(session_handlers.inspect) == "function",
-			"Terminal session registry unavailable"
-		)
+		if not (session_handlers and type(session_handlers.inspect) == "function") then
+			error("Terminal session registry unavailable", 0)
+		end
 		return session_handlers.inspect(session_id, offset, count)
 	end
 	function service:signal(_, session_id, sig)
-		assert(
-			session_handlers and type(session_handlers.signal) == "function",
-			"Terminal session registry unavailable"
-		)
+		if not (session_handlers and type(session_handlers.signal) == "function") then
+			error("Terminal session registry unavailable", 0)
+		end
 		return session_handlers.signal(session_id, sig)
 	end
 	local function native_launch(dialect)
@@ -133,7 +130,7 @@ return function(ctx, cfg)
 			return entries[name or cfg.shell_dialect]
 		end,
 		get = function(name)
-			return assert(entries[name or cfg.shell_dialect], "Unknown terminal backend type")
+			return Config.ensure(entries[name or cfg.shell_dialect], "Unknown terminal backend type")
 		end,
 		on_remove = function(fn)
 			cleanup = fn
