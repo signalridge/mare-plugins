@@ -73,7 +73,15 @@ return function(ctx, run, register)
 			local remaining = 65536 - budget_used()
 			local text = vote.context
 			if #text > remaining then
-				local capped = remaining >= 512 and select(1, require("hooks.spill").cap_context(text, remaining))
+				local capped = remaining >= 512
+						and select(
+							1,
+							require("hooks.spill").cap_context(
+								text,
+								remaining,
+								{ session_id = event.session.session_id }
+							)
+						)
 					or nil
 				if not capped or #capped > 65536 - budget_used() then
 					return { decision = "deny", reason = "pending hook contexts exceed the shared disclosure budget" }

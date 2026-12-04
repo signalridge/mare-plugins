@@ -103,6 +103,11 @@ return {
 			return ctx:on(event, fn)
 		end
 		local state = require("hooks.state").new()
+		if type(ctx.spawn) == "function" then
+			ctx:spawn(function()
+				pcall(require("hooks.spill").sweep)
+			end)
+		end
 		if cfg.enabled == false then
 			require("hooks.commands")(ctx, commands, state)
 			return
