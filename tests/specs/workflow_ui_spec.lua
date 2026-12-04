@@ -6,19 +6,17 @@ local before_each = mare.test.before_each
 local after_each = mare.test.after_each
 local expect = mare.test.expect
 
-support.preload_modules("workflow", {
+local wf_plugin = support.load_plugin("workflow", {
 	"workflow.config",
 	"workflow.schema",
 	"workflow.events",
 	"workflow.records",
 	"workflow.vm",
-	"workflow.panel",
 	"workflow.summary",
 	"workflow.engine",
 })
 
 local config = require("workflow.config")
-local panel = require("workflow.panel")
 local summary = require("workflow.summary")
 
 describe("workflow ui", function()
@@ -34,133 +32,6 @@ describe("workflow ui", function()
 		if mare.keymap then
 			mare.keymap.hint = orig_hint
 		end
-	end)
-
-	it("renders braille, block, and ASCII fallback bars and respects height compression", function()
-		expect.eq(panel.resolve_bar_mode("braille", true), "braille")
-		expect.eq(panel.resolve_bar_mode("block", true), "block")
-		expect.eq(panel.resolve_bar_mode("braille", false), "ascii")
-
-		local ascii_bar = panel.render_bar(0.5, 8, "ascii")
-		expect.eq(ascii_bar, "[====----]")
-		local block_bar = panel.render_bar(0.5, 4, "block")
-		expect.eq(block_bar, "[██░░]")
-
-		local run = {
-			run_id = "wf-1",
-			name = "ui-audit",
-			description = "UI audit across areas",
-			status = "running",
-			started_at_ms = 1000,
-			started_clock = mare.task.clock(),
-			total = 8,
-			completed = 5,
-			failed = 1,
-			cancelled = 0,
-			phase_order = { "Review", "Verify" },
-			phases = {
-				Review = { title = "Review", agents = {} },
-				Verify = { title = "Verify", agents = {} },
-			},
-			agents = {},
-		}
-		for i = 1, 6 do
-			local m = {
-				seq = i,
-				label = "rev-" .. i,
-				phase = "Review",
-				status = i <= 5 and "completed" or "failed",
-				duration_ms = 12000,
-				error = i == 6 and "Rate limited" or nil,
-			}
-			run.agents[#run.agents + 1] = m
-			table.insert(run.phases.Review.agents, m)
-		end
-		for i = 7, 8 do
-			local m = {
-				seq = i,
-				label = "ver-" .. i,
-				phase = "Verify",
-				status = "running",
-				tool_calls = 3,
-				preview = "Checking findings",
-				started_clock = mare.task.clock(),
-			}
-			run.agents[#run.agents + 1] = m
-			table.insert(run.phases.Verify.agents, m)
-		end
-
-		local hint_called = false
-		if mare.keymap then
-			mare.keymap.hint = function(action, context)
-				if action == "agents" and context == "editor" then
-					hint_called = true
-					return { "<Left>" }
-				end
-				return {}
-			end
-		end
-
-		local cfg = config.normalize({})
-		local node = panel.render_run(run, 90, 20, cfg, { term_height = 60, utf8 = true })
-		local encoded = mare.json.encode(node)
-		expect.match(encoded, "ui%-audit")
-		expect.match(encoded, "Review")
-		expect.match(encoded, "Verify")
-		expect.match(encoded, "for agents")
-		expect.truthy(hint_called)
-		expect.falsy(assert(mare.fs.read("plugins/workflow/lua/workflow/panel.lua")):find("keys_for", 1, true))
-
-		-- Tight height triggers collapse_done + folding (+N more) and stays within cap
-		local tight = panel.render_run(run, 60, 5, cfg, { term_height = 24, utf8 = false })
-		local tight_json = mare.json.decode(mare.json.encode(tight))
-		expect.truthy(#tight_json.items <= 5)
-		local tight_str = mare.json.encode(tight_json)
-		expect.match(tight_str, "completed")
-		expect.match(tight_str, "%[") -- ASCII fallback bar
-	end)
-
-	it("uses single-line list for 1-3 plain agents and invokes workflow/panel renderer hook", function()
-		local cfg = config.normalize({})
-		local small_run = {
-			run_id = "wf-small",
-			name = "quick-check",
-			description = "Two agents",
-			status = "running",
-			started_at_ms = 1000,
-			started_clock = mare.task.clock(),
-			total = 2,
-			completed = 0,
-			failed = 0,
-			cancelled = 0,
-			phase_order = {},
-			phases = {},
-			agents = {
-				{
-					seq = 1,
-					label = "explore",
-					status = "running",
-					preview = "Reading src/main.rs",
-					started_clock = mare.task.clock(),
-				},
-				{ seq = 2, label = "tests", status = "completed", preview = "All passed", duration_ms = 4000 },
-			},
-		}
-		local list_node =
-			panel.render_run(small_run, 100, 12, cfg, { term_height = 40, utf8 = true, agents_hint = false })
-		local list_str = mare.json.encode(list_node)
-		expect.match(list_str, "explore")
-		expect.match(list_str, "Reading src/main.rs")
-
-		mare.ui.get_renderer = function(kind)
-			if kind == "workflow/panel" then
-				return function(r, w)
-					return mare.ui.Line("CUSTOM:" .. r.name .. ":" .. tostring(w))
-				end
-			end
-		end
-		local custom = panel.render_run(small_run, 77, 10, cfg, {})
-		expect.match(mare.json.encode(custom), "CUSTOM:quick%-check:77")
 	end)
 
 	it("renders compact and expanded transcript summaries and rebuilds on /resume", function()
@@ -257,87 +128,8 @@ describe("workflow ui", function()
 		expect.match(done_tool_compact, "live%-audit")
 		expect.match(done_tool_compact, "1 agent")
 
-		-- Panel preserves unphased members when named phases start, applies collapse_done in list, and counts members for +N more
-		local cfg = config.normalize({})
-		local mixed_run = {
-			run_id = "wf-mixed",
-			name = "mixed",
-			description = "Unphased plus phased",
-			status = "running",
-			started_clock = mare.task.clock(),
-			total = 6,
-			completed = 1,
-			failed = 0,
-			cancelled = 0,
-			phase_order = { "LatePhase" },
-			phases = { LatePhase = { title = "LatePhase", agents = {} } },
-			agents = {
-				{
-					seq = 1,
-					label = "early-unphased",
-					status = "running",
-					preview = "working",
-					started_clock = mare.task.clock(),
-				},
-				{ seq = 2, label = "p1", phase = "LatePhase", status = "completed", duration_ms = 1000 },
-				{
-					seq = 3,
-					label = "p2",
-					phase = "LatePhase",
-					status = "running",
-					preview = "p2",
-					started_clock = mare.task.clock(),
-				},
-				{
-					seq = 4,
-					label = "p3",
-					phase = "LatePhase",
-					status = "running",
-					preview = "p3",
-					started_clock = mare.task.clock(),
-				},
-				{
-					seq = 5,
-					label = "p4",
-					phase = "LatePhase",
-					status = "running",
-					preview = "p4",
-					started_clock = mare.task.clock(),
-				},
-				{
-					seq = 6,
-					label = "p5",
-					phase = "LatePhase",
-					status = "running",
-					preview = "p5",
-					started_clock = mare.task.clock(),
-				},
-			},
-		}
-		for i = 2, 6 do
-			table.insert(mixed_run.phases.LatePhase.agents, mixed_run.agents[i])
-		end
-		local mixed_out = mare.json.encode(panel.render_run(mixed_run, 60, 20, cfg, { term_height = 60, utf8 = true }))
-		expect.match(mixed_out, "001")
-		expect.match(mixed_out, "working")
-		expect.match(mixed_out, "LatePhase")
-
-		-- Tight cap of 4 lines (2 body rows) keeps early-unphased + 1 row, hides >=4 members (not layout rows)
-		local folded_out = mare.json.encode(panel.render_run(mixed_run, 40, 4, cfg, { term_height = 40, utf8 = true }))
-		expect.match(folded_out, "%+%d+ more")
-
-		-- List layout collapses completed members when tight
-		local list_cfg = config.normalize({ panel = { layout = "list", collapse_done = true } })
-		local list_tight =
-			mare.json.encode(panel.render_run(mixed_run, 80, 6, list_cfg, { term_height = 40, utf8 = true }))
-		expect.match(list_tight, "1 completed")
-
-		-- max_height = 1 strictly emits 1 row
-		local one_row = panel.render_run(mixed_run, 60, 1, cfg, { term_height = 40, utf8 = true })
-		local line_count = type(one_row) == "table" and #(one_row.items or one_row) or 0
-		expect.eq(line_count, 1)
-
 		-- engine tracks run BEFORE writer.run_start records so live scrollback finds by_id immediately
+		local cfg = config.normalize({})
 		local engine_mod = require("workflow.engine")
 		local saw_live_during_record = nil
 		local live_sum = summary.create({
@@ -440,172 +232,50 @@ describe("workflow ui", function()
 		expect.truthy(end_node)
 		expect.match(mare.json.encode(end_node), "bg")
 		expect.match(mare.json.encode(end_node), "2 agents")
-
-		local orig_style = mare.ui.style
-		mare.ui.style = function(name)
-			if name == "workflow.bar_done" then
-				return { fg = "green" }
-			end
-			return nil
-		end
-		local styled_run = {
-			run_id = "wf-styled",
-			name = "styled",
-			status = "completed",
-			started_at_ms = 1000,
-			phase_order = {},
-			phases = {},
-			agents = { { seq = 1, label = "a1", status = "completed", started_at_ms = 1000 } },
-			members = { { seq = 1, label = "a1", status = "completed", started_at_ms = 1000 } },
-			logs = {},
-		}
-		local styled_node =
-			panel.render_run(styled_run, 80, 12, config.normalize({}), { term_height = 40, utf8 = true })
-		mare.ui.style = orig_style
-		expect.truthy(styled_node)
-		expect.match(mare.json.encode(styled_node), "workflow.bar_done")
 	end)
 
-	it("does not register a private above-editor workflow widget or polling timer (#81, #86)", function()
-		local widget_def = nil
-		local invalidations = 0
-		local spawn_calls = 0
+	it("does not expose panel config options or register an above-editor workflow widget (#81, #86)", function()
+		expect.eq(wf_plugin.config_schema.panel, nil)
+		expect.eq(config.normalize({ panel = { layout = "list" } }).panel, nil)
 
-		local p_ctx = {
-			inject = function(_, deps, fn)
-				if deps[1] == "ui" then
-					fn({
-						ui = {
-							widget = function(_, name, def)
-								if name == "workflow" then
-									widget_def = def
-								end
-							end,
-							invalidate = function()
-								invalidations = invalidations + 1
-							end,
-						},
-					})
-				end
-			end,
+		local widgets = {}
+		local spawn_calls = 0
+		local invalidations = 0
+		local w_ctx = {
+			tools = { register = function() end, touch = function() end },
+			commands = { register = function() end },
+			context = { section = function() end, invalidate = function() end },
+			ui = {
+				widget = function(_, name, def)
+					widgets[name] = def
+				end,
+				invalidate = function()
+					invalidations = invalidations + 1
+				end,
+				register_entry_renderer = function() end,
+			},
+			session = {
+				info = function()
+					return { session_id = "wf-s-ui", session_epoch = "e-1", ephemeral = false, readonly = false }
+				end,
+				list_records = function()
+					return { data = {} }
+				end,
+			},
+			provide = function() end,
+			on = function() end,
+			effect = function() end,
 			spawn = function(_, fn)
 				spawn_calls = spawn_calls + 1
 				return mare.task.spawn(fn)
 			end,
 		}
 
-		local p = panel.create(p_ctx, function()
-			return config.normalize({})
-		end)
-		expect.eq(widget_def, nil)
-
-		local run1 = {
-			run_id = "wf-clr-1",
-			name = "clr-1",
-			status = "running",
-			started_at_ms = 1000,
-			started_clock = mare.task.clock(),
-			total = 1,
-			completed = 0,
-			failed = 0,
-			cancelled = 0,
-			phase_order = {},
-			phases = {},
-			agents = {},
-		}
-		p.attach(run1)
-		p.invalidate()
-		p.clear(run1)
-		p.finish(run1)
-		expect.eq(widget_def, nil)
-		expect.eq(spawn_calls, 0)
+		wf_plugin.apply(w_ctx, support.default_config(wf_plugin))
+		expect.eq(widgets.workflow, nil)
 		expect.eq(invalidations, 0)
-	end)
-
-	it("renders within the row budget without formatting off-screen agent rows or rebuilding passes", function()
-		local cfg = config.normalize({})
-		local many_run = {
-			run_id = "wf-many",
-			name = "scale",
-			description = "Many agents",
-			status = "running",
-			started_at_ms = 1000,
-			started_clock = mare.task.clock(),
-			total = 60,
-			completed = 10,
-			failed = 0,
-			cancelled = 0,
-			phase_order = { "Work" },
-			phases = { Work = { title = "Work", agents = {} } },
-			agents = {},
-		}
-		for i = 1, 60 do
-			local m = {
-				seq = i,
-				label = "worker-" .. i,
-				phase = "Work",
-				status = i <= 10 and "completed" or "running",
-				tool_calls = 2,
-				preview = "step " .. i,
-				duration_ms = 1000,
-				started_clock = mare.task.clock(),
-			}
-			many_run.agents[#many_run.agents + 1] = m
-			many_run.phases.Work.agents[#many_run.phases.Work.agents + 1] = m
-		end
-
-		local orig_trunc = mare.text.trunc_width
-		local trunc_calls = 0
-		mare.text.trunc_width = function(...)
-			trunc_calls = trunc_calls + 1
-			return orig_trunc(...)
-		end
-		local ok, node = pcall(panel.render_run, many_run, 60, 6, cfg, {
-			term_height = 40,
-			utf8 = true,
-			agents_hint = false,
-		})
-		mare.text.trunc_width = orig_trunc
-		expect.truthy(ok)
-		local decoded = mare.json.decode(mare.json.encode(node))
-		expect.eq(#decoded.items, 6)
-		expect.match(mare.json.encode(decoded), "%+48 more")
-		-- Header (2) + at most keep=3 body rows * cols=2 cells (2) -> well under 20 trunc_width calls.
-		expect.truthy(trunc_calls <= 12, "expected bounded trunc_width calls, got " .. tostring(trunc_calls))
-
-		-- Also verify small_list layout and zero-body-budget (cap=2) skip off-screen formatting.
-		local list_cfg = config.normalize({ panel = { layout = "list", collapse_done = false } })
-		trunc_calls = 0
-		mare.text.trunc_width = function(...)
-			trunc_calls = trunc_calls + 1
-			return orig_trunc(...)
-		end
-		local ok_list, list_node = pcall(panel.render_run, many_run, 80, 5, list_cfg, {
-			term_height = 40,
-			utf8 = true,
-			agents_hint = false,
-		})
-		mare.text.trunc_width = orig_trunc
-		expect.truthy(ok_list)
-		local list_decoded = mare.json.decode(mare.json.encode(list_node))
-		expect.eq(#list_decoded.items, 5)
-		expect.match(mare.json.encode(list_decoded), "%+58 more")
-		expect.truthy(trunc_calls <= 10, "expected bounded list trunc_width calls, got " .. tostring(trunc_calls))
-
-		trunc_calls = 0
-		mare.text.trunc_width = function(...)
-			trunc_calls = trunc_calls + 1
-			return orig_trunc(...)
-		end
-		local ok_tiny, tiny_node = pcall(panel.render_run, many_run, 60, 2, cfg, {
-			term_height = 40,
-			utf8 = true,
-			agents_hint = false,
-		})
-		mare.text.trunc_width = orig_trunc
-		expect.truthy(ok_tiny)
-		expect.eq(#mare.json.decode(mare.json.encode(tiny_node)).items, 2)
-		expect.truthy(trunc_calls <= 2, "expected zero body trunc_width calls at cap=2, got " .. tostring(trunc_calls))
+		-- Only the background dispatcher task should be spawned, never a panel polling loop.
+		expect.eq(spawn_calls, 1)
 	end)
 
 	it("preserves prior workflow summary history when rebuild fails in the same session", function()

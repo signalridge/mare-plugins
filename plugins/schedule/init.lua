@@ -444,6 +444,7 @@ return {
 			return durable
 		end
 		local edit_durable = wrap_service(domain.edit, "schedule_unavailable")
+		local edit_durable_by = wrap_service(engine.edit_by, "schedule_unavailable")
 		local list_durable_wrapped = wrap_service(domain.list, "schedule_unavailable")
 		local facade = {
 			create = wrap_service(scheduler.create, "invalid_schedule"),
@@ -600,7 +601,9 @@ return {
 				return payload
 			end,
 			toggle_durable = function(_, _, id, active, expected_updated_at)
-				local updated = edit_durable(nil, nil, {
+				local info = ctx and ctx.session and type(ctx.session.info) == "function" and ctx.session:info() or nil
+				local actor_session_id = type(info) == "table" and info.session_id or nil
+				local updated = edit_durable_by(actor_session_id, {
 					id = id,
 					action = "update",
 					expected_updated_at = normalize_null(expected_updated_at),

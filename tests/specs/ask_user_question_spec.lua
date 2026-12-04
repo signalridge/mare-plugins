@@ -880,6 +880,7 @@ describe("ask_user_question", function()
 					check = function(opts)
 						expect.eq(opts.tab, 4)
 						local review_rows = opts.tabs[4].items
+						expect.eq(opts.tabs[4].selected, 1)
 						expect.truthy(review_rows[4].label == "Submit answers" and review_rows[4].disabled)
 						expect.truthy(review_rows[3].detail:find("Alpha", 1, true))
 					end,
@@ -903,6 +904,7 @@ describe("ask_user_question", function()
 					tab = 4,
 					label = "Submit answers",
 					check = function(opts)
+						expect.eq(opts.tabs[4].selected, 4)
 						expect.falsy(opts.tabs[4].items[4].disabled)
 					end,
 				},
@@ -917,4 +919,39 @@ describe("ask_user_question", function()
 			expect.eq(res.details.answers[3].selected[1], "Alpha")
 		end
 	)
+
+	it("focuses the first unanswered question row on Review tab when answers are missing (#82)", function()
+		local q1 = base_q({ id = "q1", header = "First", question = "First question?" })
+		local q2 = base_q({ id = "q2", header = "Second", question = "Second question?" })
+
+		local res = run_tool({ q1, q2 }, {
+			-- Answer Q1; advances to Q2, user switches to Review while Q2 is still unanswered.
+			{ label = "Alpha" },
+			{
+				tab = 3,
+				label = "Second — unanswered",
+				check = function(opts)
+					expect.eq(opts.tab, 2)
+					expect.eq(opts.tabs[3].name, "Review")
+					expect.eq(opts.tabs[3].selected, 2)
+					expect.truthy(opts.tabs[3].items[3].label == "Submit answers" and opts.tabs[3].items[3].disabled)
+				end,
+			},
+			-- Clicking the unanswered Q2 row navigates back to tab 2; user now answers Q2.
+			{ label = "Alpha" },
+			{
+				tab = 3,
+				label = "Submit answers",
+				check = function(opts)
+					expect.eq(opts.tab, 3)
+					expect.eq(opts.tabs[3].selected, 3)
+					expect.falsy(opts.tabs[3].items[3].disabled)
+				end,
+			},
+		})
+		expect.falsy(res.is_error)
+		expect.eq(#res.details.answers, 2)
+		expect.eq(res.details.answers[1].selected[1], "Alpha")
+		expect.eq(res.details.answers[2].selected[1], "Alpha")
+	end)
 end)

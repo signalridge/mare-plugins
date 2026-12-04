@@ -211,52 +211,10 @@ return {
 			apply = "next_op",
 			desc = "Subagent runner backend (default: spawn).",
 		},
-		panel = {
-			type = "object",
-			desc = "Live workflow progress panel appearance and layout.",
-			fields = {
-				layout = {
-					type = "enum",
-					choices = { "grid", "list" },
-					default = "grid",
-					apply = "live",
-					desc = "Panel layout style: grid or list.",
-				},
-				max_height = {
-					type = "number",
-					default = 0.33,
-					min = 0.05,
-					max = 1.0,
-					apply = "live",
-					desc = "Maximum fraction of terminal height occupied by the workflow panel.",
-				},
-				cell_width = {
-					type = "integer",
-					default = 30,
-					min = 12,
-					apply = "live",
-					desc = "Preferred cell width in columns for grid layout.",
-				},
-				bar = {
-					type = "enum",
-					choices = { "braille", "block", "ascii" },
-					default = "braille",
-					apply = "live",
-					desc = "Progress bar glyph style (falls back to ascii when terminal is not UTF-8).",
-				},
-				collapse_done = {
-					type = "boolean",
-					default = true,
-					apply = "live",
-					desc = "Collapse completed members into a summary line when vertical space is tight.",
-				},
-			},
-		},
 	},
 	apply = function(ctx, raw_cfg)
 		local config = require("workflow.config")
 		local events = require("workflow.events")
-		local panel_mod = require("workflow.panel")
 		local summary_mod = require("workflow.summary")
 		local engine_mod = require("workflow.engine")
 		local lib = require("mare_lib")
@@ -286,13 +244,11 @@ return {
 			end
 		end
 
-		local panel = panel_mod.create(ctx, get_cfg)
 		local summary = summary_mod.create(ctx, svc)
 		local engine = engine_mod.new({
 			ctx = ctx,
 			get_cfg = get_cfg,
 			svc = svc,
-			panel = panel,
 			summary = summary,
 		})
 
@@ -460,9 +416,6 @@ return {
 					enabled = next_enabled
 					publish_enabled(nil)
 				end
-			end
-			if panel and type(panel.invalidate) == "function" then
-				pcall(panel.invalidate)
 			end
 		end)
 

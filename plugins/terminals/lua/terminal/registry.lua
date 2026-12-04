@@ -169,6 +169,8 @@ return function(ctx, cfg, backends)
 		return close_record(r, grace_ms, true)
 	end
 	function R:cleanup()
+		-- Bump generation before snapshotting or yielding so any in-flight open fails the check.
+		generation = generation + 1
 		local failures = {}
 		local snapshot = {}
 		for _, r in pairs(records) do
@@ -197,10 +199,31 @@ return function(ctx, cfg, backends)
 				failures[#failures + 1] = r.id
 			end
 		end
-		generation = generation + 1
 		if #failures > 0 then
 			error("Terminal stop unconfirmed: " .. table.concat(failures, ", "), 0)
 		end
+	end
+	local function retain_unconfirmed_open(pty, name, cwd, backend, open_gen, stop_res, ok_stop)
+		local id = mare.crypto.random_hex(16)
+		local stale = {
+			id = id,
+			name = name,
+			cwd = cwd,
+			backend = backend,
+			owner = owner(),
+			generation = open_gen,
+			pty = pty,
+			buffer = Buffer.new(cfg.buffer_bytes, cfg.scrollback_lines),
+			busy = false,
+			closing = true,
+			retired = true,
+			eof = true,
+			stop_unconfirmed = true,
+			cleanup_error = ok_stop and "Terminal stop unconfirmed; close via terminal_close" or tostring(stop_res),
+			last_output = mare.task.clock(),
+		}
+		records[id] = stale
+		mare.log("warn", stale.cleanup_error)
 	end
 	function R:open(name, cwd, tool, backend_type, expected_launch)
 		Config.validate(cfg)
@@ -292,13 +315,23 @@ return function(ctx, cfg, backends)
 			error(pty, 0)
 		end
 		if disposed or generation ~= open_gen then
+			local ok_stop, stop_res = false, "pty.stop unavailable"
 			if type(pty.stop) == "function" then
-				local ok_stop = pcall(pty.stop, pty, { grace_ms = 0 })
-				if not ok_stop and type(pty.kill) == "function" then
-					pcall(pty.kill, pty)
+				ok_stop, stop_res = pcall(pty.stop, pty, { grace_ms = 0 })
+			end
+			local stopped = ok_stop and type(stop_res) == "table" and stop_res or nil
+			local confirmed = stopped and stopped.stopped == true and not stopped.stop_unconfirmed
+			if not confirmed and type(pty.kill) == "function" then
+				local ok_kill, kill_err = pcall(pty.kill, pty)
+				if not ok_stop then
+					stop_res = ok_kill and "Terminal stop unconfirmed" or kill_err
 				end
-			elseif type(pty.kill) == "function" then
-				pcall(pty.kill, pty)
+				if type(pty.stop) ~= "function" and ok_kill then
+					confirmed = true
+				end
+			end
+			if not confirmed and not disposed then
+				retain_unconfirmed_open(pty, name, cwd, backend, open_gen, stop_res, ok_stop)
 			end
 			error("Terminal closed while opening", 0)
 		end
@@ -347,6 +380,12 @@ return function(ctx, cfg, backends)
 				error(err, 0)
 			end
 		end
+		if disposed or generation ~= open_gen or r.closing or r.retired then
+			if records[r.id] == r and not r.closing and not r.retired then
+				pcall(R.close, R, r, 0)
+			end
+			error("Terminal closed while opening", 0)
+		end
 		if tool.cancel:is_cancelled() then
 			R:close(r)
 			error("Terminal creation cancelled", 0)
@@ -361,7 +400,9 @@ return function(ctx, cfg, backends)
 				r.closing = true
 				r.stop_unconfirmed = true
 				pcall(r.pty.kill, r.pty)
-				r.reader:abort()
+				if r.reader and type(r.reader.abort) == "function" then
+					r.reader:abort()
+				end
 				local scheduled, spawn_error = pcall(ctx.spawn, ctx, function()
 					local ok, stopped = pcall(close_record, r, 0, true, true)
 					if not ok or not stopped.stopped then

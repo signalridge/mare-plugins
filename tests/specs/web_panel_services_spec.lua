@@ -12,7 +12,6 @@ local wf_plugin = support.load_plugin("workflow", {
 	"workflow.events",
 	"workflow.records",
 	"workflow.vm",
-	"workflow.panel",
 	"workflow.summary",
 	"workflow.engine",
 })
@@ -1274,6 +1273,7 @@ describe("web panel service projections", function()
 			return { status = "ok", snapshot = { revision = new_rev } }
 		end
 
+		local notices = {}
 		local ctx = {
 			agent = {
 				get = function()
@@ -1284,6 +1284,9 @@ describe("web panel service projections", function()
 				end,
 				cancel = function()
 					return false
+				end,
+				notify = function(_, msg)
+					notices[#notices + 1] = msg
 				end,
 			},
 			session = {
@@ -1311,7 +1314,9 @@ describe("web panel service projections", function()
 			after = function()
 				return { abort = function() end }
 			end,
-			spawn = function() end,
+			spawn = function(_, fn)
+				return mare.task.spawn(fn)
+			end,
 			effect = function() end,
 		}
 
@@ -1326,6 +1331,10 @@ describe("web panel service projections", function()
 				timing = { kind = "every", every_seconds = 3600 },
 				target = { kind = "session", session_id = "s-sched" },
 			})
+			mare.task.sleep(20)
+			expect.eq(#notices, 1)
+			expect.match(notices[1], "change: created")
+			notices = {}
 			local did = created.record.id
 			local receipt = {
 				message_id = "msg-1",
@@ -1385,6 +1394,24 @@ describe("web panel service projections", function()
 			expect.eq(type(toggled.scheduled_at), "string")
 			expect.eq(toggled.record, nil)
 			expect.eq(toggled.delivery_history, nil)
+			-- Same-session panel toggles must attribute actor_session_id so no external change notice fires.
+			mare.task.sleep(20)
+			expect.eq(#notices, 0)
+
+			-- Unattributed edit from outside this session still emits the external-change notice.
+			sched.edit(nil, nil, {
+				id = did,
+				action = "update",
+				patch = { active = true },
+			})
+			mare.task.sleep(20)
+			expect.eq(#notices, 1)
+			expect.match(notices[1], "changed outside this session")
+			-- Reset back to paused for subsequent conflict/cleanup checks.
+			local restored_toggle = sched.toggle_durable(nil, nil, did, false, mare.json.null)
+			expect.eq(restored_toggle.status, "paused")
+			mare.task.sleep(20)
+			expect.eq(#notices, 1)
 
 			local ok_conflict, err_conflict = pcall(sched.toggle_durable, nil, nil, did, true, created.updated_at)
 			expect.falsy(ok_conflict)

@@ -236,6 +236,20 @@ function M.new_writer(get_session, owner)
 				return false
 			end
 			if next(state.open_seqs) ~= nil then
+				local open = {}
+				for seq in pairs(state.open_seqs) do
+					open[#open + 1] = tostring(seq)
+				end
+				table.sort(open)
+				if mare and type(mare.log) == "function" then
+					pcall(
+						mare.log,
+						"warn",
+						("workflow record workflow/run-end refused with open agent sequences: %s"):format(
+							table.concat(open, ", ")
+						)
+					)
+				end
 				return false
 			end
 			if not write_record("workflow/run-end", data, true) then

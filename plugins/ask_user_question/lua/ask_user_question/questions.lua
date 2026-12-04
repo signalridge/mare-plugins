@@ -9,11 +9,14 @@ end
 local function build_review_tab(qs, drafts)
 	---@type mare.SelectItem[]
 	local rows = {}
-	local missing, skipped = 0, 0
+	local missing, skipped, first_unanswered = 0, 0, nil
 	for i, q in ipairs(qs) do
 		local d = drafts[i]
 		if not d.status then
 			missing = missing + 1
+			if not first_unanswered then
+				first_unanswered = i
+			end
 		elseif d.status == "skipped" then
 			skipped = skipped + 1
 		end
@@ -38,7 +41,7 @@ local function build_review_tab(qs, drafts)
 		detail = missing > 0 and "Answer or explicitly skip every question." or nil,
 	}
 	rows[#qs + 2] = { label = "Dismiss questions" }
-	return { name = "Review", items = rows, selected = #qs + 1 }, missing, skipped
+	return { name = "Review", items = rows, selected = first_unanswered or (#qs + 1) }, missing, skipped
 end
 
 function M.ask(qs, cancel, restored, save)

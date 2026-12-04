@@ -1,6 +1,6 @@
 name = "workflow"
 version = "1.0.0"
-description = "Deterministic Lua multi-agent workflow orchestration with live progress panel and session records."
+description = "Deterministic Lua multi-agent workflow orchestration with task tracking and session records."
 category = "agent"
 requires = ">=1.0.0"
 keywords = ["workflow", "orchestration", "agents", "parallel"]

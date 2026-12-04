@@ -32,7 +32,7 @@ Scripts run inside a bounded Lua sandbox (`max_instructions = 100000000`, `max_p
 - `agent(prompt, opts?)`: spawns a child subagent under the concurrency semaphore and returns its text output (truncated to `child_result_chars`) or validated structured JSON object, or `nil` on subagent failure. Allowed `opts`: `label`, `phase`, `provider` (only `"spawn"` is supported by default), `model`, `effort`, `system`, `cwd`, `tools` (dense string array), and `schema` (restricted JSON Schema with `type = "object"` root supporting `type`, `properties`, `required`, `additionalProperties`, `items`, `enum`, `const`, `oneOf`).
 - `parallel(fns)`: runs a dense array of functions concurrently (up to `max_items_per_call`). Returns a packed array with `results.n` and `results.errors` so individual agent failures do not abort sibling work. `results.errors` is a sparse table keyed by 1-based item index; convert it to a dense array (or string-keyed object) before returning it in JSON.
 - `pipeline(items, stage1, stage2, ...)`: passes each item through stage functions `fn(val, item, index)` concurrently. Stops an item early if a stage returns `nil` from a failed `agent()` call and records per-item failures in the sparse `results.errors` table.
-- `phase(title)`: switches the active phase for subsequent agents and updates the progress panel.
+- `phase(title)`: switches the active phase for subsequent agents.
 - `log(msg)`: appends a JSON-safe log entry and emits `workflow/log`.
 - `args` and `json`: input object and JSON helpers (`json.encode`, `json.decode`, `json.array`, `json.null`).
 
@@ -52,7 +52,7 @@ end
 return { count = reviews.n, reviews = reviews, errors = errors }
 ```
 
-## Live panel, events, and session records
+## Events, tasks, and session records
 
 - **Live `tasks` dock integration**: runs register with the optional core `tasks` service (`kind = "workflow"`, phase progress, cooperative cancellation) and attach each member under `parent_id = run_id` with `phase`, `subagent_id` binding, live tool progress, and per-member cancellation.
 - **Service (`workflows`, `expose = "both"`, `access = "peer"`)**: `workflows:tool_name()` (`host` scope) returns the active registered workflow tool name captured at plugin startup/reload (never an un-reloaded `plugins.workflow.tool_name` option update); `workflows:snapshot()` and `workflows:inspect(run_id)` (`session` scope) return detached read-only run/phase/agent projections for the Web Panel (`panel_id = "runs"`, `slot = "inspector"`, `scope = "session"`).
@@ -74,12 +74,5 @@ mare.plugin("workflow", {
   max_items_per_call = 4096,
   sync_timeout_ms = 5000,
   provider = "spawn",
-  panel = {
-    layout = "grid", -- "grid" | "list"
-    max_height = 0.33,
-    cell_width = 30,
-    bar = "braille", -- "braille" | "block" | "ascii"
-    collapse_done = true,
-  },
 })
 ```

@@ -13,13 +13,6 @@ M.DEFAULTS = {
 	max_items_per_call = 4096,
 	sync_timeout_ms = 5000,
 	provider = "spawn",
-	panel = {
-		layout = "grid",
-		max_height = 0.33,
-		cell_width = 30,
-		bar = "braille",
-		collapse_done = true,
-	},
 }
 
 local function merge_defaults(raw, defaults)
@@ -43,14 +36,6 @@ function M.normalize(raw)
 		cfg.tool_name = M.DEFAULTS.tool_name
 	end
 	cfg.stop_grace_ms = math.max(1, math.min(600000, math.floor(tonumber(cfg.stop_grace_ms) or 3000)))
-	cfg.panel.max_height = math.max(0.05, math.min(1.0, tonumber(cfg.panel.max_height) or 0.33))
-	cfg.panel.cell_width = math.max(12, math.floor(tonumber(cfg.panel.cell_width) or 30))
-	if cfg.panel.layout ~= "grid" and cfg.panel.layout ~= "list" then
-		cfg.panel.layout = "grid"
-	end
-	if cfg.panel.bar ~= "braille" and cfg.panel.bar ~= "block" and cfg.panel.bar ~= "ascii" then
-		cfg.panel.bar = "braille"
-	end
 	return cfg
 end
 

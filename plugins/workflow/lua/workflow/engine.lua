@@ -79,6 +79,140 @@ local function path_within(path, roots, cwd)
 	return false
 end
 
+local function effective_read_roots(sb, cwd)
+	if type(sb) ~= "table" or sb.restrict_read ~= true then
+		return nil
+	end
+	local out = {}
+	if type(sb.readable) == "table" then
+		for _, p in ipairs(sb.readable) do
+			if type(p) == "string" and p ~= "" then
+				out[#out + 1] = p
+			end
+		end
+	end
+	if sb.reads_pinned ~= true then
+		local write_roots = type(sb.roots) == "table" and sb.roots
+			or (type(sb.write) == "table" and sb.write or sb.writable)
+		if type(write_roots) == "table" then
+			for _, p in ipairs(write_roots) do
+				if type(p) == "string" and p ~= "" then
+					out[#out + 1] = p
+				end
+			end
+		elseif sb.level == "workspace-write" and type(cwd) == "string" and cwd ~= "" then
+			out[#out + 1] = cwd
+		end
+	end
+	return out
+end
+
+local function all_paths_within(paths, allowed, cwd)
+	for _, p in ipairs(paths) do
+		if not path_within(p, allowed, cwd) then
+			return false
+		end
+	end
+	return true
+end
+
+local function current_live_sandbox()
+	if mare and mare.proc and mare.proc.sandbox and type(mare.proc.sandbox.current) == "function" then
+		local ok, cur = pcall(mare.proc.sandbox.current)
+		if ok then
+			return cur
+		end
+	end
+	return nil
+end
+
+--- Verify whether the live sandbox policy preserves a restricted originating read ceiling.
+local function preserves_read_ceiling(origin_sb, origin_perms, live_sb, cwd)
+	local has_restriction = false
+	local require_pinned = false
+	local allowed = nil
+	if type(origin_sb) == "table" then
+		if origin_sb.reads_pinned == true then
+			require_pinned = true
+		end
+		if origin_sb.restrict_read == true then
+			has_restriction = true
+			allowed = effective_read_roots(origin_sb, cwd) or {}
+		end
+	end
+	if type(origin_perms) == "table" then
+		if origin_perms.read == false then
+			has_restriction = true
+			allowed = {}
+		elseif type(origin_perms.read) == "table" then
+			has_restriction = true
+			if allowed == nil then
+				allowed = origin_perms.read
+			else
+				local narrowed = {}
+				for _, p in ipairs(allowed) do
+					if path_within(p, origin_perms.read, cwd) then
+						narrowed[#narrowed + 1] = p
+					end
+				end
+				for _, p in ipairs(origin_perms.read) do
+					if path_within(p, allowed, cwd) then
+						narrowed[#narrowed + 1] = p
+					end
+				end
+				allowed = narrowed
+			end
+		end
+	end
+	if not has_restriction and not require_pinned then
+		return true
+	end
+	if type(live_sb) ~= "table" then
+		return false
+	end
+	if require_pinned and live_sb.reads_pinned ~= true then
+		return false
+	end
+	if not has_restriction then
+		return true
+	end
+	if live_sb.restrict_read ~= true then
+		return false
+	end
+	local cur_roots = effective_read_roots(live_sb, cwd) or {}
+	return all_paths_within(cur_roots, allowed or {}, cwd)
+end
+
+local function project_value_safe(val)
+	if val == nil then
+		return nil
+	end
+	if mare and mare.projection and type(mare.projection.project) == "function" then
+		local ok, projected = pcall(mare.projection.project, val, { lossy = true })
+		if ok then
+			return projected
+		end
+		return "[workflow error suppressed: projection failed]"
+	end
+	return val
+end
+
+local function project_text_safe(val)
+	if val == nil then
+		return nil
+	end
+	local projected = project_value_safe(val)
+	if type(projected) == "string" then
+		return projected
+	end
+	local text = tostring(projected)
+	if projected ~= val and mare and mare.projection and type(mare.projection.project) == "function" then
+		return text
+	end
+	local re_projected = project_value_safe(text)
+	return type(re_projected) == "string" and re_projected or "[workflow error suppressed: projection failed]"
+end
+
 local function truncate_chars(text, max_chars)
 	if type(text) ~= "string" then
 		return "", 0
@@ -488,18 +622,26 @@ local function classify_wait_outcome(wait_ok, res)
 				explicit_code = code
 			end
 		end
-		local is_cancelled = explicit_code == "cancelled" or (explicit_code == nil and msg == "cancelled")
+		local is_cancelled = explicit_code == "cancelled"
+			or explicit_code == "aborted"
+			or (explicit_code == nil and (msg == "cancelled" or msg == "aborted"))
 		local st = is_cancelled and "cancelled" or "failed"
 		return { ok = false, status = st, error = msg }
 	end
 	if type(res) ~= "table" then
 		return { ok = false, status = "failed", error = "unexpected subagent result" }
 	end
-	if res.error then
+	if res.error or res.ok == false then
+		local is_unconfirmed = res.stop_unconfirmed == true or res.status == "stop_unconfirmed"
+		local is_cancelled = res.error_kind == "cancelled"
+			or res.error_kind == "aborted"
+			or (res.error_kind == nil and res.status == "cancelled")
+		local st = is_unconfirmed and "stop_unconfirmed" or (is_cancelled and "cancelled" or "failed")
 		return {
 			ok = false,
-			status = res.error_kind == "cancelled" and "cancelled" or "failed",
-			error = tostring(require("mare_lib").error_message(res.error) or res.error),
+			status = st,
+			stop_unconfirmed = is_unconfirmed or nil,
+			error = tostring(require("mare_lib").error_message(res.error) or res.error or st),
 			usage = res.usage,
 		}
 	end
@@ -650,7 +792,6 @@ function M.new(deps)
 	local ctx = deps.ctx
 	local get_cfg = deps.get_cfg
 	local svc = deps.svc
-	local panel = deps.panel
 	local summary = deps.summary
 	local custom_runner = deps.runner
 
@@ -1063,11 +1204,51 @@ function M.new(deps)
 
 		local active_handles = {}
 		local inflight_tasks = {}
+		local pending_writes = {}
 		local task_disposers = { root = nil, members = {} }
 		local seq_counter = 0
-		local attached_panel = false
 		local finished_normally = false
 		local tool_ceiling = exec_opts.tool_ceiling or {}
+
+		local function track_spawned_write(fn)
+			if not (mare and mare.task and type(mare.task.spawn) == "function") then
+				local ok, err = pcall(fn)
+				if not ok and mare and type(mare.log) == "function" then
+					pcall(mare.log, "warn", "workflow write task failed: " .. tostring(err))
+				end
+				return nil
+			end
+			local wt
+			wt = mare.task.spawn(function()
+				local _done <close> = setmetatable({}, {
+					__close = function()
+						if wt then
+							pending_writes[wt] = nil
+						end
+					end,
+				})
+				local ok, err = pcall(fn)
+				if not ok and mare and type(mare.log) == "function" then
+					pcall(mare.log, "warn", "workflow write task failed: " .. tostring(err))
+				end
+			end)
+			if wt ~= nil then
+				pending_writes[wt] = wt
+			end
+			return wt
+		end
+
+		local function await_pending_writes()
+			while next(pending_writes) ~= nil do
+				local list = {}
+				for _, wt in pairs(pending_writes) do
+					list[#list + 1] = wt
+				end
+				for _, wt in ipairs(list) do
+					pcall(wt.wait, wt)
+				end
+			end
+		end
 
 		local function tasks_call(method, ...)
 			local t = svc and svc.tasks
@@ -1088,11 +1269,14 @@ function M.new(deps)
 		local function finish_member_task(seq, m)
 			local member_id = ("%s#%d"):format(run_id, seq)
 			if m then
+				local safe_err = project_text_safe(m.error)
+				local safe_summary = project_text_safe(m.summary)
+				local safe_action = project_text_safe(m.preview) or m.status
 				tasks_call("finish", member_id, task_terminal_status(m.status), {
 					ended_at_ms = m.ended_at_ms,
-					error = m.error,
-					last_action = m.preview or m.status,
-					summary = m.summary,
+					error = safe_err,
+					last_action = safe_action,
+					summary = safe_summary,
 					tool_count = m.tool_calls,
 				})
 			end
@@ -1111,7 +1295,7 @@ function M.new(deps)
 			local done_count = (run.completed or 0) + (run.failed or 0) + (run.cancelled or 0)
 			tasks_call("finish", run_id, task_terminal_status(run.status), {
 				ended_at_ms = run.ended_at_ms,
-				error = run.error,
+				error = project_text_safe(run.error),
 				summary = ("%d/%d agents"):format(done_count, run.total),
 				last_action = run.status,
 			})
@@ -1130,16 +1314,18 @@ function M.new(deps)
 							pcall(h.cancel, h)
 						end
 					end
+					for k, wt in pairs(pending_writes) do
+						if type(wt.abort) == "function" then
+							pcall(wt.abort, wt)
+						end
+						pending_writes[k] = nil
+					end
 					for seq_key, disp in pairs(task_disposers.members) do
 						release_task_disposer(disp)
 						task_disposers.members[seq_key] = nil
 					end
 					release_task_disposer(task_disposers.root)
 					task_disposers.root = nil
-					if attached_panel and panel then
-						local clear_fn = panel.clear or panel.finish
-						pcall(clear_fn, run)
-					end
 				end
 			end,
 		})
@@ -1160,28 +1346,30 @@ function M.new(deps)
 			end
 		end
 
-		local function emit_changed()
-			if not run.background and panel then
-				panel.invalidate()
-			end
-		end
-
 		local function settle_member(seq, outcome)
 			local entry = inflight_tasks[seq]
 			if not entry or entry.settled then
 				return nil, false, nil, nil
 			end
 			entry.settled = true
-			inflight_tasks[seq] = nil
+			entry.write_pending = true
 			if outcome.stop_unconfirmed then
+				entry.sem_acquired = false
 				sem.mark_unconfirmed()
 			else
 				active_handles[seq] = nil
-				sem.release()
+				if entry.sem_acquired then
+					entry.sem_acquired = false
+					sem.release()
+				end
 			end
 
 			local member = run.by_seq[seq]
 			if not member then
+				entry.write_pending = false
+				if inflight_tasks[seq] == entry then
+					inflight_tasks[seq] = nil
+				end
 				return nil, outcome.ok == true, outcome.error, outcome.status
 			end
 
@@ -1236,41 +1424,57 @@ function M.new(deps)
 			end
 
 			local member_id = ("%s#%d"):format(run_id, seq)
-			writer.agent_end(seq, {
-				run_id = run_id,
-				seq = seq,
-				label = member.label,
-				phase = member.phase,
-				status = final_status,
-				ok = final_ok,
-				error = final_err,
-				duration_ms = member.duration_ms,
-				ended_at_ms = member.ended_at_ms,
-				usage = outcome.usage,
-				summary = member.summary,
-			})
-			finish_member_task(seq, member)
-			events.emit(ctx, "workflow/agent-completed", {
-				run_id = run_id,
-				member_id = member_id,
-				seq = seq,
-				label = member.label,
-				phase = member.phase,
-				total = run.total,
-				ok = final_ok,
-				status = final_status,
-				error = final_err,
-				duration_ms = member.duration_ms,
-			})
-			job_log(
-				("[#%d %s] %s%s"):format(
-					seq,
-					member.label,
-					final_status,
-					final_err and (" — " .. tostring(final_err)) or ""
+			local wt = track_spawned_write(function()
+				local _entry_guard <close> = setmetatable({}, {
+					__close = function()
+						entry.write_pending = false
+						if inflight_tasks[seq] == entry then
+							inflight_tasks[seq] = nil
+						end
+					end,
+				})
+				if entry.start_write then
+					pcall(entry.start_write.wait, entry.start_write)
+				end
+				writer.agent_end(seq, {
+					run_id = run_id,
+					seq = seq,
+					label = member.label,
+					phase = member.phase,
+					status = final_status,
+					ok = final_ok,
+					error = final_err,
+					duration_ms = member.duration_ms,
+					ended_at_ms = member.ended_at_ms,
+					usage = outcome.usage,
+					summary = member.summary,
+				})
+				finish_member_task(seq, member)
+				events.emit(ctx, "workflow/agent-completed", {
+					run_id = run_id,
+					member_id = member_id,
+					seq = seq,
+					label = member.label,
+					phase = member.phase,
+					total = run.total,
+					ok = final_ok,
+					status = final_status,
+					error = final_err,
+					duration_ms = member.duration_ms,
+				})
+				job_log(
+					("[#%d %s] %s%s"):format(
+						seq,
+						member.label,
+						final_status,
+						final_err and (" — " .. tostring(final_err)) or ""
+					)
 				)
-			)
-			emit_changed()
+			end)
+			entry.end_write = wt
+			if wt and type(wt.wait) == "function" then
+				wt:wait()
+			end
 			return final_value, final_ok, final_err, final_status
 		end
 
@@ -1316,11 +1520,6 @@ function M.new(deps)
 		end
 		job_log(("workflow %s started: %s"):format(meta.name, meta.description))
 
-		if not run.background and panel then
-			attached_panel = true
-			panel.attach(run)
-		end
-
 		local callbacks = {
 			phase = function(title)
 				if type(title) ~= "string" or not title:find("%S") then
@@ -1331,7 +1530,6 @@ function M.new(deps)
 				tasks_call("update", { task_id = run_id, phase = title })
 				events.emit(ctx, "workflow/phase", { run_id = run_id, phase = title, title = title })
 				job_log("[phase] " .. title)
-				emit_changed()
 				return true
 			end,
 			log = function(msg)
@@ -1389,6 +1587,21 @@ function M.new(deps)
 				end
 
 				agent_opts = agent_opts or {}
+				if exec_opts.background and exec_opts.origin_policy then
+					if
+						not preserves_read_ceiling(
+							exec_opts.origin_policy.sandbox,
+							exec_opts.origin_policy.permissions,
+							current_live_sandbox(),
+							resolved_cwd or run.cwd
+						)
+					then
+						return {
+							fatal = true,
+							error = "background workflow child cannot preserve originating restricted read ceiling",
+						}
+					end
+				end
 				seq_counter = seq_counter + 1
 				local seq = seq_counter
 				local member_id = ("%s#%d"):format(run_id, seq)
@@ -1422,6 +1635,24 @@ function M.new(deps)
 					table.insert(run.phases[phase].agents, member)
 				end
 
+				local task_entry = {
+					seq = seq,
+					settled = false,
+					sem_acquired = false,
+					write_pending = false,
+					start_write = nil,
+					orphaned = false,
+					schema = agent_opts.schema,
+				}
+				inflight_tasks[seq] = task_entry
+				local _agent_guard <close> = setmetatable({}, {
+					__close = function()
+						if not task_entry.settled then
+							task_entry.orphaned = true
+						end
+					end,
+				})
+
 				local ok_mreg, m_disp = tasks_call("register", {
 					task_id = member_id,
 					kind = "subagent",
@@ -1443,87 +1674,54 @@ function M.new(deps)
 					task_disposers.members[seq] = m_disp
 				end
 
-				writer.agent_start(seq, {
-					run_id = run_id,
-					seq = seq,
-					label = label,
-					phase = phase,
-					model = model,
-					provider = provider,
-					started_at_ms = member.started_at_ms,
-				})
-				local astart = {
-					run_id = run_id,
-					member_id = member_id,
-					seq = seq,
-					label = label,
-					phase = phase,
-					total = run.total,
-				}
-				events.emit(ctx, "workflow/agent-started", astart)
-				job_log(("[#%d %s] queued"):format(seq, label))
-				emit_changed()
-
-				local task_entry = { seq = seq, settled = false, schema = agent_opts.schema }
-				inflight_tasks[seq] = task_entry
-				local acquired, acq_err = sem.acquire(member_cancel)
-				if not acquired or member_cancel:is_cancelled() or cancel:is_cancelled() or session_switched() then
-					if session_switched() then
-						cancel:cancel()
-					end
-					if acquired then
-						sem.release()
-					end
-					local is_exhausted = acq_err == "exhausted"
-						and not member_cancel:is_cancelled()
-						and not cancel:is_cancelled()
-						and not session_switched()
-					member.status = is_exhausted and "failed" or "cancelled"
-					member.ok = false
-					member.error = session_switched() and "session changed; workflow cancelled"
-						or (is_exhausted and "concurrency slots exhausted by stop_unconfirmed children" or "cancelled")
-					member.ended_at_ms = now_ms()
-					member.duration_ms = member.ended_at_ms - member.started_at_ms
-					if is_exhausted then
-						run.failed = run.failed + 1
-					else
-						run.cancelled = run.cancelled + 1
-					end
-					task_entry.settled = true
-					inflight_tasks[seq] = nil
-					writer.agent_end(seq, {
+				task_entry.start_write = track_spawned_write(function()
+					writer.agent_start(seq, {
 						run_id = run_id,
 						seq = seq,
 						label = label,
 						phase = phase,
-						status = member.status,
-						ok = false,
-						error = member.error,
-						duration_ms = member.duration_ms,
-						ended_at_ms = member.ended_at_ms,
+						model = model,
+						provider = provider,
+						started_at_ms = member.started_at_ms,
 					})
-					finish_member_task(seq, member)
-					local aend = {
+					events.emit(ctx, "workflow/agent-started", {
 						run_id = run_id,
 						member_id = member_id,
 						seq = seq,
 						label = label,
 						phase = phase,
 						total = run.total,
+					})
+				end)
+				if task_entry.start_write and type(task_entry.start_write.wait) == "function" then
+					task_entry.start_write:wait()
+				end
+				job_log(("[#%d %s] queued"):format(seq, label))
+
+				local acquired, acq_err = sem.acquire(member_cancel)
+				task_entry.sem_acquired = acquired == true
+				if not acquired or member_cancel:is_cancelled() or cancel:is_cancelled() or session_switched() then
+					if session_switched() then
+						cancel:cancel()
+					end
+					local is_exhausted = acq_err == "exhausted"
+						and not member_cancel:is_cancelled()
+						and not cancel:is_cancelled()
+						and not session_switched()
+					local pre_err = session_switched() and "session changed; workflow cancelled"
+						or (is_exhausted and "concurrency slots exhausted by stop_unconfirmed children" or "cancelled")
+					local _, _, final_err, final_status = settle_member(seq, {
 						ok = false,
-						status = member.status,
-						error = member.error,
-					}
-					events.emit(ctx, "workflow/agent-completed", aend)
-					emit_changed()
-					return { ok = false, error = member.error }
+						status = is_exhausted and "failed" or "cancelled",
+						error = pre_err,
+					})
+					return { ok = false, error = final_err or final_status or pre_err }
 				end
 
 				member.status = "running"
 				member.preview = "running…"
 				tasks_call("update", { task_id = member_id, last_action = "running" })
 				job_log(("[#%d %s] started"):format(seq, label))
-				emit_changed()
 
 				local child_cwd = resolved_cwd
 				local child_plugins_cfg = {
@@ -1536,6 +1734,15 @@ function M.new(deps)
 				local child_permission, child_permission_ceiling = nil, nil
 				if exec_opts.background and exec_opts.origin_policy then
 					local op = exec_opts.origin_policy
+					local live_sb = current_live_sandbox()
+					if not preserves_read_ceiling(op.sandbox, op.permissions, live_sb, child_cwd) then
+						local _, _, final_err, final_status = settle_member(seq, {
+							ok = false,
+							status = "failed",
+							error = "background workflow child cannot preserve originating restricted read ceiling",
+						})
+						return { ok = false, error = final_err or final_status }
+					end
 					local eff_sb = op.sandbox
 					if
 						type(eff_sb) == "table"
@@ -1548,17 +1755,8 @@ function M.new(deps)
 						if ok_int and type(intersected) == "table" then
 							eff_sb = intersected
 						end
-					elseif
-						eff_sb == nil
-						and mare
-						and mare.proc
-						and mare.proc.sandbox
-						and type(mare.proc.sandbox.current) == "function"
-					then
-						local ok_cur, cur_sb = pcall(mare.proc.sandbox.current)
-						if ok_cur and type(cur_sb) == "table" then
-							eff_sb = cur_sb
-						end
+					elseif eff_sb == nil and type(live_sb) == "table" then
+						eff_sb = live_sb
 					end
 
 					local perms = op.permissions
@@ -1577,7 +1775,8 @@ function M.new(deps)
 								end
 							end
 							if eff_sb.restrict_read == true then
-								local read_roots = eff_sb.readable or {}
+								local read_roots = eff_sb.reads_pinned == true and (eff_sb.readable or {})
+									or (effective_read_roots(eff_sb, child_cwd) or {})
 								if
 									#read_roots == 0
 									or (child_cwd and not path_within(child_cwd, read_roots, child_cwd))
@@ -1613,7 +1812,9 @@ function M.new(deps)
 						if type(eff_sb.deny_read) == "table" and #eff_sb.deny_read > 0 then
 							perm_cfg.deny_read = to_json_array(eff_sb.deny_read)
 						end
-						if type(eff_sb.readable) == "table" and #eff_sb.readable > 0 then
+						if
+							type(eff_sb.readable) == "table" and (#eff_sb.readable > 0 or eff_sb.restrict_read == true)
+						then
 							perm_cfg.readable = to_json_array(eff_sb.readable)
 						end
 						if child_permission ~= "read-only" then
@@ -1642,7 +1843,9 @@ function M.new(deps)
 						if perms.network ~= nil then
 							perm_cfg.network = copy_value(perms.network)
 						end
-						if type(perms.read) == "table" and #perms.read > 0 then
+						if perms.read == false then
+							perm_cfg.readable = to_json_array({})
+						elseif type(perms.read) == "table" and #perms.read > 0 then
 							perm_cfg.readable = to_json_array(perms.read)
 						end
 						if next(perm_cfg) ~= nil and not child_permission then
@@ -1708,7 +1911,6 @@ function M.new(deps)
 									tool_count = member.tool_calls,
 									last_action = member.preview,
 								})
-								emit_changed()
 							end
 						elseif ev.name == "item/delta" and type(ev.payload) == "table" then
 							if ev.payload.kind == "text" and type(ev.payload.delta) == "string" then
@@ -1719,7 +1921,6 @@ function M.new(deps)
 										task_id = member_id,
 										last_action = member.preview,
 									})
-									emit_changed()
 								end
 							end
 						end
@@ -1770,6 +1971,14 @@ function M.new(deps)
 			local _wait_helpers_guard <close> = setmetatable({}, {
 				__close = abort_wait_helpers,
 			})
+			local function has_unsettled_live_tasks()
+				for seq, entry in pairs(inflight_tasks) do
+					if not entry.settled and (active_handles[seq] ~= nil or not entry.orphaned) then
+						return true
+					end
+				end
+				return false
+			end
 			for seq, h in pairs(active_handles) do
 				if h and type(h.cancel) == "function" then
 					pcall(h.cancel, h)
@@ -1778,13 +1987,14 @@ function M.new(deps)
 				if entry and not entry.settled and h and type(h.wait) == "function" then
 					wait_helpers[seq] = mare.task.spawn(function()
 						local ok, wait_res = pcall(h.wait, h)
+						wait_helpers[seq] = nil
 						if not cleanup_aborted and not entry.settled and inflight_tasks[seq] == entry then
 							settle_member(seq, classify_wait_outcome(ok, wait_res))
 						end
 					end)
 				end
 			end
-			while next(inflight_tasks) ~= nil and mare.task.clock() < deadline do
+			while has_unsettled_live_tasks() and mare.task.clock() < deadline do
 				mare.task.sleep(20)
 			end
 			abort_wait_helpers()
@@ -1794,6 +2004,7 @@ function M.new(deps)
 					remaining_seqs[#remaining_seqs + 1] = seq
 				end
 			end
+			table.sort(remaining_seqs)
 			for _, seq in ipairs(remaining_seqs) do
 				local unconfirmed = active_handles[seq] ~= nil
 				settle_member(seq, unconfirmed and {
@@ -1809,6 +2020,7 @@ function M.new(deps)
 			end
 		end
 
+		await_pending_writes()
 		stop_cancel_watcher()
 		active_runs[run_id] = nil
 		run.ended_at_ms = now_ms()
@@ -1854,15 +2066,6 @@ function M.new(deps)
 		}
 		events.emit(ctx, "workflow/completed", end_payload)
 
-		if not run.background and panel then
-			if run.status == "completed" then
-				pcall(panel.finish, run)
-			else
-				local clear_fn = panel.clear or panel.finish
-				pcall(clear_fn, run)
-			end
-			attached_panel = false
-		end
 		finished_normally = true
 		if summary and not session_switched() then
 			summary.record_run(run)
@@ -1946,6 +2149,20 @@ function M.new(deps)
 					or (origin_sandbox == false and false or nil),
 				permissions = type(tctx.permissions) == "table" and copy_value(tctx.permissions) or nil,
 			}
+			local live_sb = current_live_sandbox()
+			if
+				not preserves_read_ceiling(
+					origin_policy.sandbox,
+					origin_policy.permissions,
+					live_sb,
+					tctx.cwd or mare.cwd
+				)
+			then
+				return {
+					is_error = true,
+					content = "Error: workflow run failed: run_in_background cannot preserve the originating call's restricted read ceiling",
+				}
+			end
 			local buf = make_job_buffer()
 			local bg_cancel = mare.task.token()
 			local state = "running"

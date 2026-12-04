@@ -1,7 +1,20 @@
 local records = require("workflow.records")
-local panel = require("workflow.panel")
 
 local M = {}
+
+local function format_duration(ms)
+	local s = math.max(0, math.floor((ms or 0) / 1000))
+	if s < 60 then
+		return s .. "s"
+	elseif s < 3600 then
+		return ("%dm%02ds"):format(s // 60, s % 60)
+	end
+	return ("%dh%02dm"):format(s // 3600, (s % 3600) // 60)
+end
+
+local function clean_text(s)
+	return tostring(s or ""):gsub("[%c]+", " "):gsub("%s+", " "):match("^%s*(.-)%s*$") or ""
+end
 
 local function status_mark(status)
 	if status == "completed" then
@@ -26,10 +39,10 @@ end
 function M.compact_text(run)
 	local c = M.counts_of(run)
 	local sym = status_mark(run.status)
-	local dur = panel.format_duration(run.duration_ms or 0)
+	local dur = format_duration(run.duration_ms or 0)
 	local parts = {
 		("%s %s"):format(sym, tostring(run.name or "workflow")),
-		panel.clean_text(run.description or ""),
+		clean_text(run.description or ""),
 		("%d agent%s"):format(c.total, c.total == 1 and "" or "s"),
 	}
 	local tallies = {}
@@ -100,10 +113,10 @@ function M.render_run(run, expanded)
 		end
 		for _, a in ipairs(g.items) do
 			local asym, ahl = status_mark(a.status)
-			local dur = panel.format_duration(a.duration_ms or 0)
+			local dur = format_duration(a.duration_ms or 0)
 			local tok = fmt_tokens(a.usage)
 			local line_preview = a.status == "interrupted" and "interrupted"
-				or panel.clean_text(a.summary or a.error or a.status or "")
+				or clean_text(a.summary or a.error or a.status or "")
 			local spans = {
 				mare.ui.Span(("    %s %s"):format(asym, tostring(a.label or ("agent-" .. tostring(a.seq))))):hl(ahl),
 				mare.ui.Span(("  %s"):format(a.status == "interrupted" and "interrupted" or a.status)):hl(ahl),
@@ -122,7 +135,7 @@ function M.render_run(run, expanded)
 	if run.error then
 		local vm_mod = require("workflow.vm")
 		local clean = vm_mod.clean_error and vm_mod.clean_error(run.error) or tostring(run.error)
-		nodes[#nodes + 1] = mare.ui.Line({ mare.ui.Span("  error: " .. panel.clean_text(clean)):hl("MareError") })
+		nodes[#nodes + 1] = mare.ui.Line({ mare.ui.Span("  error: " .. clean_text(clean)):hl("MareError") })
 	end
 	return mare.ui.Lines(nodes)
 end

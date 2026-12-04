@@ -2892,6 +2892,167 @@ describe("terminal", function()
 		reg:close(fresh, 0)
 	end)
 
+	it("advances generation before yielding cleanup so late opens fail and retain unconfirmed handles", function()
+		local cfg = copy_cfg()
+		cfg.max_sessions = 1
+		local listeners = {}
+		local ctx = {
+			agent = {
+				id = function()
+					return "agent-cleanup-gen-race"
+				end,
+			},
+			on = function(_, ev, fn)
+				listeners[ev] = fn
+			end,
+			effect = function() end,
+			spawn = function(_, fn)
+				return mare.task.spawn(fn)
+			end,
+		}
+
+		local cleanup_stop_entered_tx, cleanup_stop_entered_rx = mare.task.channel()
+		local cleanup_stop_gate_tx, cleanup_stop_gate_rx = mare.task.channel()
+		local late_open_entered_tx, late_open_entered_rx = mare.task.channel()
+		local late_open_gate_tx, late_open_gate_rx = mare.task.channel()
+		local open_n = 0
+		local late_stop_result = { stopped = false, stop_unconfirmed = true }
+
+		local reg = Registry(ctx, cfg, {
+			get = function()
+				return {
+					name = "bash",
+					active = true,
+					removed = mare.task.token(),
+					open = function()
+						open_n = open_n + 1
+						local idx = open_n
+						if idx == 1 then
+							return {
+								write = function() end,
+								view = function()
+									return { prompt_generation = 1, screen = "" }
+								end,
+								exit_status = function()
+									return nil
+								end,
+								try_wait = function()
+									return nil
+								end,
+								read_text = function()
+									return nil
+								end,
+								kill = function() end,
+								stop = function()
+									cleanup_stop_entered_tx:send(true)
+									cleanup_stop_gate_rx:recv()
+									return { stopped = true, stop_unconfirmed = false }
+								end,
+							}
+						elseif idx == 2 then
+							late_open_entered_tx:send(true)
+							late_open_gate_rx:recv()
+							return {
+								write = function() end,
+								view = function()
+									return { prompt_generation = 1, screen = "" }
+								end,
+								exit_status = function()
+									return nil
+								end,
+								try_wait = function()
+									return nil
+								end,
+								read_text = function()
+									return nil
+								end,
+								kill = function() end,
+								stop = function()
+									return late_stop_result
+								end,
+							}
+						end
+						return {
+							write = function() end,
+							view = function()
+								return { prompt_generation = 1, screen = "" }
+							end,
+							exit_status = function()
+								return nil
+							end,
+							try_wait = function()
+								return nil
+							end,
+							read_text = function()
+								return nil
+							end,
+							kill = function() end,
+							stop = function()
+								return { stopped = true, stop_unconfirmed = false }
+							end,
+						}
+					end,
+				}
+			end,
+			on_remove = function() end,
+		})
+
+		-- Open terminal #1, close it so count=0 while keeping yield behavior testable on a live record,
+		-- actually keep #1 open? Raise max_sessions to 2 so #1 and #2 can overlap cleanly.
+		cfg.max_sessions = 2
+		local first = reg:open("existing", "/tmp", { cancel = mare.task.token() }, "bash")
+		expect.truthy(first)
+
+		local open2_tx, open2_rx = mare.task.channel()
+		mare.task.spawn(function()
+			local ok_o2, val_o2 = pcall(function()
+				return reg:open("reusable", "/tmp", { cancel = mare.task.token() }, "bash")
+			end)
+			open2_tx:send({ ok = ok_o2, val = val_o2 })
+		end)
+		expect.eq(late_open_entered_rx:recv(), true)
+
+		local cleanup_tx, cleanup_rx = mare.task.channel()
+		mare.task.spawn(function()
+			listeners["session/changed"]()
+			cleanup_tx:send(true)
+		end)
+		-- Wait until cleanup is actively yielding inside first's close_record/pty:stop.
+		expect.eq(cleanup_stop_entered_rx:recv(), true)
+
+		-- While cleanup is suspended, let late open #2 finish backend.open with an unconfirmed stop.
+		late_open_gate_tx:send(true)
+		local o2_res = open2_rx:recv()
+		expect.falsy(o2_res.ok)
+		expect.truthy(tostring(o2_res.val):find("closed while opening", 1, true))
+
+		-- Let cleanup finish closing terminal #1.
+		cleanup_stop_gate_tx:send(true)
+		expect.eq(cleanup_rx:recv(), true)
+
+		-- Unconfirmed late-open handle must be retained as retired+stop_unconfirmed for visibility/retry,
+		-- without blocking max_sessions or name reuse for fresh opens.
+		local listed = reg:list()
+		expect.eq(#listed, 1)
+		expect.eq(listed[1].name, "reusable")
+		expect.eq(listed[1].stop_unconfirmed, true)
+		expect.eq(listed[1].retired, true)
+
+		-- Verify max_sessions = 1 now still permits opening "reusable" in the new generation.
+		cfg.max_sessions = 1
+		local fresh = reg:open("reusable", "/tmp", { cancel = mare.task.token() }, "bash")
+		expect.truthy(fresh)
+		expect.eq(fresh.generation, 1)
+
+		-- Retrying close on the retired handle confirms stop and clears it cleanly.
+		late_stop_result = { stopped = true, stop_unconfirmed = false }
+		local stale_rec = reg:get_for_close(listed[1].session_id)
+		local retry_res = reg:close(stale_rec, 0)
+		expect.eq(retry_res.stopped, true)
+		reg:close(fresh, 0)
+		expect.eq(#reg:list(), 0)
+	end)
+
 	it(
 		"throttles partial progress updates to ~200 ms across 50 ms streaming output without delaying completion",
 		function()
