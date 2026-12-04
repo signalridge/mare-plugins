@@ -322,7 +322,9 @@ try:
         node["session"]["session_id"] == forked["session_id"]
         for node in descendants["descendants"]
     ), descendants
+    result("session.close", {"session_id": forked["session_id"]})
     result("session.load", {"session_id": "history-tools"})
+    assert result("status.get", {})["session"]["session_id"] == "history-tools"
     result("commands.run", {"line": "/history-child"})
     child = json.loads(Path(os.environ["HISTORY_CHILD_REPORT"]).read_text(encoding="utf-8"))
     assert not child.get("error") and "世界" in json.dumps(

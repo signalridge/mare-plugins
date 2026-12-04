@@ -130,7 +130,7 @@ class Rpc:
             self._read_message(timeout=left)
 
     def facts(self):
-        self.call("commands.run", {"line": "/title-test-info"})
+        self.call("commands.run", {"line": "/title-test-info", "session_id": self.session_id})
         return json.loads(self.info.read_text(encoding="utf-8"))
 
     def audits(self):
@@ -217,7 +217,7 @@ try:
     assert readonly.facts()["info"]["readonly"] is True
     count = len(readonly.audits())
     readonly.prompt_wait("readonly human must not retitle")
-    readonly.call("commands.run", {"line": "/title refresh"})
+    readonly.call("commands.run", {"line": "/title refresh", "session_id": readonly.session_id})
     readonly.idle()
     assert len(readonly.audits()) == count
     readonly.close()

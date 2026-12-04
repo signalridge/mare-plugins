@@ -200,6 +200,9 @@ def main():
             assert forked["session_id"] != owner_id, forked
             for label in ["forked", "resumed"]:
                 if label == "resumed":
+                    # session.load does not change the connection default session and web.* methods
+                    # target the default session; close the fork first so resumed owner_id becomes default.
+                    rpc.result("session.close", {"session_id": forked["session_id"]})
                     restored = rpc.result("session.load", {"session_id": owner_id})
                     assert restored["session_id"] == owner_id and not restored.get(
                         "readonly", False

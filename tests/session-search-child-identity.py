@@ -56,7 +56,7 @@ try:
     result("initialize", {"protocol_version": "3.0"})
     result("session.load", {"session_id": "history-tools"})
     before = len(captures())
-    result("commands.run", {"line": "/history-child"})
+    result("commands.run", {"line": "/history-child", "session_id": "history-tools"})
     report = json.loads(Path(os.environ["HISTORY_CHILD_REPORT"]).read_text(encoding="utf-8"))
     assert not report.get("error"), report
     observed = report["parent_observed"]

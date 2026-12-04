@@ -85,6 +85,9 @@ def command_status(text):
     reply = call("commands.run", {"line": text})
     assert isinstance(reply, dict) and "ok" not in reply and "message" not in reply, reply
     result = reply.get("result")
+    if isinstance(result, dict) and "session_id" in result:
+        # /new returns the newly created session snapshot whose `status` is session state.
+        return "completed"
     status = result.get("status") if isinstance(result, dict) else None
     return "completed" if status is None else status
 

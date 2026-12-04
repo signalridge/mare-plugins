@@ -3,7 +3,7 @@ return {
 	name = "hooks",
 	tags = {},
 	required = true,
-	inject = { "session", "llm", "tools", "agent", "commands", "policy" },
+	inject = { "session", "llm", "tools", "agent", "commands", "policy", "task" },
 	config_schema = {
 		sources = {
 			type = "list",

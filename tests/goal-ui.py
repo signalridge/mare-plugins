@@ -26,6 +26,8 @@ def request(method, params):
     global ident
     ident += 1
     wanted = ident
+    if method == "commands.run" and "session_id" not in params and "sid" in globals():
+        params = dict(params, session_id=sid)
     send({"jsonrpc": "2.0", "id": wanted, "method": method, "params": params})
     while True:
         line = process.stdout.readline()
@@ -86,8 +88,8 @@ def check_readonly(session_id):
         params={"kind":"goal/state","session_id":loaded["session_id"]}
         before=call("session.list_records",params)["data"]
         assert before and before[-1]["goal"]["status"]=="paused", before
-        call("commands.run",{"line":"/goal status"})
-        call("commands.run",{"line":"/goal pause"})
+        call("commands.run",{"line":"/goal status","session_id":loaded["session_id"]})
+        call("commands.run",{"line":"/goal pause","session_id":loaded["session_id"]})
         assert call("session.list_records",params)["data"]==before
         call("shutdown",{})
         assert other.wait(timeout=10)==0

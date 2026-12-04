@@ -1988,4 +1988,37 @@ describe("hooks", function()
 		expect.truthy(msg:find("hook failed with exit code 127", 1, true))
 		expect.truthy(msg:lower():find("sandbox", 1, true), "exit 127 should mention sandbox visibility: " .. msg)
 	end)
+
+	it("declares task in inject so background spill sweep on setup works under strict injection", function()
+		setup()
+		local declared = {}
+		for _, dep in ipairs(H.plugin.inject or {}) do
+			declared[dep] = true
+		end
+		expect.eq(declared.task, true)
+
+		local spawned = 0
+		local strict_ctx = setmetatable({
+			effect = H.ctx.effect,
+			on = H.ctx.on,
+		}, {
+			__index = function(_, key)
+				if key == "spawn" then
+					if not declared.task then
+						error('cannot get property "task" without inject', 0)
+					end
+					return function(_, fn)
+						spawned = spawned + 1
+						fn()
+					end
+				end
+				if declared[key] then
+					return H.ctx[key]
+				end
+				error('cannot get property "' .. tostring(key) .. '" without inject', 0)
+			end,
+		})
+		H.plugin.apply(strict_ctx, {})
+		expect.eq(spawned, 1)
+	end)
 end)
