@@ -148,14 +148,42 @@ return function(ctx, domain, engine)
 				args = decoded
 			end
 			local result, err = call_domain(method, args)
-			mare.ui.notify(
-				result
-						and "Definition/history data (inbox receipt is not execution completion):\n" .. mare.json.encode(
-							result
-						)
-					or err.code .. ": " .. err.message,
-				result and "info" or "error"
-			)
+			local function format_list(res)
+				local items = type(res) == "table" and res.items or nil
+				if type(items) ~= "table" or #items == 0 then
+					return "No scheduled tasks."
+				end
+				local lines = { "Scheduled tasks:" }
+				for _, item in ipairs(items) do
+					local rec = type(item) == "table" and type(item.record) == "table" and item.record or item
+					local title = (type(rec) == "table" and (rec.title or rec.id)) or tostring(item)
+					local id = type(rec) == "table" and rec.id or nil
+					local details = {}
+					if type(rec) == "table" and rec.kind then
+						details[#details + 1] = tostring(rec.kind)
+					end
+					if type(item) == "table" and item.status then
+						details[#details + 1] = tostring(item.status)
+					end
+					if type(rec) == "table" and rec.scheduled_at then
+						details[#details + 1] = "next: " .. tostring(rec.scheduled_at)
+					end
+					local prefix = (id and id ~= title) and ("[" .. tostring(id) .. "] ") or ""
+					local suffix = #details > 0 and (" (" .. table.concat(details, ", ") .. ")") or ""
+					lines[#lines + 1] = "• " .. prefix .. tostring(title) .. suffix
+				end
+				return table.concat(lines, "\n")
+			end
+			local msg
+			if not result then
+				msg = err.code .. ": " .. err.message
+			elseif action == "list" then
+				msg = format_list(result)
+			else
+				msg = "Definition/history data (inbox receipt is not execution completion):\n"
+					.. mare.json.encode(result)
+			end
+			mare.ui.notify(msg, result and "info" or "error")
 			return result and { status = "completed" } or { status = "rejected", reason = err.message }
 		end,
 	})
