@@ -144,6 +144,7 @@ end
 
 local __wf_allowed_agent_opts = {
 	label = true,
+	type = true,
 	phase = true,
 	provider = true,
 	model = true,
@@ -223,10 +224,13 @@ local function __wf_validate_agent_args(prompt, opts)
 			__wf_fatal("agent() unknown option: " .. tostring(k))
 		end
 	end
-	for _, sk in ipairs({ "label", "phase", "provider", "model", "effort", "system", "cwd" }) do
+	for _, sk in ipairs({ "label", "type", "phase", "provider", "model", "effort", "system", "cwd" }) do
 		if opts[sk] ~= nil and type(opts[sk]) ~= "string" then
 			__wf_fatal(("agent() opts.%s must be a string"):format(sk))
 		end
+	end
+	if opts.type ~= nil and not opts.type:find("%S") then
+		__wf_fatal("agent() opts.type must be a non-empty string")
 	end
 	if opts.tools ~= nil then
 		if type(opts.tools) ~= "table" then
