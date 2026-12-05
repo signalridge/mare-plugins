@@ -169,7 +169,7 @@ class CiPolicyTests(unittest.TestCase):
         changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
         self.assertRegex(
             changelog,
-            rf"(?m)^##\s+{re.escape(version)}\b",
+            rf"(?m)^##\s+\[?{re.escape(version)}\b",
             f"CHANGELOG.md must contain a section for {version}",
         )
         news = (REPO_ROOT / "NEWS.md").read_text(encoding="utf-8")
