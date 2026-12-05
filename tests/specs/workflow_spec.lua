@@ -3630,7 +3630,7 @@ describe("workflow", function()
 		expect.eq(spawned[1].permission, "read-only")
 		expect.eq(spawned[1].permission_ceiling, "read-only")
 		expect.eq(spawned[1].config.plugins.permissions.preset, "read-only")
-		expect.eq(spawned[1].config.plugins.permissions.sensitive.enabled, false)
+		expect.eq(spawned[1].config.plugins.permissions.sensitive, nil)
 		expect.eq(#spawned[1].tools, 1)
 		expect.eq(spawned[1].tools[1], "read")
 		expect.eq(spawned[2].type, "general")
@@ -3656,4 +3656,186 @@ describe("workflow", function()
 			expect.truthy(bad_res.is_error)
 		end
 	end)
+
+	it(
+		"normalizes aliases, omits empty overrides, prefers phase model, enforces tool ceilings/fallback, avoids child_handle leak, and handles shrink_run_to_fit overflow",
+		function()
+			_G.child_handle = nil
+			local spawned = {}
+			local list_types_mode = "present"
+			local eng = engine_mod.new({
+				ctx = { cwd = "/repo" },
+				get_cfg = function()
+					return {
+						provider = "spawn",
+						max_concurrent_agents = 2,
+						max_total_agents = 10,
+						max_items_per_call = 8,
+						sync_timeout_ms = 2000,
+						child_timeout_ms = 5000,
+						stop_grace_ms = 50,
+						max_result_chars = 50000,
+						child_result_chars = 12000,
+						tool_name = "workflow",
+					}
+				end,
+				svc = {
+					subagent = {
+						list_types = function()
+							if list_types_mode == "unavailable" then
+								error("service down")
+							end
+							return {
+								data = {
+									{
+										name = "general",
+										model = "type-general-model",
+										system = "General system",
+										disallowed_tools = { "write" },
+									},
+									{
+										name = "explore",
+										read_only = true,
+										model = "type-explore-model",
+										system = "Built-in explore system",
+										tools = { "read", "ls", "mcp__docs" },
+										disallowed_tools = { "edit" },
+									},
+								},
+							}
+						end,
+					},
+				},
+				runner = function(spec, opts)
+					if opts and opts.on_handle then
+						opts.on_handle({ cancel = function() end, wait = function() end })
+					end
+					spawned[#spawned + 1] = spec
+					return { ok = true, status = "completed", text = "ok:" .. tostring(spec.agent_type) }
+				end,
+			})
+
+			local res = eng.run({
+				meta = {
+					name = "audit-checks",
+					description = "Verify workflow audit fixes",
+					phases = {
+						{ title = "P1", model = "phase-p1-model" },
+					},
+				},
+				script = [[
+					phase("P1")
+					local r1 = agent("default type check")
+					local r2 = agent("alias and empty check", {
+						subagent_type = "explore",
+						name = "exp-alias",
+						system = "   ",
+						model = "",
+						effort = "   ",
+						output_schema = {
+							type = "object",
+							properties = { ok = { type = "boolean" } },
+							required = { "ok" },
+							additionalProperties = false,
+						},
+					})
+					return { r1 = r1, r2 = r2 }
+				]],
+			}, { cwd = "/repo" })
+			expect.falsy(res.is_error, res.content)
+			expect.eq(_G.child_handle, nil)
+			expect.eq(#spawned, 2)
+			expect.eq(spawned[1].agent_type, "general")
+			expect.eq(spawned[1].model, "phase-p1-model")
+			expect.eq(spawned[1].system, "General system")
+			expect.eq(spawned[1].tool_ceiling_denied, { "write" })
+			expect.eq(spawned[2].agent_type, "explore")
+			expect.eq(spawned[2].label, "exp-alias")
+			expect.eq(spawned[2].system, "Built-in explore system")
+			expect.eq(spawned[2].model, "phase-p1-model")
+			expect.eq(spawned[2].effort, nil)
+			expect.eq(spawned[2].tool_ceiling_denied, { "edit" })
+
+			-- Phase without model falls back to type default model; empty overrides stay stripped
+			local res2 = eng.run({
+				meta = { name = "type-model-fallback", description = "Type model fallback" },
+				script = [[ return agent("use explore default", { agent_type = "explore", effort = "high" }) ]],
+			}, { cwd = "/repo" })
+			expect.falsy(res2.is_error, res2.content)
+			expect.eq(spawned[3].model, "type-explore-model")
+			expect.eq(spawned[3].effort, "high")
+
+			-- Unknown option lists allowed options, invalid effort and conflicting aliases fail early
+			for _, tc in ipairs({
+				{ script = [[ return agent("x", { bogus_opt = 1 }) ]], match = "allowed:" },
+				{ script = [[ return agent("x", { effort = "turbo" }) ]], match = "effort must be one of" },
+				{
+					script = [[ return agent("x", { type = "explore", subagent_type = "plan" }) ]],
+					match = "conflicting options for type",
+				},
+			}) do
+				local bad = eng.run({
+					meta = { name = "bad-agent-arg", description = "Reject invalid opt" },
+					script = tc.script,
+				}, { cwd = "/repo" })
+				expect.truthy(bad.is_error)
+				expect.match(bad.content, tc.match)
+			end
+
+			-- When subagent service fails/unavailable, fallback keeps built-in system prompt and rejects unknown types
+			list_types_mode = "unavailable"
+			local fb_ok = eng.run({
+				meta = { name = "fb-explore", description = "Fallback explore" },
+				script = [[ return agent("inspect", { type = "explore" }) ]],
+			}, { cwd = "/repo" })
+			expect.falsy(fb_ok.is_error, fb_ok.content)
+			expect.truthy(spawned[#spawned].system:find("Inspect the repository without modifying it", 1, true))
+			expect.eq(spawned[#spawned].permission, "read-only")
+
+			local fb_bad = eng.run({
+				meta = { name = "fb-bad", description = "Fallback rejects unknown" },
+				script = [[ return agent("inspect", { type = "reviewer" }) ]],
+			}, { cwd = "/repo" })
+			expect.truthy(fb_bad.is_error)
+			expect.match(fb_bad.content, "unknown type")
+
+			-- summary.shrink_run_to_fit overflow preserves stop_unconfirmed without undefined global 'run' crash
+			local summary = require("workflow.summary")
+			local sum = summary.create({
+				ui = { register_entry_renderer = function() end },
+			}, {})
+			sum.record_run({
+				run_id = "wf-overflow-1",
+				name = "overflow",
+				description = "overflow",
+				status = "failed",
+				stop_unconfirmed = true,
+				started_at_ms = 1000,
+				ended_at_ms = 2000,
+				duration_ms = 1000,
+				total = 0,
+				completed = 0,
+				failed = 0,
+				cancelled = 0,
+				phases = {},
+				agents = {},
+				logs = {},
+			})
+			local orig_encode_strict = mare.json.encode_strict
+			local _restore_encode <close> = setmetatable({}, {
+				__close = function()
+					mare.json.encode_strict = orig_encode_strict
+				end,
+			})
+			mare.json.encode_strict = function()
+				return nil, "forced overflow"
+			end
+			local inspected = sum.inspect("wf-overflow-1")
+			expect.eq(inspected.truncated, true)
+			expect.eq(inspected.stop_unconfirmed, true)
+			local snap = sum.snapshot(true, "workflow")
+			expect.eq(snap.truncated, true)
+			expect.eq(#snap.runs, 0)
+		end
+	)
 end)

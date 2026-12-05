@@ -19,13 +19,55 @@ local ALLOWED_AGENT_OPTS = {
 	cwd = true,
 }
 
-local FALLBACK_AGENT_TYPES = {
-	general = { name = "general" },
-	explore = { name = "explore", tools = { "read", "ls", "bash" } },
-	plan = { name = "plan", tools = { "read", "ls", "bash" } },
+local AGENT_OPT_ALIASES = {
+	subagent_type = "type",
+	agent_type = "type",
+	output_schema = "schema",
+	name = "label",
 }
 
-local function is_read_only_type(type_name)
+local ALLOWED_AGENT_OPTS_LIST = "cwd, effort, label, model, phase, provider, schema, system, tools, type"
+
+local EFFORT_ENUM = {
+	off = true,
+	minimal = true,
+	low = true,
+	medium = true,
+	high = true,
+	xhigh = true,
+	max = true,
+}
+
+local FALLBACK_AGENT_TYPES = {
+	general = { name = "general" },
+	explore = {
+		name = "explore",
+		read_only = true,
+		system = "Inspect the repository without modifying it. Return the relevant evidence and file locations.",
+		tools = { "read", "ls", "bash" },
+	},
+	plan = {
+		name = "plan",
+		read_only = true,
+		system = "Do not change files. Return an actionable plan grounded in the inspected code.",
+		tools = { "read", "ls", "bash" },
+	},
+}
+
+local function normalize_optional_string(v)
+	if type(v) ~= "string" then
+		return nil
+	end
+	if not v:find("%S") then
+		return nil
+	end
+	return v
+end
+
+local function is_read_only_type(type_name, type_def)
+	if type_def and type_def.read_only ~= nil then
+		return type_def.read_only == true
+	end
 	return type_name == "explore" or type_name == "plan"
 end
 
@@ -1007,8 +1049,6 @@ function M.new(deps)
 				candidate = declared_list
 			elseif cli_agent and type(cli_agent.tools) == "table" then
 				candidate = cli_agent.tools
-			elseif type_deny == nil then
-				return nil
 			else
 				return nil
 			end
@@ -1035,33 +1075,31 @@ function M.new(deps)
 		return out
 	end
 
-	local function parent_has_full_access()
-		if not (svc and svc.permissions) then
-			return true
-		end
-		local ok_p, preset = pcall(function()
-			return svc.permissions:preset()
-		end)
-		if ok_p and type(preset) == "string" then
-			if preset == "full-access" then
-				return true
+	local function resolve_tool_ceiling_denied(ceiling, type_def)
+		local cli_agent = ceiling and ceiling.cli_agent or nil
+		local seen, out = {}, {}
+		local function append_list(list)
+			if type(list) ~= "table" then
+				return
 			end
-			if type(svc.permissions.describe) == "function" then
-				local ok_d, desc = pcall(function()
-					return svc.permissions:describe(preset)
-				end)
-				if ok_d and type(desc) == "table" and desc.like == "full-access" then
-					return true
+			for _, name in ipairs(list) do
+				if type(name) == "string" and name ~= "" and not seen[name] then
+					seen[name] = true
+					out[#out + 1] = name
 				end
 			end
 		end
-		return false
+		append_list(cli_agent and cli_agent.disallowed_tools)
+		append_list(type_def and type_def.disallowed_tools)
+		if #out == 0 then
+			return nil
+		end
+		return mare and mare.json and mare.json.array and mare.json.array(out) or out
 	end
 
-	local function resolve_agent_type(type_name)
-		if type_name == nil then
-			return nil, nil
-		end
+	local function resolve_agent_type(raw_type_name)
+		local omitted = raw_type_name == nil
+		local type_name = raw_type_name or "general"
 		if svc and svc.subagent and type(svc.subagent.list_types) == "function" then
 			local ok_defs, defs = pcall(svc.subagent.list_types, svc.subagent)
 			local list = ok_defs and type(defs) == "table" and type(defs.data) == "table" and defs.data or nil
@@ -1075,45 +1113,80 @@ function M.new(deps)
 						names[#names + 1] = def.name
 					end
 				end
+				if omitted and FALLBACK_AGENT_TYPES[type_name] then
+					return FALLBACK_AGENT_TYPES[type_name], nil
+				end
 				return nil, ("agent() unknown type %q (available: %s)"):format(type_name, table.concat(names, ", "))
 			end
 		end
-		return FALLBACK_AGENT_TYPES[type_name] or { name = type_name }, nil
+		local fb = FALLBACK_AGENT_TYPES[type_name]
+		if fb then
+			return fb, nil
+		end
+		return nil, ("agent() unknown type %q (available: explore, general, plan)"):format(type_name)
+	end
+
+	local function normalize_agent_opts(raw_opts)
+		if raw_opts == nil then
+			return nil, nil
+		end
+		local norm = {}
+		for k, v in pairs(raw_opts) do
+			if type(k) ~= "string" then
+				return nil, ("agent() unknown option: %s (allowed: %s)"):format(tostring(k), ALLOWED_AGENT_OPTS_LIST)
+			end
+			local canonical = ALLOWED_AGENT_OPTS[k] and k or AGENT_OPT_ALIASES[k]
+			if not canonical then
+				return nil, ("agent() unknown option: %s (allowed: %s)"):format(k, ALLOWED_AGENT_OPTS_LIST)
+			end
+			if norm[canonical] ~= nil and v ~= nil then
+				return nil, ("agent() conflicting options for %s"):format(canonical)
+			end
+			norm[canonical] = v
+		end
+		return norm, nil
 	end
 
 	local function validate_agent_call(prompt, agent_opts, total_agents, cfg, phase_meta, current_phase)
 		if type(prompt) ~= "string" or not prompt:find("%S") then
 			return false, "agent() prompt must be a non-empty string"
 		end
+		local norm_opts = nil
 		if agent_opts ~= nil then
 			if not is_plain_object(agent_opts) then
 				return false, "agent() opts must be an object"
 			end
-			for k in pairs(agent_opts) do
-				if not ALLOWED_AGENT_OPTS[k] then
-					return false, "agent() unknown option: " .. tostring(k)
-				end
+			local norm_err
+			norm_opts, norm_err = normalize_agent_opts(agent_opts)
+			if norm_err or not norm_opts then
+				return false, norm_err
 			end
 			for _, sk in ipairs({ "label", "type", "phase", "provider", "model", "effort", "system", "cwd" }) do
-				if agent_opts[sk] ~= nil and type(agent_opts[sk]) ~= "string" then
+				if norm_opts[sk] ~= nil and type(norm_opts[sk]) ~= "string" then
 					return false, ("agent() opts.%s must be a string"):format(sk)
 				end
 			end
-			if agent_opts.type ~= nil and not agent_opts.type:find("%S") then
+			if norm_opts.type ~= nil and not norm_opts.type:find("%S") then
 				return false, "agent() opts.type must be a non-empty string"
 			end
-			if agent_opts.tools ~= nil then
-				if type(agent_opts.tools) ~= "table" then
+			for _, sk in ipairs({ "model", "effort", "system" }) do
+				norm_opts[sk] = normalize_optional_string(norm_opts[sk])
+			end
+			if norm_opts.effort ~= nil and not EFFORT_ENUM[norm_opts.effort] then
+				return false, "agent() opts.effort must be one of: off, minimal, low, medium, high, xhigh, max"
+			end
+			if norm_opts.tools ~= nil then
+				if type(norm_opts.tools) ~= "table" then
 					return false, "agent() opts.tools must be a string array"
 				end
-				for i, tname in ipairs(agent_opts.tools) do
+				for i, tname in ipairs(norm_opts.tools) do
 					if type(tname) ~= "string" then
 						return false, ("agent() opts.tools[%d] must be a string"):format(i)
 					end
 				end
 			end
-			if agent_opts.schema ~= nil then
-				local ok_s, err_s = pcall(schema.validate_schema, agent_opts.schema)
+			if norm_opts.schema ~= nil then
+				local ok_s, err_s = pcall(schema.validate_schema, norm_opts.schema)
 				if not ok_s then
 					return false, vm.clean_error(err_s)
 				end
@@ -1122,9 +1195,9 @@ function M.new(deps)
 		if total_agents >= (cfg.max_total_agents or 1000) then
 			return false, ("max_total_agents limit exceeded (%d)"):format(cfg.max_total_agents or 1000)
 		end
-		local phase = (agent_opts and agent_opts.phase) or current_phase
+		local phase = (norm_opts and norm_opts.phase) or current_phase
 		local pmeta = phase and phase_meta and phase_meta[phase] or nil
-		local resolved_provider = (agent_opts and agent_opts.provider)
+		local resolved_provider = (norm_opts and norm_opts.provider)
 			or (pmeta and pmeta.provider)
 			or cfg.provider
 			or "spawn"
@@ -1132,7 +1205,7 @@ function M.new(deps)
 			return false,
 				('unsupported workflow provider %q (only "spawn" is supported)'):format(tostring(resolved_provider))
 		end
-		return true
+		return true, nil, norm_opts
 	end
 
 	local function validate_run_params(params)
@@ -1638,14 +1711,31 @@ function M.new(deps)
 				return { ok = true }
 			end,
 			agent = function(prompt, agent_opts)
-				local ok_arg, arg_err =
+				local ok_arg, arg_err, norm_opts =
 					validate_agent_call(prompt, agent_opts, run.total, cfg, phase_meta, run.current_phase)
 				if not ok_arg then
 					return { fatal = true, error = arg_err }
 				end
-				local resolved_cwd, cwd_err = resolve_agent_cwd(agent_opts and agent_opts.cwd, run.cwd)
-				if agent_opts and agent_opts.cwd ~= nil and not resolved_cwd then
+				agent_opts = norm_opts or {}
+				local resolved_cwd, cwd_err = resolve_agent_cwd(agent_opts.cwd, run.cwd)
+				if agent_opts.cwd ~= nil and not resolved_cwd then
 					return { fatal = true, error = cwd_err }
+				end
+				if
+					not custom_runner
+					and agent_opts.cwd ~= nil
+					and type(resolved_cwd) == "string"
+					and mare
+					and mare.fs
+					and type(mare.fs.stat) == "function"
+				then
+					local st = mare.fs.stat(resolved_cwd)
+					if not st or st.kind ~= "dir" then
+						return {
+							fatal = true,
+							error = ("agent() opts.cwd is not an accessible directory: %s"):format(resolved_cwd),
+						}
+					end
 				end
 				if session_switched() then
 					cancel:cancel()
@@ -1655,9 +1745,8 @@ function M.new(deps)
 					return { ok = false, error = "workflow run was cancelled" }
 				end
 
-				agent_opts = agent_opts or {}
-				local type_name = agent_opts.type
-				local type_def, type_err = resolve_agent_type(type_name)
+				local type_name = agent_opts.type or "general"
+				local type_def, type_err = resolve_agent_type(agent_opts.type)
 				if type_err then
 					return { fatal = true, error = type_err }
 				end
@@ -1686,9 +1775,9 @@ function M.new(deps)
 				end
 				local pmeta = phase and phase_meta[phase] or nil
 				local label = agent_opts.label or ("agent-" .. seq)
-				local model = agent_opts.model or (type_def and type_def.model) or (pmeta and pmeta.model) or nil
-				local effort = agent_opts.effort or (type_def and type_def.effort) or nil
-				local system = agent_opts.system ~= nil and agent_opts.system or (type_def and type_def.system) or nil
+				local model = agent_opts.model or (pmeta and pmeta.model) or (type_def and type_def.model) or nil
+				local effort = agent_opts.effort or normalize_optional_string(type_def and type_def.effort) or nil
+				local system = agent_opts.system or normalize_optional_string(type_def and type_def.system) or nil
 				local provider = agent_opts.provider or (pmeta and pmeta.provider) or cfg.provider or "spawn"
 				local member = {
 					seq = seq,
@@ -1733,7 +1822,7 @@ function M.new(deps)
 					task_id = member_id,
 					kind = "subagent",
 					parent_id = run_id,
-					type = type_name or provider,
+					type = type_name,
 					label = label,
 					description = first_nonempty_line(prompt),
 					run_id = run_id,
@@ -1933,24 +2022,19 @@ function M.new(deps)
 						child_plugins_cfg.permissions = perm_cfg
 					end
 				end
-				if is_read_only_type(type_name) then
+				if is_read_only_type(type_name, type_def) then
 					child_permission = "read-only"
 					child_permission_ceiling = "read-only"
 					local perm_cfg = type(child_plugins_cfg.permissions) == "table" and child_plugins_cfg.permissions
 						or {}
 					perm_cfg.enabled = true
 					perm_cfg.preset = "read-only"
-					if parent_has_full_access() then
-						perm_cfg.sensitive = type(perm_cfg.sensitive) == "table" and perm_cfg.sensitive or {}
-						if perm_cfg.sensitive.enabled == nil then
-							perm_cfg.sensitive.enabled = false
-						end
-					end
 					child_plugins_cfg.permissions = perm_cfg
 				end
 				local spawn_spec = {
 					prompt = prompt,
 					type = type_name,
+					agent_type = type_name,
 					run_id = run_id,
 					seq = seq,
 					label = label,
@@ -1959,6 +2043,7 @@ function M.new(deps)
 					model = model,
 					effort = effort,
 					tools = filter_child_tools(agent_opts.tools, cfg.tool_name, tool_ceiling, type_def),
+					tool_ceiling_denied = resolve_tool_ceiling_denied(tool_ceiling, type_def),
 					system = system,
 					cwd = child_cwd,
 					output_schema = agent_opts.schema,
@@ -1981,7 +2066,6 @@ function M.new(deps)
 					end,
 					cancel = member_cancel,
 					on_handle = function(h)
-						child_handle = h
 						active_handles[seq] = h
 						local sid = extract_subagent_id(h)
 						if sid then

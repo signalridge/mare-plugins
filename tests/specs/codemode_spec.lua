@@ -477,4 +477,26 @@ describe("codemode", function()
 		expect.falsy(text:find('%[string "=script"%]', 1, true))
 		expect.truthy(text:find("Z", 1, true))
 	end)
+
+	it("accepts and preserves timeout_ms from -- @exec pragma when args.timeout_ms is omitted", function()
+		local parse_source = require("codemode.source")
+		local code1, opts1 = parse_source('-- @exec: {"timeout_ms": 12345}\nreturn 1', {})
+		expect.eq(opts1.timeout_ms, 12345)
+		expect.truthy(code1:find("return 1", 1, true))
+
+		local _, opts2 = parse_source('-- @exec: {"timeout_ms": false}\nreturn 2', {})
+		expect.eq(opts2.timeout_ms, false)
+
+		local _, opts3 = parse_source('-- @exec: {"timeout_ms": 12345}\nreturn 3', { timeout_ms = 5000 })
+		expect.eq(opts3.timeout_ms, 5000)
+
+		for _, bad in ipairs({
+			'-- @exec: {"timeout_ms": 0}\nreturn 1',
+			'-- @exec: {"timeout_ms": 600001}\nreturn 1',
+			'-- @exec: {"timeout_ms": "fast"}\nreturn 1',
+		}) do
+			local ok = pcall(parse_source, bad, {})
+			expect.eq(ok, false)
+		end
+	end)
 end)

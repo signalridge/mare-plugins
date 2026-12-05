@@ -427,4 +427,34 @@ describe("presets lifecycle", function()
 		expect.eq(fi2.service.stage(nil, nil, "fallback_def"), true)
 		expect.eq(fi2.service.staged().id, "fallback_def")
 	end)
+
+	it("skips initial default and staged preset auto-apply when mare.mode == child", function()
+		local defs = {
+			alpha = { model = "alpha-model", system = "ALPHA_CHILD_SHOULD_NOT_APPLY", tools = { "read" }, order = 1 },
+			staged = { model = "staged-model", system = "STAGED_CHILD_SHOULD_NOT_APPLY", tools = { "read" }, order = 2 },
+		}
+		local models = {
+			["alpha-model"] = { ref = "alpha-model", id = "alpha-model" },
+			["staged-model"] = { ref = "staged-model", id = "staged-model" },
+		}
+		local parent = H.fixture(defs, { auto_apply = "always", default = "alpha" }, { models = models })
+		expect.truthy(parent.service.stage(nil, nil, "staged"))
+		parent.dispose()
+
+		local orig_mode = mare.mode
+		mare.mode = "child"
+		local _restore_mode <close> = setmetatable({}, {
+			__close = function()
+				mare.mode = orig_mode
+			end,
+		})
+		local child = H.fixture(defs, { auto_apply = "always", default = "alpha" }, { models = models })
+		child.hooks["session/started"]({ resumed = false })
+		expect.eq(child.service.current().id, nil)
+		expect.eq(child.model and child.model.ref, "original")
+		expect.eq(child:prompt(), "base")
+		expect.eq(child.constraint(), nil)
+		expect.eq(child.service.staged().id, "staged")
+		child.dispose()
+	end)
 end)

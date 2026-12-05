@@ -1697,7 +1697,8 @@ describe("team", function()
 			local after_clear_doc = mare.json.decode(files[mirror_path])
 			expect.eq(#after_clear_doc.ops, 3)
 
-			-- Parent reconciles all 3 child ops (2 creates + clear) into parent journal.
+			-- Parent reconciles all 3 child ops (2 creates + clear) into parent journal without leaking global _.
+			_G._ = nil
 			mare.mode = "tui"
 			local parent = store_mod.create(
 				mock_ctx,
@@ -1706,6 +1707,7 @@ describe("team", function()
 			)
 			expect.truthy(parent.restore())
 			expect.eq(#journal_records, 3)
+			expect.eq(_G._, nil)
 
 			-- P2-2: child creates T-3 & T-4; parent observes via readonly sync (`list`) so prev_board has T-3 & T-4,
 			-- while journal only has up to seq 3 (`loaded_from_journal == true`).

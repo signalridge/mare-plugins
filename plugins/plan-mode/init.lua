@@ -232,7 +232,7 @@ return {
 			end,
 		})
 		ctx.tools:register("exit_plan_mode", {
-			description = "Present a complete Markdown plan for review. Approval leaves plan mode from the next step; otherwise revise using the user's feedback.",
+			description = "Present a complete Markdown plan starting with a top-level `# Title` heading for review. Approval leaves plan mode from the next step; otherwise revise using the user's feedback.",
 			side_effect = "write",
 			idempotent = false,
 			timeout_ms = false,
@@ -243,7 +243,12 @@ return {
 				type = "object",
 				additionalProperties = false,
 				required = { "plan" },
-				properties = { plan = { type = "string" } },
+				properties = {
+					plan = {
+						type = "string",
+						description = "Complete Markdown plan beginning with a top-level `# Title` heading.",
+					},
+				},
 			},
 			execute = function(args, tctx)
 				return review(args.plan, tctx.cancel, tctx.tool_call_id)

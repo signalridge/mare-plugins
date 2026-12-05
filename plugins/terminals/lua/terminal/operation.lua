@@ -35,6 +35,7 @@ local function poll_operation(cfg, caps, r, op, token, op_cancel)
 			and (not caps.foreground or (foreground and foreground.pgid == r.shell_pgid))
 		then
 			op.reason = "prompt"
+			op.command_exit_code = view.command_exit_code
 			break
 		end
 		if
@@ -95,12 +96,20 @@ return function(ctx, cfg, registry, caps)
 			stop_state = "idle",
 		}
 		r.busy, r.operation = true, op
-		local function pty_signal()
+		local function pty_exit_status()
 			if type(r.pty.exit_status) ~= "function" then
 				return nil
 			end
 			local ok, es = pcall(r.pty.exit_status, r.pty)
-			return ok and type(es) == "table" and es.signal or nil
+			return ok and type(es) == "table" and es or nil
+		end
+		local function pty_signal()
+			local es = pty_exit_status()
+			return es and es.signal or nil
+		end
+		local function pty_exit_code()
+			local es = pty_exit_status()
+			return es and es.code or nil
 		end
 		local function settle(err, settle_opts)
 			if op.done then
@@ -120,9 +129,15 @@ return function(ctx, cfg, registry, caps)
 				if settle_opts.signal ~= nil then
 					op.signal = settle_opts.signal
 				end
+				if settle_opts.code ~= nil then
+					op.exit_code = settle_opts.code
+				end
 				if settle_opts.reason ~= nil then
 					op.reason = settle_opts.reason
 				end
+			end
+			if op.reason == "session_exit" and op.exit_code == nil then
+				op.exit_code = pty_exit_code()
 			end
 			if op.background and not op.closing and not op.cancelled then
 				if op.error then
@@ -143,6 +158,17 @@ return function(ctx, cfg, registry, caps)
 			if self.done then
 				if self.error or self.stop_unconfirmed or self.cancelled or self.reason == "timeout" then
 					code = nil
+				elseif self.reason == "session_exit" then
+					code = self.exit_code
+					if code == nil then
+						code = pty_exit_code()
+					end
+				elseif self.reason == "prompt" then
+					if self.command_exit_code ~= nil then
+						code = self.command_exit_code
+					else
+						code = 0
+					end
 				else
 					code = 0
 				end
