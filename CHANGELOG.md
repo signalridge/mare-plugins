@@ -2,6 +2,15 @@
 
 All notable changes to mare-plugins will be documented in this file.
 
+## [1.1.1](https://github.com/signalridge/mare-plugins/compare/v1.1.0...v1.1.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* harden workflow deferred tools, schedule ownership checks, hooks navigation trust, and terminal signal capture ([#96](https://github.com/signalridge/mare-plugins/issues/96)) ([da8ea0d](https://github.com/signalridge/mare-plugins/commit/da8ea0dca5519f50d214ec8a1c510875c9d137a9))
+* **workflow,plugins:** harden subagent ceilings, session isolation, and contract alignment ([#95](https://github.com/signalridge/mare-plugins/issues/95)) ([c91bb48](https://github.com/signalridge/mare-plugins/commit/c91bb483138a8c24d23eb99baf3870d238cac21f))
+* **workflow:** support agent() type option with read-only ceilings ([#93](https://github.com/signalridge/mare-plugins/issues/93)) ([147df8a](https://github.com/signalridge/mare-plugins/commit/147df8a339b323b6f2fdab85af8f18044d7e818c))
+
 ## [1.1.0](https://github.com/signalridge/mare-plugins/compare/v1.0.0...v1.1.0) (2026-12-05)
 
 
