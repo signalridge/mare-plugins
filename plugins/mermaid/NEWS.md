@@ -1,5 +1,9 @@
 # mermaid news
 
+## 1.1.0
+
+- Isolate diagram presenter registration in child fibers with coalesced reloads and updated plugin contract alignment.
+
 ## 1.0.0
 
 - Initial release of `mermaid` with automatic Markdown diagram rendering, the `mermaid` tool, interactive Mermaid Viewer, and `/mermaid`.

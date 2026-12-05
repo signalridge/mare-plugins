@@ -1,5 +1,9 @@
 # session-title news
 
+## 1.1.0
+
+- Error instead of falling back when an explicit model fails to resolve and align with Mare 1.1.0 contracts.
+
 ## 1.0.0
 
 - Initial release of `session-title` with immediate prompt-excerpt fallback naming, optional background LLM titles, `/title`, and the `session_title` service.

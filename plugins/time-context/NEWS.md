@@ -1,5 +1,9 @@
 # time-context news
 
+## 1.1.0
+
+- Align internal helpers with Mare 1.1.0 plugin contracts and strict LuaLS type checks.
+
 ## 1.0.0
 
 - Initial release of `time-context` with durable host date, time, and timezone disclosures injected on admitted model steps.
