@@ -218,7 +218,8 @@ return {
 		local summary_mod = require("workflow.summary")
 		local engine_mod = require("workflow.engine")
 		local lib = require("mare_lib")
-		local svc = lib.followers(ctx, { "session", "context", "jobs", "commands", "ui", "subagent", "tasks" })
+		local svc =
+			lib.followers(ctx, { "session", "context", "jobs", "commands", "ui", "subagent", "tasks", "permissions" })
 		local cfg = config.normalize(raw_cfg)
 		local enabled = config.load_enabled(cfg)
 
@@ -282,7 +283,7 @@ return {
 		local registered_tool_name = cfg.tool_name
 		ctx.tools:register(registered_tool_name, {
 			snippet = "Run a deterministic Lua multi-agent orchestration script",
-			description = "Execute a Lua orchestration script that fans out work to child subagents via agent(prompt, opts), pipeline(items, ...), parallel(fns), phase(title), log(msg), and args. End the script with `return <json-value>`.",
+			description = 'Execute a Lua orchestration script that fans out work to child subagents via agent(prompt, opts), pipeline(items, ...), parallel(fns), phase(title), log(msg), and args. Allowed agent() opts: label, type (e.g. "general", "explore", "plan"), phase, model, effort, tools, system, cwd, schema. End the script with `return <json-value>`.',
 			allow_nested = false,
 			side_effect = "external",
 			idempotent = false,

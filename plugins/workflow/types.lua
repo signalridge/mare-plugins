@@ -110,6 +110,7 @@ function Workflow:inspect(run_id) end
 
 ---@class mare.WorkflowAgentOpts
 ---@field label? string
+---@field type? string Subagent type (e.g. "general", "explore", "plan", or a custom registered type)
 ---@field phase? string
 ---@field provider? string
 ---@field model? string

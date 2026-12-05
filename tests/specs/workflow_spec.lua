@@ -3553,4 +3553,107 @@ describe("workflow", function()
 		expect.falsy(tostring(finishes[1].opts.error or ""):find("SECRET_API_KEY", 1, true))
 		expect.match(finishes[1].opts.error, "projection failed")
 	end)
+
+	it("accepts agent() opts.type, enforces read-only ceilings for explore/plan, and rejects unknown types", function()
+		local registered_types = {}
+		local spawned = {}
+		local eng = engine_mod.new({
+			ctx = {
+				spawn = function(_, fn)
+					return mare.task.spawn(fn)
+				end,
+			},
+			get_cfg = function()
+				return config.normalize({ sync_timeout_ms = 2000 })
+			end,
+			svc = {
+				session = {
+					info = function()
+						return { session_id = "s-type", session_epoch = "epoch-type" }
+					end,
+				},
+				permissions = {
+					preset = function()
+						return "full-access"
+					end,
+					describe = function(_, name)
+						return { like = name == "full-access" and "full-access" or "auto" }
+					end,
+				},
+				subagent = {
+					list_types = function()
+						return {
+							data = {
+								{ name = "general" },
+								{
+									name = "explore",
+									system = "Inspect without editing.",
+									tools = { "read", "ls", "bash" },
+								},
+								{
+									name = "plan",
+									system = "Plan without editing.",
+									tools = { "read", "ls", "bash" },
+								},
+							},
+						}
+					end,
+				},
+				tasks = {
+					register = function(_, opts)
+						registered_types[#registered_types + 1] = { task_id = opts.task_id, type = opts.type }
+						return function() end
+					end,
+					update = function() end,
+					finish = function() end,
+				},
+			},
+			runner = function(spec)
+				spawned[#spawned + 1] = spec
+				return { ok = true, status = "completed", text = "done:" .. tostring(spec.type) }
+			end,
+		})
+
+		local ok_res = eng.run({
+			meta = { name = "typed-workers", description = "Run typed workflow children" },
+			script = [[
+				local a = agent("inspect code", { type = "explore", label = "exp", tools = { "read", "write" } })
+				local b = agent("do work", { type = "general", label = "gen" })
+				return { a = a, b = b }
+			]],
+		}, { cwd = "/repo" })
+		expect.falsy(ok_res.is_error, ok_res.content)
+		expect.eq(ok_res.details.result.a, "done:explore")
+		expect.eq(ok_res.details.result.b, "done:general")
+		expect.eq(#spawned, 2)
+		expect.eq(spawned[1].type, "explore")
+		expect.eq(spawned[1].permission, "read-only")
+		expect.eq(spawned[1].permission_ceiling, "read-only")
+		expect.eq(spawned[1].config.plugins.permissions.preset, "read-only")
+		expect.eq(spawned[1].config.plugins.permissions.sensitive.enabled, false)
+		expect.eq(#spawned[1].tools, 1)
+		expect.eq(spawned[1].tools[1], "read")
+		expect.eq(spawned[2].type, "general")
+		expect.eq(spawned[2].permission, nil)
+
+		local saw_explore_task = false
+		for _, r in ipairs(registered_types) do
+			if r.type == "explore" then
+				saw_explore_task = true
+			end
+		end
+		expect.truthy(saw_explore_task)
+
+		for _, bad_call in ipairs({
+			[[ return agent("x", { type = "" }) ]],
+			[[ return agent("x", { type = 123 }) ]],
+			[[ return agent("x", { type = "does-not-exist" }) ]],
+		}) do
+			local bad_res = eng.run({
+				meta = { name = "bad-type", description = "Reject invalid agent type" },
+				script = bad_call,
+			}, { cwd = "/repo" })
+			expect.truthy(bad_res.is_error)
+		end
+	end)
 end)
