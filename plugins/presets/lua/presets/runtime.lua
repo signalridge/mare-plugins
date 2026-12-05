@@ -508,6 +508,10 @@ local function is_default(s, id)
 end
 
 local function apply_initial(s, allow_switching)
+	if mare and mare.mode == "child" then
+		s.auto_applied_generation = s.generation
+		return
+	end
 	sync(s)
 	if s.auto_applied_generation == s.generation then
 		return

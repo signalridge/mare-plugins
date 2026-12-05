@@ -3248,6 +3248,62 @@ describe("terminal", function()
 			expect.eq(st_ok.code, 0)
 			expect.eq(st_ok.wait_reason, "prompt")
 
+			-- Non-zero command_exit_code and session_exit exit_status code propagate accurately (#audit)
+			local nz_gen = 1
+			local bg_nz_rec = {
+				id = "bg-nz",
+				busy = false,
+				closing = false,
+				eof = false,
+				last_output = mare.task.clock(),
+				buffer = Buffer.new(1024, 100),
+				pty = {
+					view = function()
+						return {
+							prompt_generation = nz_gen,
+							tail = "mare> ",
+							command_exit_code = nz_gen == 2 and 7 or nil,
+						}
+					end,
+					foreground = function()
+						return { pgid = 100 }
+					end,
+					write = function()
+						nz_gen = 2
+					end,
+				},
+			}
+			local bg_nz_op = ops:start(bg_nz_rec, "false\r", 200, mare.task.token(), { background = true })
+			local st_nz = bg_nz_op:wait({})
+			expect.eq(st_nz.wait_reason, "prompt")
+			expect.eq(st_nz.code, 7)
+
+			local exit_rec = {
+				id = "bg-exit",
+				busy = false,
+				closing = false,
+				eof = false,
+				last_output = mare.task.clock(),
+				buffer = Buffer.new(1024, 100),
+				pty = {
+					view = function()
+						return { prompt_generation = 1, tail = "" }
+					end,
+					foreground = function()
+						return { pgid = 100 }
+					end,
+					write = function() end,
+					exit_status = function()
+						return { code = 42 }
+					end,
+				},
+			}
+			local exit_op = ops:start(exit_rec, "exit 42\r", 200, mare.task.token(), { background = true })
+			exit_rec.eof = true
+			local st_exit = exit_op:wait({})
+			expect.eq(st_exit.wait_reason, "session_exit")
+			expect.eq(st_exit.code, 42)
+
 			-- 3. #80: Error normalization across backends:register, operation:start (busy), tool wrapper, and view
 			local b_ctx = {
 				effect = function() end,

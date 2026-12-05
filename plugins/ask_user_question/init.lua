@@ -14,7 +14,8 @@ return {
 					type(args) == "table" and args.questions or nil
 				)
 				if not ok then
-					return { content = tostring(err), is_error = true }
+					local msg = tostring(err):gsub("^.-:%d+:%s*", "")
+					return { content = msg, is_error = true }
 				end
 				local lease <close> = runtime:enter(tctx and tctx.cancel)
 				if not lease then

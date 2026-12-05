@@ -155,6 +155,25 @@ local __wf_allowed_agent_opts = {
 	schema = true,
 }
 
+local __wf_agent_opt_aliases = {
+	subagent_type = "type",
+	agent_type = "type",
+	output_schema = "schema",
+	name = "label",
+}
+
+local __wf_allowed_agent_opts_list = "cwd, effort, label, model, phase, provider, schema, system, tools, type"
+
+local __wf_effort_enum = {
+	off = true,
+	minimal = true,
+	low = true,
+	medium = true,
+	high = true,
+	xhigh = true,
+	max = true,
+}
+
 local function __wf_check_json_safe(val, path, seen)
 	local vt = type(val)
 	if vt == "nil" or vt == "boolean" or vt == "string" then
@@ -209,47 +228,73 @@ local function __wf_check_json_safe(val, path, seen)
 	seen[val] = nil
 end
 
+local function __wf_normalize_optional_string(v)
+	if type(v) ~= "string" then
+		return nil
+	end
+	if not v:find("%S") then
+		return nil
+	end
+	return v
+end
+
 local function __wf_validate_agent_args(prompt, opts)
 	if type(prompt) ~= "string" or not prompt:find("%S") then
 		__wf_fatal("agent() prompt must be a non-empty string")
 	end
 	if opts == nil then
-		return
+		return nil
 	end
 	if type(opts) ~= "table" or getmetatable(opts) == __wf_arr_mt then
 		__wf_fatal("agent() opts must be an object")
 	end
-	for k in pairs(opts) do
-		if type(k) ~= "string" or not __wf_allowed_agent_opts[k] then
-			__wf_fatal("agent() unknown option: " .. tostring(k))
+	local norm = {}
+	for k, v in pairs(opts) do
+		if type(k) ~= "string" then
+			__wf_fatal(("agent() unknown option: %s (allowed: %s)"):format(tostring(k), __wf_allowed_agent_opts_list))
 		end
+		local canonical = __wf_allowed_agent_opts[k] and k or __wf_agent_opt_aliases[k]
+		if not canonical then
+			__wf_fatal(("agent() unknown option: %s (allowed: %s)"):format(k, __wf_allowed_agent_opts_list))
+		end
+		if norm[canonical] ~= nil and v ~= nil then
+			__wf_fatal(("agent() conflicting options for %s"):format(canonical))
+		end
+		norm[canonical] = v
 	end
 	for _, sk in ipairs({ "label", "type", "phase", "provider", "model", "effort", "system", "cwd" }) do
-		if opts[sk] ~= nil and type(opts[sk]) ~= "string" then
+		if norm[sk] ~= nil and type(norm[sk]) ~= "string" then
 			__wf_fatal(("agent() opts.%s must be a string"):format(sk))
 		end
 	end
-	if opts.type ~= nil and not opts.type:find("%S") then
+	if norm.type ~= nil and not norm.type:find("%S") then
 		__wf_fatal("agent() opts.type must be a non-empty string")
 	end
-	if opts.tools ~= nil then
-		if type(opts.tools) ~= "table" then
+	for _, sk in ipairs({ "model", "effort", "system" }) do
+		norm[sk] = __wf_normalize_optional_string(norm[sk])
+	end
+	if norm.effort ~= nil and not __wf_effort_enum[norm.effort] then
+		__wf_fatal("agent() opts.effort must be one of: off, minimal, low, medium, high, xhigh, max")
+	end
+	if norm.tools ~= nil then
+		if type(norm.tools) ~= "table" then
 			__wf_fatal("agent() opts.tools must be a string array")
 		end
-		for k, tname in pairs(opts.tools) do
+		for k, tname in pairs(norm.tools) do
 			if type(k) ~= "number" or k < 1 or k % 1 ~= 0 or type(tname) ~= "string" then
 				__wf_fatal("agent() opts.tools must be a dense string array")
 			end
 		end
-		for i = 1, #opts.tools do
-			if rawget(opts.tools, i) == nil then
+		for i = 1, #norm.tools do
+			if rawget(norm.tools, i) == nil then
 				__wf_fatal("agent() opts.tools must not contain nil holes")
 			end
 		end
 	end
-	if opts.schema ~= nil then
-		__wf_check_json_safe(opts.schema, "agent().opts.schema")
+	if norm.schema ~= nil then
+		__wf_check_json_safe(norm.schema, "agent().opts.schema")
 	end
+	return norm
 end
 
 function phase(title)
@@ -273,10 +318,10 @@ end
 function agent(prompt, opts)
 	local key = __wf_co_key()
 	__wf_last_agent_err[key] = nil
-	__wf_validate_agent_args(prompt, opts)
+	local norm_opts = __wf_validate_agent_args(prompt, opts)
 	__wf_slice_epoch = __wf_slice_epoch + 1
 	__wf_workers_in_agent = __wf_workers_in_agent + 1
-	local ok_call, res = pcall(__wf_host_agent, { prompt = prompt, opts = opts })
+	local ok_call, res = pcall(__wf_host_agent, { prompt = prompt, opts = norm_opts })
 	__wf_workers_in_agent = math.max(0, __wf_workers_in_agent - 1)
 	__wf_slice_epoch = __wf_slice_epoch + 1
 	if not ok_call then

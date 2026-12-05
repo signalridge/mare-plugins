@@ -150,6 +150,13 @@ return function(ctx, commands, turn, state)
 		refresh_working()
 	end
 
+	local function reset_session_state()
+		rotate_session_token()
+		if state and type(state.clear_session) == "function" then
+			state.clear_session()
+		end
+	end
+
 	local function copy_array(list)
 		local out = mare.json and type(mare.json.array) == "function" and mare.json.array({}) or {}
 		for i, item in ipairs(list) do
@@ -184,7 +191,7 @@ return function(ctx, commands, turn, state)
 	end
 
 	ctx:on("session/loaded", function()
-		rotate_session_token()
+		reset_session_state()
 		replayed_runs = {}
 		if not (ctx.session and require("mare_lib").callable(ctx.session.list_records)) then
 			return
@@ -659,6 +666,12 @@ return function(ctx, commands, turn, state)
 		return true
 	end
 
+	if type(ctx.on) == "function" then
+		-- cancel the old session's async hooks and drop session-only trust before anything else reacts
+		ctx:on("session/changed", reset_session_state, { prepend = true })
+		ctx:on("session/new", reset_session_state, { prepend = true })
+	end
+
 	local function ensure_async_dispatcher()
 		if async_initialized or disposed then
 			return
@@ -674,9 +687,6 @@ return function(ctx, commands, turn, state)
 			return
 		end
 		async_initialized = true
-		-- cancel the old session's async hooks before anything else reacts (was priority = 100)
-		ctx:on("session/changed", rotate_session_token, { prepend = true })
-		ctx:on("session/new", rotate_session_token, { prepend = true })
 		if mare.task and type(mare.task.spawn) == "function" and type(mare.task.channel) == "function" then
 			async_tx, async_rx = mare.task.channel()
 			dispatcher_task = mare.task.spawn(function()

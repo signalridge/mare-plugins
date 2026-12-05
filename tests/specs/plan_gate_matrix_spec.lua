@@ -284,6 +284,7 @@ describe("plan-mode tool policy acceptance matrix", function()
 		)
 		expect.eq(gate.vote({ name = "subagent", arguments = {} }, { side_effect = "external" }), nil)
 		expect.eq(gate.vote({ name = "subagent_steer", arguments = {} }, { side_effect = "external" }), nil)
+		expect.eq(gate.vote({ name = "subagent_cancel", arguments = {} }, { side_effect = "external" }), nil)
 		expect.eq(gate.vote({ name = "terminal_open", arguments = {} }, { side_effect = "external" }), nil)
 		expect.eq(gate.vote({ name = "mcp_probe", arguments = {} }, { side_effect = "read", unconfined = true }), nil)
 		expect.eq(
@@ -293,5 +294,15 @@ describe("plan-mode tool policy acceptance matrix", function()
 			),
 			nil
 		)
+	end)
+
+	it("denies subagent_cancel while plan mode is active", function()
+		local gate = make_gate({ enforce = true, allow_tools = {} }, {
+			current = function()
+				return { active = true }
+			end,
+		})
+		local verdict = gate.vote({ name = "subagent_cancel", arguments = { id = "s1" } }, { side_effect = "external" })
+		expect.eq(verdict and verdict.decision, "deny")
 	end)
 end)

@@ -175,6 +175,11 @@ return function(ctx, cfg)
 				if expected_updated_at ~= nil and expected_updated_at ~= task.updated_at then
 					return false, nil, { code = "schedule_conflict", message = "Task changed; reread before saving" }
 				end
+				local target_input = request.action == "update" and patch.target or task.target
+				local destination, e = store.target(target_input or task.target)
+				if not destination then
+					return false, nil, e
+				end
 				if request.action == "delete" then
 					local snapshot = V.copy(task)
 					table.remove(data.tasks, index)
@@ -188,7 +193,6 @@ return function(ctx, cfg)
 						}
 				end
 				local now = math.floor(mare.task.now())
-				local e
 				if patch.title ~= nil then
 					task.record.title, e = V.text(patch.title, "title", 120)
 					if not task.record.title then
@@ -204,14 +208,7 @@ return function(ctx, cfg)
 				if patch.active ~= nil and type(patch.active) ~= "boolean" then
 					return false, nil, { code = "invalid_rule", message = "active must be boolean" }
 				end
-				if patch.target ~= nil or patch.timing ~= nil or patch.active == true then
-					local destination
-					destination, e = store.target(patch.target or task.target)
-					if not destination then
-						return false, nil, e
-					end
-					task.target = destination
-				end
+				task.target = destination
 				local changed = false
 				if patch.timing ~= nil then
 					local prepared

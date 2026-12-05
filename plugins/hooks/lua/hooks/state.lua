@@ -201,6 +201,10 @@ function M.new()
 		return true
 	end
 
+	function self.clear_session()
+		session_trusted = {}
+	end
+
 	function self.current_hash(cmd)
 		return fingerprint.effective_hash(cmd)
 	end

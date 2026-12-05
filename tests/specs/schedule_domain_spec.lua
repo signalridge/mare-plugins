@@ -567,4 +567,67 @@ describe("schedule durable domain", function()
 		expect.eq(winner2, "drained")
 		expect.eq(st2.drain_notices(), true)
 	end)
+
+	it("enforces session ownership and durable writable checks on pause, title edit, and delete", function()
+		local t = assert(domain.create(nil, nil, {
+			title = "Owned task",
+			prompt = "Check ownership",
+			timing = { kind = "every", every_seconds = 60 },
+			target = { kind = "session", session_id = "sess-1" },
+		}))
+		local rev = t.record.updated_at
+
+		-- Cross-session pause, title edit, and delete are all rejected
+		env.session.session_id = "sess-2"
+		local res_pause, err_pause = domain.edit(nil, nil, {
+			id = t.record.id,
+			action = "update",
+			expected_updated_at = rev,
+			patch = { active = false },
+		})
+		expect.falsy(res_pause)
+		expect.eq(err_pause and err_pause.code, "target_unavailable")
+
+		local res_title, err_title = domain.edit(nil, nil, {
+			id = t.record.id,
+			action = "update",
+			expected_updated_at = rev,
+			patch = { title = "Hijacked" },
+		})
+		expect.falsy(res_title)
+		expect.eq(err_title and err_title.code, "target_unavailable")
+
+		local res_del, err_del = domain.edit(nil, nil, {
+			id = t.record.id,
+			action = "delete",
+			expected_updated_at = rev,
+		})
+		expect.falsy(res_del)
+		expect.eq(err_del and err_del.code, "target_unavailable")
+
+		-- Same-session readonly or ephemeral sessions cannot pause or delete either
+		env.session.session_id = "sess-1"
+		for _, mode in ipairs({ { readonly = true, ephemeral = false }, { readonly = false, ephemeral = true } }) do
+			env.session.readonly = mode.readonly
+			env.session.ephemeral = mode.ephemeral
+			local rp, ep = domain.edit(nil, nil, {
+				id = t.record.id,
+				action = "update",
+				expected_updated_at = rev,
+				patch = { active = false },
+			})
+			expect.falsy(rp)
+			expect.eq(ep and ep.code, "target_unavailable")
+
+			local rd, ed = domain.edit(nil, nil, {
+				id = t.record.id,
+				action = "delete",
+				expected_updated_at = rev,
+			})
+			expect.falsy(rd)
+			expect.eq(ed and ed.code, "target_unavailable")
+		end
+		env.session.readonly = false
+		env.session.ephemeral = false
+	end)
 end)

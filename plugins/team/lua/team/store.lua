@@ -549,6 +549,7 @@ function M.create(ctx, cfg, svc, on_change)
 				local ok_rec, r_err, r_code, had_doc, doc_flushed, working_board, flushed_after =
 					true, nil, nil, false, 0, S.board, S.journal_flushed_seq
 				if mirror_path then
+					local _
 					existing_ops, ok_rec, r_err, r_code, had_doc, _, doc_flushed, working_board, flushed_after =
 						reconcile_locked(mirror_path, mirror_sid, info, S.board, S.journal_flushed_seq, owner_token)
 					if type(flushed_after) == "number" and flushed_after > S.journal_flushed_seq then

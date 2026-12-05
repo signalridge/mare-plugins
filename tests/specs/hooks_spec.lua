@@ -715,7 +715,7 @@ describe("hooks", function()
 		}
 		plugin.apply(ctx, S.config)
 		expect.eq(#S.diagnostics, 2)
-		expect.falsy(S.events["session/changed"])
+		expect.eq(type(S.events["session/changed"]), "function")
 		expect.falsy(S.events["app/shutdown"])
 
 		S.session_info = { session_id = "new-session", session_epoch = "new-epoch", path = "/new.jsonl" }
@@ -2020,5 +2020,43 @@ describe("hooks", function()
 		})
 		H.plugin.apply(strict_ctx, {})
 		expect.eq(spawned, 1)
+	end)
+
+	it("clears session-only trust on session/changed and session/new with sync-only hooks", function()
+		setup("codex")
+		S.config.requireTrust = true
+		S.config.sources[1].hooks = {
+			PreToolUse = {
+				{ matcher = "*", hooks = { { command = "check", timeout = 1 } } },
+			},
+		}
+		plugin.apply(ctx, S.config)
+
+		local prompts = 0
+		S.select_fn = function()
+			prompts = prompts + 1
+			return 2 -- Trust for this session only
+		end
+		expect.eq(vote().decision, "allow")
+		expect.eq(prompts, 1)
+		expect.eq(vote().decision, "allow")
+		expect.eq(prompts, 1)
+
+		S.select_fn = nil
+		S.session_info = { session_id = "sess-2", session_epoch = "ep-2", path = "/sess2.jsonl" }
+		S.events["session/changed"]({ session_id = "sess-2", reason = "switch" })
+		expect.eq(vote().decision, "deny")
+
+		S.select_fn = function()
+			prompts = prompts + 1
+			return 2
+		end
+		expect.eq(vote().decision, "allow")
+		expect.eq(prompts, 2)
+
+		S.select_fn = nil
+		S.session_info = { session_id = "sess-3", session_epoch = "ep-3", path = "/sess3.jsonl" }
+		S.events["session/new"]({})
+		expect.eq(vote().decision, "deny")
 	end)
 end)

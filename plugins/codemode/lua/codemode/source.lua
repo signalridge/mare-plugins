@@ -20,7 +20,10 @@ return function(input, args)
 			err or "exec options must be an object"
 		)
 		for key in pairs(options) do
-			assert(key == "yield_time_ms" or key == "max_output_tokens", "unknown exec option: " .. tostring(key))
+			assert(
+				key == "yield_time_ms" or key == "max_output_tokens" or key == "timeout_ms",
+				"unknown exec option: " .. tostring(key)
+			)
 		end
 		input = "\n" .. rest
 		assert(rest:match("%S"), "exec options require source code")
@@ -33,12 +36,14 @@ return function(input, args)
 		end
 		validate_integer_option(options, key, "exec")
 	end
-	if args.timeout_ms ~= nil and args.timeout_ms ~= false then
+	if args.timeout_ms ~= nil then
+		options.timeout_ms = args.timeout_ms
+	end
+	if options.timeout_ms ~= nil and options.timeout_ms ~= false then
 		assert(
-			math.type(args.timeout_ms) == "integer" and args.timeout_ms >= 1 and args.timeout_ms <= 600000,
+			math.type(options.timeout_ms) == "integer" and options.timeout_ms >= 1 and options.timeout_ms <= 600000,
 			"invalid exec option: timeout_ms"
 		)
 	end
-	options.timeout_ms = args.timeout_ms
 	return input, options
 end

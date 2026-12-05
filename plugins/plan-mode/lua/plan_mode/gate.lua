@@ -2,6 +2,7 @@
 local SUBAGENT_TOOLS = {
 	subagent = true,
 	subagent_steer = true,
+	subagent_cancel = true,
 }
 
 local TERMINAL_TOOLS = {
