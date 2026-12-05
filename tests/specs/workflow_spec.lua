@@ -1442,6 +1442,7 @@ describe("workflow", function()
 			-- 1. Interrupted wait cleanup + stop(opts.grace_ms) honoring supplied grace option
 			local bg_handles = {}
 			local runner_gate = mare.task.token()
+			local runner_entered = mare.task.token()
 			local cfg = config.normalize({ stop_grace_ms = 10000, sync_timeout_ms = 5000 })
 			local eng = engine_mod.new({
 				ctx = {
@@ -1465,7 +1466,17 @@ describe("workflow", function()
 						end,
 					},
 				},
-				runner = function()
+				runner = function(_, opts)
+					if opts and opts.on_handle then
+						opts.on_handle({
+							cancel = function() end,
+							wait = function()
+								runner_gate:wait()
+								return { ok = true, text = "released" }
+							end,
+						})
+					end
+					runner_entered:cancel()
 					runner_gate:wait()
 					return { ok = true, text = "released" }
 				end,
@@ -1522,6 +1533,11 @@ describe("workflow", function()
 				expect.eq(weak_waiters[idx], nil, "interrupted waiter channel must be removed from waiters list")
 			end
 			expect.eq(h:status().state, "running")
+
+			mare.task.timeout(5000, function()
+				runner_entered:wait()
+			end)
+			expect.truthy(runner_entered:is_cancelled(), "background workflow runner must enter gate before stop test")
 
 			-- stop({ grace_ms = 0 }) returns immediately without waiting for cfg.stop_grace_ms
 			local zero_res = h:stop({ grace_ms = 0 })
