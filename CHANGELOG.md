@@ -2,6 +2,39 @@
 
 All notable changes to mare-plugins will be documented in this file.
 
+## [1.1.0](https://github.com/signalridge/mare-plugins/compare/v1.0.0...v1.1.0) (2026-12-05)
+
+
+### Features
+
+* **web:** co-located official web panels and service projections (W3) ([#37](https://github.com/signalridge/mare-plugins/issues/37)) ([f43e1ff](https://github.com/signalridge/mare-plugins/commit/f43e1ff6e74c9a26b596f4d161cda4bfcb5cc7e7))
+
+
+### Bug Fixes
+
+* **ci:** support release-please CHANGELOG headings and add root 1.1.0 NEWS.md ([#92](https://github.com/signalridge/mare-plugins/issues/92)) ([62534b4](https://github.com/signalridge/mare-plugins/commit/62534b456218c3bdc60d7a0074f1dc71088752b8))
+* **hooks,e2e:** declare task inject dependency and sync E2E drivers with core main ([#90](https://github.com/signalridge/mare-plugins/issues/90)) ([fd660a8](https://github.com/signalridge/mare-plugins/commit/fd660a8e7ecb98040db6f3395ed17a4498b60a7c))
+* **hooks:** drain async hooks before cancelling and forward prompt provenance ([#24](https://github.com/signalridge/mare-plugins/issues/24)) ([5e5ed56](https://github.com/signalridge/mare-plugins/commit/5e5ed5676f4294122891a51294020d37fad87a9b)), closes [#12](https://github.com/signalridge/mare-plugins/issues/12) [#13](https://github.com/signalridge/mare-plugins/issues/13)
+* **hooks:** fail closed on unsupported hook types and surface warnings in UI ([#7](https://github.com/signalridge/mare-plugins/issues/7)) ([363356d](https://github.com/signalridge/mare-plugins/commit/363356d2bea62ba712da82b318db79a4e7bc551a))
+* **plan-mode,todo:** let plan-mode gate govern todo_write cleanly ([#6](https://github.com/signalridge/mare-plugins/issues/6)) ([b5ac37c](https://github.com/signalridge/mare-plugins/commit/b5ac37cac04d20d0a74aa1e3bef1434560df0b80))
+* **plan-mode:** match options:get and option/changed contracts for workflow tool_name ([#34](https://github.com/signalridge/mare-plugins/issues/34)) ([e29e15a](https://github.com/signalridge/mare-plugins/commit/e29e15a4244731dd8a08e2afd4f3e8cbc517ffc7))
+* **plugins,ci:** resolve workflow, team, hooks, mermaid, CI, and todo issues ([#52](https://github.com/signalridge/mare-plugins/issues/52)-[#57](https://github.com/signalridge/mare-plugins/issues/57)) ([#61](https://github.com/signalridge/mare-plugins/issues/61)) ([83e3efb](https://github.com/signalridge/mare-plugins/commit/83e3efbc71af596912e79795ae56617974cc7ed7))
+* **plugins:** align workflow, hooks, terminals, toolbelt, and schema contracts ([#60](https://github.com/signalridge/mare-plugins/issues/60)) ([66879e7](https://github.com/signalridge/mare-plugins/commit/66879e7933d2a7242a5dcb7a7d3ed08c98a5f6a2))
+* **plugins:** preserve durability across journal restore, hooks state, and cancellations ([#59](https://github.com/signalridge/mare-plugins/issues/59)) ([ea3164d](https://github.com/signalridge/mare-plugins/commit/ea3164df6f89401b9a9118092a01257a6a9dfead))
+* **plugins:** resolve [#63](https://github.com/signalridge/mare-plugins/issues/63)-[#88](https://github.com/signalridge/mare-plugins/issues/88) across official plugins and web panels ([#89](https://github.com/signalridge/mare-plugins/issues/89)) ([d256ea4](https://github.com/signalridge/mare-plugins/commit/d256ea4cfa227b49d89c0c000683a4aef7d552cf))
+* **plugins:** sync live config options and guard goal plan_mode teardown ([#30](https://github.com/signalridge/mare-plugins/issues/30)) ([b14a666](https://github.com/signalridge/mare-plugins/commit/b14a6662d15cc65d0557b477f6501961ffd21758))
+* **schedule:** reject /loop fixed intervals &gt;= 7-day task lifetime ([#8](https://github.com/signalridge/mare-plugins/issues/8)) ([409af89](https://github.com/signalridge/mare-plugins/commit/409af8963be93ace8cdbb89989b0bd23d4a9b653))
+* **session-search:** apply search_timeout_ms dynamically on each search ([#5](https://github.com/signalridge/mare-plugins/issues/5)) ([ce1b63f](https://github.com/signalridge/mare-plugins/commit/ce1b63f3156c82de102ec81085d6786f9ab7fdb7))
+* **session-title:** error instead of falling back when explicit model fails to resolve ([#4](https://github.com/signalridge/mare-plugins/issues/4)) ([7bf9d09](https://github.com/signalridge/mare-plugins/commit/7bf9d09c3b654fa8453d63f25008a08ffc71091b))
+* **team:** remove unsupported tool-schema bounds for lease_ms ([#62](https://github.com/signalridge/mare-plugins/issues/62)) ([d3fc31b](https://github.com/signalridge/mare-plugins/commit/d3fc31bb74020c25021c7f57ef16742ac76242cd))
+* **terminals:** keep enable_run_in_background schema and reload metadata consistent ([#35](https://github.com/signalridge/mare-plugins/issues/35)) ([1af7825](https://github.com/signalridge/mare-plugins/commit/1af7825091edc50e7a399803e753eed07bd9401a))
+* **terminals:** resolve command analysis shell and launch argv from target backend ([#31](https://github.com/signalridge/mare-plugins/issues/31)) ([b1a9190](https://github.com/signalridge/mare-plugins/commit/b1a919071359fcaeb6ba54be92155cdeb8e5f336))
+
+
+### Dependencies
+
+* **actions:** bump the actions group across 1 directory with 3 updates ([d6092b3](https://github.com/signalridge/mare-plugins/commit/d6092b3984bfdbdb5ba0d4ea11c7a238368d4587))
+
 ## 1.0.0 (2026-11-26)
 
 ### Features
