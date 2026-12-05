@@ -811,6 +811,7 @@ function M.create(ctx, svc)
 					interrupted = 0,
 				}
 			local safe_stop_unconfirmed = run_out.stop_unconfirmed == true
+			local safe_background = run_out.background == true
 			for k in pairs(run_out) do
 				run_out[k] = nil
 			end
@@ -818,7 +819,7 @@ function M.create(ctx, svc)
 			run_out.name = safe_name
 			run_out.description = ""
 			run_out.status = safe_status
-			run_out.background = false
+			run_out.background = safe_background
 			run_out.stop_unconfirmed = safe_stop_unconfirmed
 			run_out.counts = safe_counts
 			run_out.phases = json_array({})

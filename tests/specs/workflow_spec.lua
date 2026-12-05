@@ -3836,6 +3836,215 @@ describe("workflow", function()
 			local snap = sum.snapshot(true, "workflow")
 			expect.eq(snap.truncated, true)
 			expect.eq(#snap.runs, 0)
+
+			-- Overflow reset preserves background = true
+			sum.record_run({
+				run_id = "wf-overflow-bg",
+				name = "bg-overflow",
+				description = "bg-overflow",
+				status = "running",
+				background = true,
+				started_at_ms = 1000,
+				total = 0,
+				completed = 0,
+				failed = 0,
+				cancelled = 0,
+				phases = {},
+				agents = {},
+				logs = {},
+			})
+			local inspected_bg = sum.inspect("wf-overflow-bg")
+			expect.eq(inspected_bg.truncated, true)
+			expect.eq(inspected_bg.background, true)
+		end
+	)
+
+	it(
+		"aligns deferred-tool discovery ceiling with subagent contract, enforces built-in read-only precedence, normalizes empty phase models, and validates opts.cwd on real spawn path",
+		function()
+			local spawned = {}
+			local tool_records = {
+				read = { name = "read", exposure = "eager" },
+				tool_search = { name = "tool_search", exposure = "eager" },
+				call_tool = { name = "call_tool", exposure = "eager" },
+				mcp__docs__search = { name = "mcp__docs__search", exposure = "deferred" },
+				mcp__db__query = { name = "mcp__db__query", exposure = "deferred" },
+			}
+			local current_model = { ref = "openai/gpt-chat", tool_update = "full" }
+			local eng = engine_mod.new({
+				ctx = {
+					cwd = "/repo",
+					tools = {
+						list = function()
+							return {
+								tool_records.read,
+								tool_records.tool_search,
+								tool_records.call_tool,
+								tool_records.mcp__docs__search,
+								tool_records.mcp__db__query,
+							}
+						end,
+						get = function(_, name)
+							return tool_records[name]
+						end,
+						is_disabled = function()
+							return false
+						end,
+						discovery_sources = function()
+							return { "mcp:docs", "mcp:cold" }
+						end,
+					},
+				},
+				get_cfg = function()
+					return {
+						provider = "spawn",
+						max_concurrent_agents = 2,
+						max_total_agents = 10,
+						max_items_per_call = 8,
+						sync_timeout_ms = 2000,
+						child_timeout_ms = 5000,
+						stop_grace_ms = 50,
+						max_result_chars = 50000,
+						child_result_chars = 12000,
+						tool_name = "workflow",
+					}
+				end,
+				svc = {
+					llm = {
+						current = function()
+							return current_model
+						end,
+						resolve = function(_, ref)
+							if ref == "anthropic/claude-native" then
+								return { ref = ref, tool_update = "addition_only" }
+							end
+							return current_model
+						end,
+					},
+					subagent = {
+						list_types = function()
+							return {
+								data = {
+									{
+										name = "general",
+										model = "type-general-model",
+									},
+									{
+										name = "explore",
+										-- Simulate override attempting to drop read-only + omitting read_only field
+										read_only = false,
+										model = "  ",
+										tools = { "read", "tool_search", "mcp__docs__search" },
+									},
+								},
+							}
+						end,
+					},
+				},
+				runner = function(spec, opts)
+					if opts and opts.on_handle then
+						opts.on_handle({ cancel = function() end, wait = function() end })
+					end
+					spawned[#spawned + 1] = spec
+					return { ok = true, status = "completed", text = "ok" }
+				end,
+			})
+
+			-- 1. Non-native parent with `call_tool`: expands deferred tools and propagates discovery/explicit fields
+			local r1 = eng.run({
+				meta = {
+					name = "deferred-non-native",
+					description = "Non-native deferred ceiling",
+					phases = {
+						{ title = "P1", model = "", provider = "   " },
+					},
+				},
+				script = [[
+					phase("P1")
+					local a = agent("default deferred")
+					local b = agent("scoped explore", { type = "explore" })
+					return { a = a, b = b }
+				]],
+			}, {
+				cwd = "/repo",
+				declared_tools = { "read", "tool_search", "call_tool" },
+				model = { ref = "openai/gpt-chat" },
+			})
+			expect.falsy(r1.is_error, r1.content)
+			expect.eq(#spawned, 2)
+			expect.eq(spawned[1].model, "type-general-model")
+			expect.eq(spawned[1].tool_discovery_sources, { "mcp:docs", "mcp:cold" })
+			expect.truthy(table.find(spawned[1].tools, "mcp__docs__search"))
+			expect.truthy(table.find(spawned[1].tools, "mcp__db__query"))
+			expect.eq(spawned[1].tool_explicit_declarations, mare.json.array({}))
+
+			-- Built-in `explore` remains read-only even when `read_only = false`, empty `type_def.model` strips to nil,
+			-- and disallowed deferred tool `mcp__db__query` is added to `tool_ceiling_denied`.
+			expect.eq(spawned[2].permission, "read-only")
+			expect.eq(spawned[2].model, nil)
+			expect.truthy(table.find(spawned[2].tools, "mcp__docs__search"))
+			expect.falsy(table.find(spawned[2].tools, "mcp__db__query"))
+			expect.truthy(table.find(spawned[2].tool_ceiling_denied, "mcp__db__query"))
+			expect.eq(spawned[2].tool_discovery_names, { "mcp__docs__search" })
+			expect.eq(spawned[2].tool_explicit_declarations, { "mcp__docs__search" })
+
+			-- 2. Native parent without `call_tool` injects `call_tool` proxy and preserves empty `tool_explicit_declarations`
+			current_model = { ref = "anthropic/claude-native", tool_update = "addition_only" }
+			local r2 = eng.run({
+				meta = { name = "native-to-nonnative", description = "Native parent proxy grant" },
+				script = [[
+					return agent("cross model", { model = "openai/gpt-chat", tools = { "read", "tool_search", "mcp__cold__fetch" } })
+				]],
+			}, {
+				cwd = "/repo",
+				declared_tools = { "read", "tool_search", "mcp__docs__search" },
+				model = { ref = "anthropic/claude-native" },
+			})
+			expect.falsy(r2.is_error, r2.content)
+			expect.truthy(table.find(spawned[3].tools, "call_tool"))
+			expect.truthy(table.find(spawned[3].tools, "mcp__cold__fetch"))
+			expect.eq(spawned[3].tool_discovery_names, { "mcp__cold__fetch" })
+			expect.eq(spawned[3].tool_explicit_declarations, mare.json.array({}))
+
+			-- 3. Default spawn path (without custom_runner) validates non-directory `opts.cwd` before invoking `mare.subagent.start`
+			local orig_stat = mare.fs.stat
+			local orig_subagent = mare.subagent
+			local real_eng = engine_mod.new({
+				ctx = { cwd = "/repo" },
+				get_cfg = function()
+					return {
+						provider = "spawn",
+						max_concurrent_agents = 1,
+						max_total_agents = 5,
+						max_items_per_call = 8,
+						sync_timeout_ms = 2000,
+						child_timeout_ms = 5000,
+						stop_grace_ms = 50,
+						max_result_chars = 50000,
+						child_result_chars = 12000,
+						tool_name = "workflow",
+					}
+				end,
+				svc = {
+					subagent = {
+						list_types = function()
+							return { data = { { name = "general" } } }
+						end,
+					},
+				},
+			})
+			mare.fs.stat = function()
+				return nil
+			end
+			local ok_bad_cwd, bad_cwd_res = pcall(real_eng.run, {
+				meta = { name = "bad-cwd", description = "Reject missing cwd" },
+				script = [[ return agent("run", { cwd = "missing-dir" }) ]],
+			}, { cwd = "/repo" })
+			mare.fs.stat = orig_stat
+			mare.subagent = orig_subagent
+			expect.truthy(ok_bad_cwd)
+			expect.truthy(bad_cwd_res.is_error)
+			expect.match(bad_cwd_res.content, "not an accessible directory")
 		end
 	)
 end)

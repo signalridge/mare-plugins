@@ -2059,4 +2059,41 @@ describe("hooks", function()
 		S.events["session/new"]({})
 		expect.eq(vote().decision, "deny")
 	end)
+
+	it(
+		"preserves session-only trust across same-session session/loaded (/tree navigation) and duplicate session/changed snapshots",
+		function()
+			setup("codex")
+			S.config.requireTrust = true
+			S.config.sources[1].hooks = {
+				PreToolUse = {
+					{ matcher = "*", hooks = { { command = "check", timeout = 1 } } },
+				},
+			}
+			plugin.apply(ctx, S.config)
+
+			local prompts = 0
+			S.select_fn = function()
+				prompts = prompts + 1
+				return 2 -- Trust for this session only
+			end
+			expect.eq(vote().decision, "allow")
+			expect.eq(prompts, 1)
+
+			-- Same-session /tree navigation (`session/loaded`) and duplicate `session/changed` must keep trust
+			S.select_fn = nil
+			S.events["session/loaded"]({ navigated = true })
+			expect.eq(vote().decision, "allow")
+			expect.eq(prompts, 1)
+
+			S.events["session/changed"]({ session_id = S.session_info.session_id, reason = "snapshot" })
+			expect.eq(vote().decision, "allow")
+			expect.eq(prompts, 1)
+
+			-- Switching to another session still clears session-only trust
+			S.session_info = { session_id = "sess-next", session_epoch = "ep-next", path = "/next.jsonl" }
+			S.events["session/loaded"]({})
+			expect.eq(vote().decision, "deny")
+		end
+	)
 end)

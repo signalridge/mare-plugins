@@ -681,7 +681,7 @@ return {
 				pcall(
 					ctx.agent.notify,
 					ctx.agent,
-					"This forked session does not inherit durable scheduled tasks from the source session. Tasks targeting the source session continue to target the source session; create or retarget tasks here if needed.",
+					"This forked session does not inherit durable scheduled tasks from the source session. Tasks targeting the source session continue to target the source session; create new tasks here or manage existing ones from the source session.",
 					{ wake = false }
 				)
 			end

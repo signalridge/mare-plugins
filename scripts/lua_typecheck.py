@@ -45,6 +45,8 @@ STRICT_DIAGNOSTICS = {
     "need-check-nil",
     "unbalanced-assignments",
     "luadoc-miss-symbol",
+    "undefined-global",
+    "lowercase-global",
 }
 
 LUARC_TEMPLATE = {

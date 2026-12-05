@@ -136,8 +136,13 @@ return function(ctx, cfg, registry, caps)
 					op.reason = settle_opts.reason
 				end
 			end
-			if op.reason == "session_exit" and op.exit_code == nil then
-				op.exit_code = pty_exit_code()
+			if op.reason == "session_exit" then
+				if op.exit_code == nil then
+					op.exit_code = pty_exit_code()
+				end
+				if op.signal == nil then
+					op.signal = pty_signal()
+				end
 			end
 			if op.background and not op.closing and not op.cancelled then
 				if op.error then

@@ -14,7 +14,7 @@ return {
 					type(args) == "table" and args.questions or nil
 				)
 				if not ok then
-					local msg = tostring(err):gsub("^.-:%d+:%s*", "")
+					local msg = tostring(err):gsub("^[^\r\n]-:%d+:%s*", "")
 					return { content = msg, is_error = true }
 				end
 				local lease <close> = runtime:enter(tctx and tctx.cancel)

@@ -3304,6 +3304,33 @@ describe("terminal", function()
 			expect.eq(st_exit.wait_reason, "session_exit")
 			expect.eq(st_exit.code, 42)
 
+			local sig_rec = {
+				id = "bg-sig",
+				busy = false,
+				closing = false,
+				eof = false,
+				last_output = mare.task.clock(),
+				buffer = Buffer.new(1024, 100),
+				pty = {
+					view = function()
+						return { prompt_generation = 1, tail = "" }
+					end,
+					foreground = function()
+						return { pgid = 100 }
+					end,
+					write = function() end,
+					exit_status = function()
+						return { signal = 9 }
+					end,
+				},
+			}
+			local sig_op = ops:start(sig_rec, "sleep 10\r", 200, mare.task.token(), { background = true })
+			sig_rec.eof = true
+			local st_sig = sig_op:wait({})
+			expect.eq(st_sig.wait_reason, "session_exit")
+			expect.eq(st_sig.signal, 9)
+			expect.eq(st_sig.code, nil)
+
 			-- 3. #80: Error normalization across backends:register, operation:start (busy), tool wrapper, and view
 			local b_ctx = {
 				effect = function() end,
