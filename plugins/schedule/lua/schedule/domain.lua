@@ -175,10 +175,15 @@ return function(ctx, cfg)
 				if expected_updated_at ~= nil and expected_updated_at ~= task.updated_at then
 					return false, nil, { code = "schedule_conflict", message = "Task changed; reread before saving" }
 				end
-				local target_input = request.action == "update" and patch.target or task.target
-				local destination, e = store.target(target_input or task.target)
+				local destination, e = store.target(task.target)
 				if not destination then
 					return false, nil, e
+				end
+				if request.action == "update" and patch.target ~= nil then
+					destination, e = store.target(patch.target)
+					if not destination then
+						return false, nil, e
+					end
 				end
 				if request.action == "delete" then
 					local snapshot = V.copy(task)
@@ -383,10 +388,20 @@ return function(ctx, cfg)
 		if not valid then
 			return nil, problem
 		end
+		local info = ctx.session:info()
+		if info.ephemeral or info.readonly or info.unstable or info.resume_error then
+			return V.fail("target_unavailable", "This stage can validate only the current durable writable session")
+		end
 		return store.mutate(function(data)
 			local count = 0
 			for i = #data.tasks, 1, -1 do
-				if data.tasks[i].status == "ended" then
+				local task = data.tasks[i]
+				if
+					task.status == "ended"
+					and type(task.target) == "table"
+					and task.target.kind == "session"
+					and task.target.session_id == info.session_id
+				then
 					table.remove(data.tasks, i)
 					count = count + 1
 				end
@@ -413,8 +428,9 @@ return function(ctx, cfg)
 		if not task then
 			return nil, view_err
 		end
-		if task.target.session_id ~= ctx.session:info().session_id then
-			return V.fail("target_unavailable", "The selected target is not the current runtime")
+		local destination, target_err = store.target(task.target)
+		if not destination then
+			return nil, target_err
 		end
 		if store.floor_end(task) > mare.task.now() then
 			return { id = request.id, admitted = false, delivery_floor_ends_at = assert(V.iso(store.floor_end(task))) }

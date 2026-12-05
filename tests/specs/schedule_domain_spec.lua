@@ -629,5 +629,82 @@ describe("schedule durable domain", function()
 		end
 		env.session.readonly = false
 		env.session.ephemeral = false
+
+		-- Cross-session hijack via `patch.target` is rejected without mutating the task
+		env.session.session_id = "sess-2"
+		local res_hijack, err_hijack = domain.edit(nil, nil, {
+			id = t.record.id,
+			action = "update",
+			expected_updated_at = rev,
+			patch = {
+				target = { kind = "session", session_id = "sess-2" },
+				active = false,
+				title = "Hijacked",
+			},
+		})
+		expect.falsy(res_hijack)
+		expect.eq(err_hijack and err_hijack.code, "target_unavailable")
+		local still_owned = assert(domain.view(nil, nil, { id = t.record.id }))
+		expect.eq(still_owned.record.title, "Owned task")
+		expect.eq(still_owned.status, "active")
+		expect.eq(still_owned.target.session_id, "sess-1")
+
+		-- `service.run` in readonly or ephemeral session rejects BEFORE writing any reservation
+		env.session.session_id = "sess-1"
+		local before_run_rev = mare.state.snapshot({ namespace = "schedule.tasks" }).snapshot.revision
+		for _, mode in ipairs({ { readonly = true, ephemeral = false }, { readonly = false, ephemeral = true } }) do
+			env.session.readonly = mode.readonly
+			env.session.ephemeral = mode.ephemeral
+			local run_ok, run_err = domain.run(nil, nil, { id = t.record.id })
+			expect.falsy(run_ok)
+			expect.eq(run_err and run_err.code, "target_unavailable")
+		end
+		env.session.readonly = false
+		env.session.ephemeral = false
+		expect.eq(mare.state.snapshot({ namespace = "schedule.tasks" }).snapshot.revision, before_run_rev)
+
+		-- Delete `t` before driving one-shot tasks to "ended"
+		local del_t = assert(domain.edit(nil, nil, {
+			id = t.record.id,
+			action = "delete",
+		}))
+		expect.eq(del_t.deleted, true)
+
+		-- `delete_inactive` requires durable writable current session and only deletes ended tasks owned by it
+		local ended_1 = assert(domain.create(nil, nil, {
+			title = "Ended sess-1",
+			prompt = "One",
+			timing = { kind = "after", after_seconds = 60 },
+			target = { kind = "session", session_id = "sess-1" },
+		}))
+		env.session.session_id = "sess-2"
+		local ended_2 = assert(domain.create(nil, nil, {
+			title = "Ended sess-2",
+			prompt = "Two",
+			timing = { kind = "after", after_seconds = 60 },
+			target = { kind = "session", session_id = "sess-2" },
+		}))
+		env.now = env.now + 60000
+		env.session.session_id = "sess-1"
+		expect.truthy(assert(drive()).admitted)
+		env.now = env.now + 60000
+		env.session.session_id = "sess-2"
+		expect.truthy(assert(drive()).admitted)
+		expect.eq(assert(domain.view(nil, nil, { id = ended_1.record.id })).status, "ended")
+		expect.eq(assert(domain.view(nil, nil, { id = ended_2.record.id })).status, "ended")
+
+		env.session.readonly = true
+		local di_ro, di_ro_err = domain.delete_inactive(nil, nil, {})
+		expect.falsy(di_ro)
+		expect.eq(di_ro_err and di_ro_err.code, "target_unavailable")
+		env.session.readonly = false
+
+		local di_res = assert(domain.delete_inactive(nil, nil, {}))
+		expect.eq(di_res.deleted, 1)
+		local s1_kept = assert(domain.view(nil, nil, { id = ended_1.record.id }))
+		expect.eq(s1_kept.status, "ended")
+		local s2_gone, s2_err = domain.view(nil, nil, { id = ended_2.record.id })
+		expect.falsy(s2_gone)
+		expect.eq(s2_err and s2_err.code, "schedule_not_found")
 	end)
 end)

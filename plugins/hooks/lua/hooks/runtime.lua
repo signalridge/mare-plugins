@@ -70,6 +70,13 @@ return function(ctx, commands, turn, state)
 		return tostring(id or "") .. "\0" .. tostring(gen or "")
 	end
 
+	do
+		local init_id, init_gen, init_token = session_owner(ctx)
+		if init_id ~= nil or init_gen ~= nil or init_token ~= nil then
+			current_session_key = owner_key(init_id, init_gen, init_token)
+		end
+	end
+
 	local function same_owner(expected_id, expected_gen, expected_token)
 		if disposed then
 			return false
@@ -123,10 +130,10 @@ return function(ctx, commands, turn, state)
 		local key = owner_key(cur_id, cur_gen, cur_token)
 		if current_session_key == nil then
 			current_session_key = key
-			return
+			return false
 		end
 		if current_session_key == key then
-			return
+			return false
 		end
 		current_session_key = key
 		recent_runs = {}
@@ -148,11 +155,12 @@ return function(ctx, commands, turn, state)
 			end
 		end
 		refresh_working()
+		return true
 	end
 
-	local function reset_session_state()
-		rotate_session_token()
-		if state and type(state.clear_session) == "function" then
+	local function reset_session_state(force_clear)
+		local rotated = rotate_session_token()
+		if (rotated or force_clear == true) and state and type(state.clear_session) == "function" then
 			state.clear_session()
 		end
 	end
@@ -668,8 +676,12 @@ return function(ctx, commands, turn, state)
 
 	if type(ctx.on) == "function" then
 		-- cancel the old session's async hooks and drop session-only trust before anything else reacts
-		ctx:on("session/changed", reset_session_state, { prepend = true })
-		ctx:on("session/new", reset_session_state, { prepend = true })
+		ctx:on("session/changed", function()
+			reset_session_state(false)
+		end, { prepend = true })
+		ctx:on("session/new", function()
+			reset_session_state(true)
+		end, { prepend = true })
 	end
 
 	local function ensure_async_dispatcher()
