@@ -1,5 +1,10 @@
 # todo news
 
+## 1.1.0
+
+- Add co-located official web panel (`dist/` + `mare.panel/1`) with session-scoped snapshot RPC projections.
+- Govern `todo_write` via `plan-mode` gating and align Paragraph/narrowing contracts.
+
 ## 1.0.0
 
 - Initial release of `todo` with whole-list `todo_write` checklists, diff tracking, collapsible `/todos` progress widget, `plan-mode` guard, and the `todo` service.

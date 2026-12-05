@@ -1,5 +1,9 @@
 # peers news
 
+## 1.1.0
+
+- Enforce host-session capability isolation for read-only peer views and align with strict LuaLS contracts.
+
 ## 1.0.0
 
 - Initial release of `peers` with local session discovery (`peer_list`, `/peers`), confirmed messaging (`peer_send`), and peer status inspection (`peer_status`).
