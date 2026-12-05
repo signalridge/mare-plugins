@@ -409,7 +409,7 @@ jobs:
           echo "${tools_dir}/luals/bin" >> "$GITHUB_PATH"
 
           base_url="https://github.com/signalridge/mare/releases/download/${MARE_VER}"
-          archive="mare-${MARE_VER}-x86_64-unknown-linux-gnu.tar.gz"
+          archive="mare-${MARE_VER}-x86_64-unknown-linux-musl.tar.gz"
           curl -fsSL -o "${tools_dir}/checksums.txt" "${base_url}/checksums.txt"
           curl -fsSL -o "${tools_dir}/checksums.txt.sigstore.json" "${base_url}/checksums.txt.sigstore.json"
           cert_id="https://github.com/signalridge/mare/.github/workflows/release.yaml@refs/tags/${MARE_VER}"
@@ -432,7 +432,7 @@ jobs:
           )
           tar -xzf "${tools_dir}/${archive}" -C "${tools_dir}/mare"
           rm -f "${tools_dir}/${archive}" "${tools_dir}/checksums.txt" "${tools_dir}/checksums.txt.sigstore.json"
-          mare_dir="${tools_dir}/mare/mare-${MARE_VER}-x86_64-unknown-linux-gnu"
+          mare_dir="${tools_dir}/mare/mare-${MARE_VER}-x86_64-unknown-linux-musl"
           echo "MARE_DIR=${mare_dir}" >> "$GITHUB_ENV"
           echo "MARE_BIN=${mare_dir}/mare" >> "$GITHUB_ENV"
 

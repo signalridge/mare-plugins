@@ -234,7 +234,9 @@ def check_tui():
     tty = terminal.Tty(os.environ["MARE_BIN"], ["--yolo", "--no-session", "-C", str(work)], False, env)
     try:
         tty.ready()
-        tty.pump(2, until=lambda raw: 'PreToolUse hook of type "http"' in flat(raw))
+        # Cards that do not fit wait until an older card expires, so a third startup notice may
+        # appear only after one notice lifetime (~8s).
+        tty.pump(12, until=lambda raw: 'PreToolUse hook of type "http"' in flat(raw))
         startup_screen = flat(tty.out)
         assert 'PreToolUse hook of type "http"' in startup_screen, startup_screen[-2000:]
         assert 'skipping unsupported "prompt" hook' in startup_screen, startup_screen[-2000:]
@@ -380,7 +382,7 @@ cat >"$tmp_root/rpc-script.json" <<'JSON'
   {"text":"compact2"},
   {"text":"compact3"},
   {"text":"compact4"},
-  {"text":"summary"},
+  {"text":"manual compact summary"},
   {"text":"after pre-stop"},
   {"text":"after post-stop 0"},
   {"text":"after post-stop 1"},
