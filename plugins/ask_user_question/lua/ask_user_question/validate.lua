@@ -1,8 +1,8 @@
 local M = {}
-local function text(value, limit)
+local function text(field, value, limit)
 	assert(
 		type(value) == "string" and value:match("%S") and utf8.len(value) and utf8.len(value) <= limit,
-		"invalid question text or length"
+		("%s must be a non-empty valid UTF-8 string of at most %d characters"):format(field, limit)
 	)
 end
 local function assert_array(t, min_len, max_len, msg)
@@ -21,9 +21,9 @@ function M.validate(qs)
 	local ids = {}
 	for _, q in ipairs(qs) do
 		assert(type(q) == "table", "question must be an object")
-		text(q.id, 64)
-		text(q.header, 12)
-		text(q.question, 2000)
+		text("id", q.id, 64)
+		text("header", q.header, 12)
+		text("question", q.question, 2000)
 		assert(not ids[q.id], "duplicate question id")
 		ids[q.id] = true
 		assert(q.multi_select == nil or type(q.multi_select) == "boolean", "multi_select must be boolean")
@@ -31,14 +31,14 @@ function M.validate(qs)
 		local labels, recommendations = {}, 0
 		for _, o in ipairs(q.options) do
 			assert(type(o) == "table", "option must be an object")
-			text(o.label, 120)
+			text("option.label", o.label, 120)
 			local trimmed_label = o.label:match("^%s*(.-)%s*$")
 			assert(trimmed_label:lower() ~= "other", "Other is supplied by the UI; use distinct option labels")
-			text(o.description, 1000)
+			text("option.description", o.description, 1000)
 			assert(not labels[trimmed_label], "duplicate option label")
 			labels[trimmed_label] = true
 			if o.preview ~= nil then
-				text(o.preview, 10000)
+				text("option.preview", o.preview, 10000)
 			end
 			assert(o.recommended == nil or type(o.recommended) == "boolean", "recommended must be boolean")
 			if o.recommended then

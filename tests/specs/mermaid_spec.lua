@@ -905,4 +905,21 @@ setTimeout(() => {
 		expect.eq(seen_opts[1].opts.sync, false)
 		expect.eq(seen_opts[1].opts.owner, "owner:eph-m1:ep-9")
 	end)
+
+	it("validates preferred_aspect_ratio via union schema and exposes mermaid.summary (#118, #122)", function()
+		env = H.make_env()
+		local plugin = H.plugin
+		local ar_schema = plugin.config_schema.preferred_aspect_ratio
+		expect.eq(ar_schema.type, "union")
+		expect.eq(#ar_schema.variants, 2)
+
+		local bad_cfg = H.support.default_config(plugin)
+		bad_cfg.preferred_aspect_ratio = 0.09
+		local ok, err = pcall(plugin.apply, env.ctx, bad_cfg)
+		expect.eq(ok, false)
+		expect.eq(tostring(err), "invalid preferred_aspect_ratio")
+
+		H.apply_plugin(env)
+		expect.eq(env.tools.mermaid.summary({ source = "graph TD\nA-->B", format = "png" }), "Mermaid(png: graph TD)")
+	end)
 end)

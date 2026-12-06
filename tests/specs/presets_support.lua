@@ -52,6 +52,7 @@ function M.fixture(defs, extra_cfg, opts)
 		generation = "one",
 		invalidations = 0,
 		notices = {},
+		overlays = {},
 		events = {},
 		hooks = {},
 		model = { ref = "original", id = "orig-id" },
@@ -84,6 +85,9 @@ function M.fixture(defs, extra_cfg, opts)
 	end
 	mare.ui.notify = function(text, level)
 		f.notices[#f.notices + 1] = { text = text, level = level }
+	end
+	mare.ui.overlay = function(title, node)
+		f.overlays[#f.overlays + 1] = { title = title, text = mare.json.encode(node) }
 	end
 
 	local function render_section(sec, model)

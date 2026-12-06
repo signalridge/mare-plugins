@@ -177,7 +177,7 @@ return function(result, budget, cfg, storage, llm, call)
 	end
 
 	local function explicit_budget_failure(err_msg)
-		local err_str = tostring(err_msg)
+		local err_str = require("mare_lib").clean_error(err_msg)
 		local failure_text
 		for _, cand in ipairs(FAILURE_CANDIDATES) do
 			if notice_fits(cand) then
@@ -264,7 +264,7 @@ return function(result, budget, cfg, storage, llm, call)
 
 	local function in_memory_fallback(err_msg)
 		cleanup_saved()
-		local err_str = tostring(err_msg)
+		local err_str = require("mare_lib").clean_error(err_msg)
 		local cand1 = notice_format.format_storage_error(total_text_bytes, total_images, err_str)
 		local cand2 = "[... output truncated; full output could not be saved ...]"
 		local err_notice = notice_fits(cand1) and cand1 or (notice_fits(cand2) and cand2 or nil)

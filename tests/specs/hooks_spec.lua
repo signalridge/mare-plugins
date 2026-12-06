@@ -2096,4 +2096,49 @@ describe("hooks", function()
 			expect.eq(vote().decision, "deny")
 		end
 	)
+
+	it(
+		"opens scrollable overlay for /hooks list in connected TUI and notifies warnings on rejected commands (#123, #109)",
+		function()
+			setup("codex")
+			S.config.sources[1].hooks = {
+				PreToolUse = {
+					{ matcher = "*", hooks = { { command = "check", timeout = 1 } } },
+				},
+			}
+			plugin.apply(ctx, S.config)
+
+			local orig_connected, orig_overlay, orig_mode = mare.ui.connected, mare.ui.overlay, mare.mode
+			local overlays = {}
+			mare.ui.connected = function()
+				return true
+			end
+			mare.ui.overlay = function(title, node)
+				overlays[#overlays + 1] = { title = title, text = mare.json.encode(node) }
+			end
+			local ok, err = pcall(function()
+				mare.mode = "main"
+				expect.eq(S.commands_reg.hooks.run("list").status, "completed")
+				expect.eq(#overlays, 1)
+				expect.truthy(overlays[1].title:find("Hooks", 1, true))
+				expect.truthy(overlays[1].text:find("check", 1, true))
+
+				-- Over RPC, falls back to mare.ui.notify
+				mare.mode = "rpc"
+				S.notifications = {}
+				expect.eq(S.commands_reg.hooks.run("list").status, "completed")
+				expect.eq(#overlays, 1)
+				expect.truthy(#S.notifications >= 1)
+
+				-- Rejections surface visible warning notifications (#109)
+				S.notifications = {}
+				local rej = S.commands_reg.hooks.run("toggle 99")
+				expect.eq(rej.status, "rejected")
+				expect.eq(S.notifications[#S.notifications].level, "warning")
+				expect.truthy(S.notifications[#S.notifications].text:find("unknown hook handler", 1, true))
+			end)
+			mare.ui.connected, mare.ui.overlay, mare.mode = orig_connected, orig_overlay, orig_mode
+			assert(ok, err)
+		end
+	)
 end)

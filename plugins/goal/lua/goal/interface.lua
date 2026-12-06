@@ -198,12 +198,16 @@ return function(ctx, store, runtime, policy, cfg)
 					notify(nil, store.fault)
 					return { status = "rejected", reason = store.fault }
 				end
+				local prev_stopped = runtime.stopped
 				runtime.stopped = true
 				local g, err, written = runtime.status("paused", true)
-				if g then
-					runtime.cancel()
+				if not g then
+					runtime.stopped = prev_stopped
+					notify(nil, err)
+					return
 				end
-				if g and not written then
+				runtime.cancel()
+				if not written then
 					mare.ui.notify("Goal is already paused.", "info")
 					return
 				end

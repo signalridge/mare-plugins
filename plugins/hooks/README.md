@@ -31,6 +31,7 @@ Hook files use `{ "hooks": { "PreToolUse": [{ "matcher": "^bash$", "hooks": [{ "
 ## Discovery and dialect compatibility
 
 - **Discovered paths**:
+  - `discover` family keys (`mare`, `packages`, `claude`, `codex`) act as an allow-list only when at least one is `true` (omitted keys default to `true`), while `user` and `project` act as scope filters (defaulting to `true`).
   - Mare: `<config>/hooks.json` (user) and `<workspace>/.mare/hooks.json` (project).
   - Installed packages: `<pkg>/hooks/hooks.json` (`claude-code`) and `<pkg>/hooks.json`.
   - Claude Code: `~/.claude/settings.json`, `~/.claude/settings.local.json`, `<workspace>/.claude/settings.json`, and `<workspace>/.claude/settings.local.json` (each must have a top-level `hooks` key).

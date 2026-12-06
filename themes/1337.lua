@@ -456,7 +456,7 @@ SOFTWARE.
 			<key>settings</key>
 			<dict>
 				<key>background</key>
-				<string>#ff9664</string>
+				<string>#fe5200</string>
 				<key>foreground</key>
 				<string>#F8F8F0</string>
 			</dict>
@@ -557,7 +557,7 @@ SOFTWARE.
 			<key>settings</key>
 			<dict>
 				<key>foreground</key>
-				<string>#565656</string>
+				<string>#636363</string>
 			</dict>
 		</dict>
 		<dict>

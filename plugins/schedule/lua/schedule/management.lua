@@ -9,17 +9,19 @@ return function(ctx, domain, engine)
 	end
 	local function invoke(method, args, tctx)
 		if mare.agent_id then
+			local payload = {
+				code = "subagent_session",
+				message = "Delegated agents cannot manage scheduled tasks",
+			}
 			return {
-				content = mare.json.encode({
-					code = "subagent_session",
-					message = "Delegated agents cannot manage scheduled tasks",
-				}),
+				content = mare.json.encode(payload),
+				details = payload,
 				is_error = true,
 			}
 		end
 		local opts = tctx and { cancel = tctx.cancel }
 		local result, err = call_domain(method, args, opts)
-		return { content = mare.json.encode(result or err), is_error = result == nil }
+		return { content = mare.json.encode(result or err), details = result or err, is_error = result == nil }
 	end
 	local function destination(choice)
 		return choice == "current" and { kind = "session", session_id = ctx.session:info().session_id }
@@ -33,12 +35,165 @@ return function(ctx, domain, engine)
 			required = mare.json.array(required or {}),
 		}
 	end
-	local function register(name, description, parameters, method, adapt, read)
+	local function extract_text(res, fallback)
+		if type(res) ~= "table" then
+			return fallback
+		end
+		if type(res.content) == "string" or type(res.content) == "table" then
+			local txt = require("mare_lib").tool_result_text(res)
+			if txt ~= "" then
+				return txt
+			end
+			return fallback
+		end
+		return res.content ~= nil and tostring(res.content) or fallback
+	end
+	local function decode_result(res)
+		if type(res) ~= "table" then
+			return nil
+		end
+		if type(res.details) == "table" then
+			return res.details
+		end
+		local text = extract_text(res)
+		if type(text) ~= "string" or text == "" then
+			return nil
+		end
+		local ok, decoded = pcall(mare.json.decode, text)
+		return ok and type(decoded) == "table" and decoded or nil
+	end
+	local function task_summary_text(task)
+		local rec = type(task) == "table" and type(task.record) == "table" and task.record or task
+		local title = type(rec) == "table" and (rec.title or rec.id) or "?"
+		local id = type(rec) == "table" and rec.id or nil
+		local parts = {}
+		if type(rec) == "table" and rec.kind then
+			parts[#parts + 1] = tostring(rec.kind)
+		end
+		if type(task) == "table" and task.status then
+			parts[#parts + 1] = tostring(task.status)
+		end
+		if type(rec) == "table" and rec.scheduled_at then
+			parts[#parts + 1] = "next: " .. tostring(rec.scheduled_at)
+		end
+		local prefix = (id and id ~= title) and ("[" .. tostring(id) .. "] ") or ""
+		local suffix = #parts > 0 and (" (" .. table.concat(parts, ", ") .. ")") or ""
+		return prefix .. tostring(title) .. suffix
+	end
+	local function format_list_lines(res)
+		local items = type(res) == "table" and res.items or nil
+		if type(items) ~= "table" or #items == 0 then
+			return { "No scheduled tasks." }
+		end
+		local lines = { ("Scheduled tasks (%d):"):format(#items) }
+		for _, item in ipairs(items) do
+			lines[#lines + 1] = "• " .. task_summary_text(item)
+		end
+		return lines
+	end
+	local function format_task_detail(task)
+		local rec = type(task) == "table" and type(task.record) == "table" and task.record or {}
+		local lines = {
+			"Task: " .. task_summary_text(task),
+		}
+		if rec.prompt and rec.prompt ~= "" then
+			lines[#lines + 1] = "Prompt: " .. tostring(rec.prompt)
+		end
+		if type(task.target) == "table" and task.target.kind then
+			local tdesc = tostring(task.target.kind)
+			if task.target.session_id then
+				tdesc = tdesc .. " (" .. tostring(task.target.session_id) .. ")"
+			end
+			lines[#lines + 1] = "Target: " .. tdesc
+		end
+		if type(task.delivery_history) == "table" and type(task.delivery_history.records) == "table" then
+			lines[#lines + 1] = "Delivery receipts: " .. tostring(#task.delivery_history.records)
+		end
+		if task.recovery_required then
+			lines[#lines + 1] = "Recovery required: pending reservation"
+		end
+		if task.delivery_floor_ends_at then
+			lines[#lines + 1] = "Delivery floor ends at: " .. tostring(task.delivery_floor_ends_at)
+		end
+		if task.last_error then
+			lines[#lines + 1] = "Last error: "
+				.. tostring(
+					type(task.last_error) == "table" and (task.last_error.message or task.last_error.code)
+						or task.last_error
+				)
+		end
+		lines[#lines + 1] = "Note: an inbox receipt is not execution completion."
+		return lines
+	end
+	local function format_history_text(res)
+		local records = type(res) == "table" and res.records or nil
+		local id = type(res) == "table" and res.id or "?"
+		if type(records) ~= "table" or #records == 0 then
+			return ("No delivery receipts for task %s (inbox receipt is not execution completion)."):format(
+				tostring(id)
+			)
+		end
+		local lines = {
+			("Delivery history for %s (%d shown, inbox receipt is not execution completion):"):format(
+				tostring(id),
+				#records
+			),
+		}
+		for _, r in ipairs(records) do
+			if type(r) == "table" then
+				local parts = {}
+				if r.recorded_at or r.occurred_at or r.at then
+					parts[#parts + 1] = tostring(r.recorded_at or r.occurred_at or r.at)
+				end
+				if r.outcome or r.status or r.phase then
+					parts[#parts + 1] = tostring(r.outcome or r.status or r.phase)
+				end
+				local rid = r.input_id or r.message_id
+				if rid then
+					parts[#parts + 1] = "receipt=" .. tostring(rid)
+				end
+				if r.error or r.reason then
+					parts[#parts + 1] = tostring(r.error or r.reason)
+				end
+				lines[#lines + 1] = "• " .. (#parts > 0 and table.concat(parts, " | ") or "receipt")
+			end
+		end
+		return table.concat(lines, "\n")
+	end
+	local function ui_text(text, hl)
+		if mare and mare.ui and type(mare.ui.Line) == "function" and type(mare.ui.Span) == "function" then
+			local span = mare.ui.Span(text)
+			if hl then
+				span = span:hl(hl)
+			end
+			return mare.ui.Line({ span })
+		end
+		return text
+	end
+	local function ui_lines(nodes)
+		if mare and mare.ui and type(mare.ui.Lines) == "function" then
+			return mare.ui.Lines(nodes)
+		end
+		local parts = {}
+		for i, n in ipairs(nodes) do
+			parts[i] = tostring(n)
+		end
+		return table.concat(parts, "\n")
+	end
+	local function render_json_error(res)
+		local d = decode_result(res)
+		local msg = (d and type(d.message) == "string" and d.message ~= "" and d.message)
+			or extract_text(res, "Schedule error")
+		return ui_text(tostring(msg), "MareError")
+	end
+	local function register(name, description, parameters, method, adapt, read, meta)
 		ctx.tools:register(name, {
 			description = description,
 			side_effect = read and "read" or "write",
 			idempotent = read == true,
 			parameters = parameters,
+			summary = meta and meta.summary or nil,
+			render = meta and meta.render or nil,
 			execute = function(args, tctx)
 				return invoke(method, adapt and adapt(args) or args, tctx)
 			end,
@@ -61,7 +216,30 @@ return function(ctx, domain, engine)
 				timing = { kind = "rrule", rrule = a.rrule },
 				target = destination(a.target),
 			}
-		end
+		end,
+		false,
+		{
+			summary = function(a)
+				return ("ScheduleCreate(%s)"):format(tostring(a and a.title or "?"))
+			end,
+			render = function(_, res, expanded)
+				if res and res.is_error then
+					return render_json_error(res)
+				end
+				local d = decode_result(res)
+				if not d then
+					return ui_text(extract_text(res, "Scheduled task created"))
+				end
+				if expanded then
+					local out = {}
+					for _, line in ipairs(format_task_detail(d)) do
+						out[#out + 1] = ui_text(line)
+					end
+					return ui_lines(out)
+				end
+				return ui_text("Scheduled " .. task_summary_text(d))
+			end,
+		}
 	)
 	register(
 		"schedule_list",
@@ -69,7 +247,33 @@ return function(ctx, domain, engine)
 		object({ active = { type = "boolean" }, limit = { type = "integer" }, offset = { type = "integer" } }),
 		"list",
 		nil,
-		true
+		true,
+		{
+			summary = function(a)
+				if type(a) == "table" and a.active ~= nil then
+					return ("ScheduleList(active=%s)"):format(tostring(a.active))
+				end
+				return "ScheduleList"
+			end,
+			render = function(_, res, expanded)
+				if res and res.is_error then
+					return render_json_error(res)
+				end
+				local d = decode_result(res)
+				if not d then
+					return ui_text(extract_text(res, "Schedule list"))
+				end
+				local lines = format_list_lines(d)
+				if not expanded then
+					return ui_text(lines[1])
+				end
+				local out = {}
+				for _, line in ipairs(lines) do
+					out[#out + 1] = ui_text(line)
+				end
+				return ui_lines(out)
+			end,
+		}
 	)
 	register(
 		"schedule_view",
@@ -77,7 +281,29 @@ return function(ctx, domain, engine)
 		object({ id = { type = "string" } }, { "id" }),
 		"view",
 		nil,
-		true
+		true,
+		{
+			summary = function(a)
+				return ("ScheduleView(%s)"):format(tostring(a and a.id or "?"))
+			end,
+			render = function(_, res, expanded)
+				if res and res.is_error then
+					return render_json_error(res)
+				end
+				local d = decode_result(res)
+				if not d then
+					return ui_text(extract_text(res, "Schedule view"))
+				end
+				if expanded then
+					local out = {}
+					for _, line in ipairs(format_task_detail(d)) do
+						out[#out + 1] = ui_text(line)
+					end
+					return ui_lines(out)
+				end
+				return ui_text(task_summary_text(d))
+			end,
+		}
 	)
 	register(
 		"schedule_edit",
@@ -106,7 +332,36 @@ return function(ctx, domain, engine)
 				request.patch = patch
 			end
 			return request
-		end
+		end,
+		false,
+		{
+			summary = function(a)
+				return ("ScheduleEdit(%s: %s)"):format(
+					tostring(a and a.action or "update"),
+					tostring(a and a.id or "?")
+				)
+			end,
+			render = function(_, res, expanded)
+				if res and res.is_error then
+					return render_json_error(res)
+				end
+				local d = decode_result(res)
+				if not d then
+					return ui_text(extract_text(res, "Schedule updated"))
+				end
+				if d.deleted then
+					return ui_text(("Deleted scheduled task %s"):format(tostring(d.id or "?")))
+				end
+				if expanded then
+					local out = {}
+					for _, line in ipairs(format_task_detail(d)) do
+						out[#out + 1] = ui_text(line)
+					end
+					return ui_lines(out)
+				end
+				return ui_text("Updated " .. task_summary_text(d))
+			end,
+		}
 	)
 	ctx.commands:register("schedule", {
 		description = "Durable definitions: list/view/create/edit/history/pause/resume/delete/run; JSON inputs for creation/editing",
@@ -148,40 +403,39 @@ return function(ctx, domain, engine)
 				args = decoded
 			end
 			local result, err = call_domain(method, args)
-			local function format_list(res)
-				local items = type(res) == "table" and res.items or nil
-				if type(items) ~= "table" or #items == 0 then
-					return "No scheduled tasks."
-				end
-				local lines = { "Scheduled tasks:" }
-				for _, item in ipairs(items) do
-					local rec = type(item) == "table" and type(item.record) == "table" and item.record or item
-					local title = (type(rec) == "table" and (rec.title or rec.id)) or tostring(item)
-					local id = type(rec) == "table" and rec.id or nil
-					local details = {}
-					if type(rec) == "table" and rec.kind then
-						details[#details + 1] = tostring(rec.kind)
-					end
-					if type(item) == "table" and item.status then
-						details[#details + 1] = tostring(item.status)
-					end
-					if type(rec) == "table" and rec.scheduled_at then
-						details[#details + 1] = "next: " .. tostring(rec.scheduled_at)
-					end
-					local prefix = (id and id ~= title) and ("[" .. tostring(id) .. "] ") or ""
-					local suffix = #details > 0 and (" (" .. table.concat(details, ", ") .. ")") or ""
-					lines[#lines + 1] = "• " .. prefix .. tostring(title) .. suffix
-				end
-				return table.concat(lines, "\n")
-			end
 			local msg
 			if not result then
 				msg = err.message
 			elseif action == "list" then
-				msg = format_list(result)
+				msg = table.concat(format_list_lines(result), "\n")
+			elseif action == "limits" then
+				msg = table.concat({
+					"Schedule delivery limits (inbox receipt is not execution completion):",
+					("• Minimum interval: %ss"):format(tostring(result.minimum_seconds or "?")),
+					("• New session interval: %ss"):format(tostring(result.new_session_interval_seconds or "?")),
+					("• Delivery available: %s"):format(tostring(result.delivery_available == true)),
+					("• Background targets available: %s"):format(
+						tostring(result.background_targets_available == true)
+					),
+				}, "\n")
+			elseif action == "delete-inactive" then
+				msg = ("Deleted %d inactive scheduled task(s)."):format(tonumber(result.deleted) or 0)
+			elseif action == "history" then
+				msg = format_history_text(result)
+			elseif action == "delete" or result.deleted then
+				msg = ("Deleted scheduled task %s."):format(tostring(result.id or args.id or "?"))
+			elseif action == "run" then
+				if result.admitted == false then
+					msg = ("Delivery deferred until %s (delivery floor)."):format(
+						tostring(result.delivery_floor_ends_at or "later")
+					)
+				else
+					msg = ("Triggered scheduled task %s (inbox receipt is not execution completion)."):format(
+						tostring(result.id or args.id or "?")
+					)
+				end
 			else
-				msg = "Definition/history data (inbox receipt is not execution completion):\n"
-					.. mare.json.encode(result)
+				msg = table.concat(format_task_detail(result), "\n")
 			end
 			mare.ui.notify(msg, result and "info" or "error")
 			return result and { status = "completed" } or { status = "rejected", reason = err.message }

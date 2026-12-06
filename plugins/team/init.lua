@@ -1018,9 +1018,13 @@ return {
 						end)
 					elseif trimmed == "status" then
 						local c = store.list().counts
-						local msg = ("Team: %d total (%d active, %d ready, %d blocked, %d completed)"):format(
+						local active_count = c.active ~= nil and c.active or c.in_progress
+						local stale_count = c.stale or 0
+						local stale_part = stale_count > 0 and (", %d stale"):format(stale_count) or ""
+						local msg = ("Team: %d total (%d active%s, %d ready, %d blocked, %d completed)"):format(
 							c.total,
-							c.in_progress,
+							active_count,
+							stale_part,
 							c.ready,
 							c.blocked,
 							c.completed

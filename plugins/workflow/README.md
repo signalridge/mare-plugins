@@ -76,3 +76,9 @@ mare.plugin("workflow", {
   provider = "spawn",
 })
 ```
+
+Options reference:
+
+- Activation and naming: `tool_enabled` (`false`), `tool_name` (`"workflow"`), `provider` (`"spawn"`).
+- Execution bounds: `max_result_chars` (`50000`, `1..500000`), `child_result_chars` (`12000`, `1..200000`), `child_timeout_ms` (`7200000`), `stop_grace_ms` (`3000`, `1..600000`), `max_concurrent_agents` (`0` = auto), `max_total_agents` (`1000`), `max_items_per_call` (`4096`), `sync_timeout_ms` (`5000`).
+- Inspector Web Panel (`[web]`): `panel_id = "runs"`, `slot = "inspector"`, `scope = "session"` (serves `dist/index.html` with `web-build.json`, powered by `workflows:snapshot()` and `workflows:inspect(run_id)`).

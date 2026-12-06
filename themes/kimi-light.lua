@@ -3,8 +3,8 @@ return {
 	base = "light",
 	palette = {
 		accent = "#1565c0",
-		accent2 = "#00838f",
-		add_bg = "#d8eadf",
+		accent2 = "#007c87",
+		add_bg = "#e0efe6",
 		add_word = "#b2d4bf",
 		blue = "#1565c0",
 		border = "#5f5f5f",

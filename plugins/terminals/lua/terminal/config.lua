@@ -2,7 +2,9 @@
 local M = {}
 
 function M.clean_error(err)
-	local text = (type(err) == "table" and type(err.message) == "string") and err.message or tostring(err or "")
+	local lib = require("mare_lib")
+	local text = type(lib.clean_error) == "function" and lib.clean_error(err)
+		or ((type(err) == "table" and type(err.message) == "string") and err.message or tostring(err or ""))
 	while true do
 		local prev = text
 		while text:sub(1, 15) == "runtime error: " do
@@ -11,6 +13,9 @@ function M.clean_error(err)
 		text = text:gsub("\r?\nstack traceback:.*$", "")
 		text = text:gsub("^%s*stack traceback:.*$", "")
 		local stripped = text:gsub('^%s*%[string "[^"]*"%]:%d+:%s*', "")
+		if stripped == text then
+			stripped = text:gsub("^%s*sandbox:%d*:?%s*", "")
+		end
 		if stripped == text then
 			stripped = text:gsub("^%s*@?%a:[^:\r\n]-%.lua:%d+:%s*", "")
 		end
@@ -22,6 +27,12 @@ function M.clean_error(err)
 		end
 		if stripped == text then
 			stripped = text:gsub("^%s*@?[/\\][^:\r\n]-:%d+:%s*", "")
+		end
+		if stripped == text then
+			stripped = text:gsub("^%s*@?[^:\r\n]-plugins/[^:\r\n]-:%d+:%s*", "")
+		end
+		if type(lib.clean_error) == "function" then
+			stripped = lib.clean_error(stripped)
 		end
 		text = stripped:match("^%s*(.-)%s*$") or ""
 		if text == prev or text == "" then

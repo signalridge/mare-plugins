@@ -85,8 +85,17 @@ Durable scheduled prompts stored in `mare.state` (`schedule.tasks`) plus tempora
   - `schedule_set_next_delay`: required `task_id` (`string`), `revision` (`integer`), `run_token` (`string`), `delay_ms` (`integer`, `60000..3600000`), `reason` (`string`). Adjusts the next delay of a running adaptive `/loop` task.
 - **Commands**:
   - `/schedule <list|view|create|edit|pause|resume|delete|delete-inactive|run|history|limits> [JSON|id]`
-    - Timing selectors in `/schedule create` / `edit` JSON: `kind = "after"` with `after_seconds` (`>= 1`), `kind = "every"` with `every_seconds` (`>= 60`), `at`, `daily`, `weekly`, `cron`, and `rrule`.
-  - `/loop [interval] <prompt> | list | pause|resume|stop <id>` (temporary session-scoped loop with 7-day expiry; durable `/schedule` definitions do not expire after 7 days).
+    - `/schedule create` payload: `{ title, prompt, timing, target }` (e.g. `target: { kind: "session", session_id: "..." }`); passing a top-level `kind` field is rejected.
+    - `/schedule edit` payload: `{ id, action: "update" | "delete", patch?: { title?, prompt?, timing?, target?, active? }, expected_updated_at? }`.
+    - Nested `timing` shapes:
+      - `after`: `{ kind: "after", after_seconds }` (`>= 1`)
+      - `every`: `{ kind: "every", every_seconds }` (`>= 60`)
+      - `at`: `{ kind: "at", at: "<ISO-8601>" | { date: "YYYY-MM-DD", time: "HH:MM[:SS]", time_zone } }`
+      - `daily`: `{ kind: "daily", daily: { time: "HH:MM[:SS]", time_zone } }`
+      - `weekly`: `{ kind: "weekly", weekly: { time: "HH:MM[:SS]", time_zone, weekdays: [1..7] } }` (ISO weekdays, Monday=1 .. Sunday=7)
+      - `cron`: `{ kind: "cron", cron: { expression, time_zone } }`
+      - `rrule`: `{ kind: "rrule", rrule: "DTSTART..." }`
+  - `/loop [interval] <prompt> | list | pause|resume|stop <id>` (temporary session-scoped loop with 7-day expiry; cleared across `-c` restarts/resumes and session forks, whereas durable `/schedule` definitions survive restarts and do not expire after 7 days).
 - **Service (`schedule`)**:
   - `expose = "lua"`: `create`, `submit`, `create_durable`, `edit`, `delete_inactive`, `run`
   - `expose = "both"`: `list`, `list_durable`, `view`, `history`, `delivery_limits`, `snapshot` (`access = "peer"`), plus `control`, `toggle_durable` (`access = "primary"`)
@@ -97,7 +106,7 @@ Durable scheduled prompts stored in `mare.state` (`schedule.tasks`) plus tempora
   - `new_session_interval_seconds` (`integer`, default `60`, `60..604800`): minimum recurring interval for `new` session targets.
 - **Delivery, error codes, and return shapes**:
   - `new` and `new_once` targets return `target_runtime_unavailable`; `kind = "session"` targeting a non-current or non-durable session returns `target_unavailable`. `delivery_limits()` reports `background_targets_available = false`.
-  - The Lua service `schedule:run` returns `{ id, admitted = false, delivery_floor_ends_at = ... }` if invoked inside the minimum delivery floor. When `ctx.agent:enqueue` is absent, internal delivery fails with `delivery_unavailable` and the public `schedule:run` service raises `schedule.schedule_unavailable`; if only `ctx.agent:resume_input` is missing, enqueue can still succeed and return `admitted = true`. The `/schedule run ID` slash command prints that JSON in a UI notification and returns `{ status = "completed" }` even when `admitted` is `false` (returning `{ status = "rejected", reason = ... }` on errors).
+  - The Lua service `schedule:run` returns `{ id, admitted = false, delivery_floor_ends_at = ... }` if invoked inside the minimum delivery floor. When `ctx.agent:enqueue` is absent, internal delivery fails with `delivery_unavailable` and the public `schedule:run` service raises `schedule.schedule_unavailable`; if only `ctx.agent:resume_input` is missing, enqueue can still succeed and return `admitted = true`. The `/schedule` slash command formats results as human-readable notifications and returns `{ status = "completed" }` even when `run` reports `admitted = false` (returning `{ status = "rejected", reason = ... }` on errors).
   - Both `agent/input-ready` and `agent/step-ready` are registered via `ctx.policy:voter`, and `/loop` also defers while `plan_mode` is active.
   - Saving a definition, receiving an inbox enqueue receipt, and finishing a model turn are separate stages.
 
@@ -108,12 +117,12 @@ Shared multi-agent task board with directed acyclic dependencies, exclusive owne
 - **Category**: `agent` (`provide = { "team" }`)
 - **Injects**: `tools`, `task`, `bus` (follows optional `session`, `context`, `ui`, `commands`)
 - **Tools**:
-  - `team_create`: required `title` (`string`); optional `description`, `priority` (`"low" | "medium" | "high"`, default `"medium"`), `blocked_by` (`string[]`, rejects unknown IDs, self-dependencies, and cycles), `owner` (starts `in_progress` if unblocked), `lease_ms`.
+  - `team_create`: required `title` (`string`); optional `description`, `priority` (`"low" | "medium" | "high"`, default `"medium"`), `blocked_by` (`string[]`, rejects unknown IDs, self-dependencies, and cycles), `owner` (starts `in_progress` if unblocked), `lease_ms` (`integer >= 1000`).
   - `team_list`: optional `status` (`"pending" | "in_progress" | "completed" | "cancelled"`), `owner`, `ready_only` (`boolean`), `include_completed` (`boolean`).
-  - `team_claim`: optional `id` (omit to claim highest-priority ready unassigned task), `owner` (defaults to `mare.agent_id` or `"main"`), `lease_ms`, `force` (`boolean`).
-  - `team_update`: required `id` (`string`); optional `title`, `description`, `status`, `priority`, `owner`, `add_blocked_by`, `remove_blocked_by`, `note`, `renew_lease`, `lease_ms`, `expected_revision`, `lease_token`, `force`.
+  - `team_claim`: optional `id` (omit to claim highest-priority ready unassigned task), `owner` (defaults to `mare.agent_id` or `"main"`), `lease_ms` (`integer >= 1000`), `force` (`boolean`).
+  - `team_update`: required `id` (`string`); optional `title`, `description`, `status`, `priority`, `owner`, `add_blocked_by`, `remove_blocked_by`, `note`, `renew_lease`, `lease_ms` (`integer >= 1000`), `expected_revision`, `lease_token`, `force`.
   - `team_complete`: required `id` (`string`); optional `owner`, `result`, `note`, `expected_revision`, `lease_token`, `force`. Returns `{ task, unblocked }`.
-- **Command**: `/team [status|clear|widget on|off]` (no args opens the read-only tabbed inspector on a nonempty board, or prints `Team board is empty.`)
+- **Command**: `/team [status|clear|widget on|off]` (no args opens the read-only tabbed inspector on a nonempty board, or prints `Team board is empty.`; `status` distinguishes active vs stale lease-expired tasks). Team boards are scoped to their session and are not inherited by `--fork-session`.
 - **Service (`team`)**:
   - `expose = "lua"` (`session` scope): `create`, `claim`, `update`, `complete`, `clear`
   - `expose = "both"` (`session` scope): `list`, `snapshot` (`access = "peer"`), `release_lease` (`access = "primary"`)
@@ -136,6 +145,7 @@ Whole-list task checklists with diff tracking, collapsible UI progress widget, a
   - Required: `todos` (complete array replacing any previous list; pass `[]` to clear). Each entry requires `content` (`string`) and `status` (`"pending" | "in_progress" | "completed"`).
   - Optional: `explanation` (`string`).
   - Rejects writes in child sessions (`tool_context_unavailable`), read-only sessions (`readonly_session`), or when blocked by the `plan-mode` gate while `plan_mode` is active with `enforce = true` (`todo_write` is excluded from plan mode unless `enforce = false` or listed in `allow_tools`).
+  - Checklists are scoped to the current user turn: starting a new user prompt (`turn/started` when `trigger` is neither `"continue"` nor `"notification"`) automatically clears the previous checklist (protected by a `request/ready` policy voter).
 - **Command**: `/todos [expand|collapse|toggle]`
 - **Service (`todo`, `expose = "both"`)**: `snapshot` (`session` scope, `access = "peer"`)
 - **Web Panel (`[web]`)**: `panel_id = "checklist"`, `slot = "inspector"`, `scope = "session"` (`dist/index.html`, `web-build.json`)
@@ -149,7 +159,7 @@ Deterministic Lua multi-agent workflow orchestration running inside a bounded `m
 - **Category**: `agent` (`provide = { "workflows" }`)
 - **Injects**: `tools`, `task`, `bus` (follows optional `session`, `context`, `jobs`, `commands`, `ui`, `subagent`, `tasks`)
 - **Tool**: `workflow` (or custom `tool_name`; registered unconditionally at startup so its name is reserved while disabled, with `/workflow on|off` or `tool_enabled = true` toggling availability; depth limit 1 rejects calls from child subagents)
-  - Required: `script` (`string`, Lua ending with `return <json-value>`), `meta` (`{ name, description, when_to_use?, phases? }`, where `name` is lowercase kebab-case 1..64 chars matching `^[a-z][a-z0-9-]*$` with no consecutive `--` and no trailing `-`).
+  - Required: `script` (`string`, Lua ending with `return <json-value>`), `meta` (`{ name, description, when_to_use?, phases? }`, where `name` is lowercase kebab-case 1..64 chars matching `^[a-z][a-z0-9-]*$` with no consecutive `--` and no trailing `-`, and `phases` entries take `{ title, detail?, provider?, model? }`).
   - Optional: `args` (JSON object exposed as `args`), `run_in_background` (`boolean`, requires optional `jobs` service).
   - Script globals: `agent(prompt, opts?)`, `parallel(fns)`, `pipeline(items, stage1, ...)`, `phase(title)`, `log(msg)`, `args`, `json`. `setTimeout`, `clearTimeout`, and `sleep` are hidden from scripts.
 - **Command**: `/workflow [on|off|status]` (persists `workflow_enabled` in `state.json`)
@@ -226,8 +236,8 @@ Automatic naming for writable, saved main sessions from human text messages, usi
     - `max_input_bytes` (`integer`, default `8192` bytes, min `1`)
     - `max_tokens` (`integer`, default `128` tokens, min `1`)
     - `timeout_ms` (`integer`, default `15000` ms)
-    - `max_title_bytes` (`integer`, default `320` bytes)
-    - `fallback_max_bytes` (`integer`, default `80` bytes), `fallback_max_words` (`integer`, default `8`)
+    - `max_title_bytes` (`integer`, default `320` bytes, min `1`)
+    - `fallback_max_bytes` (`integer`, default `80` bytes, min `1`; clamped at runtime to `max_title_bytes` if `max_title_bytes` is smaller), `fallback_max_words` (`integer`, default `8`)
     - `target_words` (`integer`, default `6`), `target_cjk_characters` (`integer`, default `16`)
 
 ### `time-context`
@@ -325,11 +335,12 @@ Intercepts oversized tool results via the `tool/result` waterfall, writes comple
 - **Options**:
   - `max_bytes` (`integer`, default `51200` bytes, min `512`)
   - `max_lines` (`integer`, default `2000`, min `3`)
-  - `cleanup_period_days` (`integer`, default `30`, min `1`): non-default values (`~= 30`) cannot combine with an explicit `backend`.
-  - `exclude` (`string[]`, default `{ "read", "bash", "powershell", "read_spill" }`)
-  - `backend` (`string | nil`, default `nil`): only `nil`, `""`, or `"local"` is supported; cannot combine with `root` or a non-default `cleanup_period_days`.
-  - `root` (`string | nil`, default `nil`): optional local spill directory override (cannot combine with `backend`).
-  - `max_inline_tokens` (`integer | nil`, default `nil`, min `16`)
+  - `cleanup_period_days` (`integer`, default `30`, min `1`)
+  - `exclude` (`string[]`, default `{ "read", "bash", "powershell", "read_spill" }`): replaces the default exclusion list wholesale (use `extra_exclude` to append while keeping defaults).
+  - `extra_exclude` (`string[]`, default `{}`): additional tool names excluded alongside `exclude`.
+  - `backend` (`string | nil`, default `nil`): only `nil`, `""`, or `"local"` is supported (and may be combined with `root` or `cleanup_period_days`).
+  - `root` (`string | nil`, default `nil`): optional local spill directory override.
+  - `max_inline_tokens` (`integer | nil`, default `nil`, min `64`)
 
 ### `toolbelt`
 
@@ -371,7 +382,7 @@ Runs Claude Code and Codex command hooks across 9 lifecycle event names plus Cod
 - **Injects**: `session`, `llm`, `tools`, `agent`, `commands`, `policy`
 - **Command**: `/hooks [status|list|toggle <n>|enable <n>|disable <n>|trust <n>]`
 - **Discovery and compatibility**:
-  - `discover = true` (or `{ mare, packages, claude, codex, user, project }`) searches `<config>/hooks.json`, `<ws>/.mare/hooks.json`, installed package `hooks/hooks.json` and `hooks.json`, Claude `~/.claude/settings*.json` and `<ws>/.claude/settings*.json` (requires a top-level `hooks` key), and Codex `~/.codex/hooks.json` and `<ws>/.codex/hooks.json`. Project files are skipped unless `mare.trusted == true`, and `hooks` reloads discovered project hooks on `trust/changed`.
+  - `discover = true` (or `{ mare, packages, claude, codex, user, project }`) searches `<config>/hooks.json`, `<ws>/.mare/hooks.json`, installed package `hooks/hooks.json` and `hooks.json`, Claude `~/.claude/settings*.json` and `<ws>/.claude/settings*.json` (requires a top-level `hooks` key), and Codex `~/.codex/hooks.json` and `<ws>/.codex/hooks.json`. Family keys (`mare`, `packages`, `claude`, `codex`) act as an allow-list only when at least one is `true` (omitted keys default to `true`), while `user` and `project` act as scope filters (defaulting to `true`). Project files are skipped unless `mare.trusted == true`, and `hooks` reloads discovered project hooks on `trust/changed`.
   - Codex legacy `notify` maps to `Stop`; `timeoutSec` is accepted only in `dialect = "codex"`.
   - Windows hooks can supply `commandWindows` (or `command_windows`). String commands without `args` require a shell with `argv` transport (`mare.proc.shell().transport == "argv"`).
   - Group `matcher` is ignored on `Stop` and `UserPromptSubmit`.
@@ -390,7 +401,7 @@ Automatically renders completed and streaming `mermaid` / `mmd` Markdown blocks,
 - **Category**: `ui` (`recommended.cmd = { "mmdc" }`)
 - **Injects**: `tools`, `ui`, `session`, `bus` (follows optional `commands`)
 - **Tool**: `mermaid` (required `source` 1..65536 UTF-8 bytes; optional `format` in `"auto" | "png" | "source"`, `session_id` and `generation` which must be supplied together if either is provided, `profile`)
-- **Command**: `/mermaid [view|on|off|toggle|prefs|copy [index]|zoom <50-200|in|out|reset|status>|status]`
+- **Command**: `/mermaid [view|on|off|toggle|prefs|copy [index]|zoom <50-200|in|out|reset|status>|status]` (`/mermaid zoom` is session-in-memory and resets to `100%` across `-c` restarts/resumes).
 - **Viewer keymaps** (transcript scope): `+` / `=` (`mermaid.zoom_in`), `-` (`mermaid.zoom_out`), `0` (`mermaid.zoom_reset`), `s` (`mermaid.toggle_source`), `c` (`mermaid.copy_source`), `[` (`mermaid.prev`), `]` (`mermaid.next`)
 - **Options**:
   - Executable and storage:
@@ -415,8 +426,8 @@ Discovers other running local Mare sessions and sends messages or queries status
 - **Category**: `integration`
 - **Injects**: `tools`, `commands`
 - **Tools**:
-  - `peer_list`: optional `name` (exact peer name), `cwd` (directory path prefix).
-  - `peer_send`: required `to` (`string`), `message` (`string`, UTF-8 length `< 1048576` bytes; messages of `1048576` bytes or more are rejected); optional `pid` and `started_at_ms` (must be provided together to disambiguate duplicate names), `delivery` (`"trigger_turn"` default or `"queue_only"`), `wait` (`boolean`, default `true`), `timeout_ms` (`0..3600000`).
-  - `peer_status`: required `to` (`string`); optional `pid` and `started_at_ms` (paired), `wait_idle` (`boolean`, wait for an idle transition instead of only querying status), `current_or_next` (`boolean`, default `true` when `wait_idle = true` to return immediately if already idle; set `false` to wait strictly for the next idle/exit transition), `timeout_ms` (`0..3600000`).
-- **Command**: `/peers [name|pid]`
+  - `peer_list`: optional `name` (peer name or `plugins.session.name` filter), `cwd` (directory path prefix).
+  - `peer_send`: required `to` (`string`, peer name or unique `plugins.session.name`), `message` (`string`, UTF-8 length `< 1048576` bytes; messages of `1048576` bytes or more are rejected); optional `pid` and `started_at_ms` (must be provided together to disambiguate duplicate names), `delivery` (`"trigger_turn"` default or `"queue_only"`), `wait` (`boolean`, default `true`), `timeout_ms` (`0..3600000`).
+  - `peer_status`: required `to` (`string`, peer name or unique `plugins.session.name`); optional `pid` and `started_at_ms` (paired), `wait_idle` (`boolean`, wait for an idle transition instead of only querying status), `current_or_next` (`boolean`, default `true` when `wait_idle = true` to return immediately if already idle; set `false` to wait strictly for the next idle/exit transition), `timeout_ms` (`0..3600000`).
+- **Command**: `/peers [name|pid]` (matches peer names, unique `plugins.session.name`, or PID; prompts to disambiguate multiple matches)
 - **Notes**: Sending requires receiver confirmation unless handled by a plugin on the receiver. Delivery receipts confirm enqueue/receipt, not agent turn completion.

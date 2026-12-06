@@ -60,7 +60,7 @@ return {
 			<key>settings</key>
 			<dict>
 				<key>foreground</key>
-				<string>#a0a1a7</string>
+				<string>#888991</string>
 			</dict>
 		</dict>
 		<dict>
@@ -137,7 +137,7 @@ return {
 			<key>settings</key>
 			<dict>
 				<key>foreground</key>
-				<string>#c18401</string>
+				<string>#b87e01</string>
 			</dict>
 		</dict>
 		<dict>
@@ -148,7 +148,7 @@ return {
 			<key>settings</key>
 			<dict>
 				<key>foreground</key>
-				<string>#c18401</string>
+				<string>#b87e01</string>
 			</dict>
 		</dict>
 		<dict>
@@ -192,7 +192,7 @@ return {
 			<key>settings</key>
 			<dict>
 				<key>foreground</key>
-				<string>#50a14f</string>
+				<string>#4c9a4c</string>
 			</dict>
 		</dict>
 		<dict>
@@ -203,7 +203,7 @@ return {
 			<key>settings</key>
 			<dict>
 				<key>foreground</key>
-				<string>#c18401</string>
+				<string>#b87e01</string>
 			</dict>
 		</dict>
 		<dict>
@@ -214,7 +214,7 @@ return {
 			<key>settings</key>
 			<dict>
 				<key>foreground</key>
-				<string>#c18401</string>
+				<string>#b87e01</string>
 			</dict>
 		</dict>
 		<dict>
@@ -225,7 +225,7 @@ return {
 			<key>settings</key>
 			<dict>
 				<key>foreground</key>
-				<string>#c18401</string>
+				<string>#b87e01</string>
 			</dict>
 		</dict>
 		<dict>
@@ -236,7 +236,7 @@ return {
 			<key>settings</key>
 			<dict>
 				<key>foreground</key>
-				<string>#c18401</string>
+				<string>#b87e01</string>
 			</dict>
 		</dict>
 		<dict>
@@ -258,7 +258,7 @@ return {
 			<key>settings</key>
 			<dict>
 				<key>foreground</key>
-				<string>#c18401</string>
+				<string>#b87e01</string>
 			</dict>
 		</dict>
 		<dict>
@@ -269,7 +269,7 @@ return {
 			<key>settings</key>
 			<dict>
 				<key>foreground</key>
-				<string>#c18401</string>
+				<string>#b87e01</string>
 			</dict>
 		</dict>
 		<dict>
@@ -326,7 +326,7 @@ return {
 			<key>settings</key>
 			<dict>
 				<key>foreground</key>
-				<string>#50a14f</string>
+				<string>#4c9a4c</string>
 			</dict>
 		</dict>
 		<dict>
@@ -348,7 +348,7 @@ return {
 			<key>settings</key>
 			<dict>
 				<key>foreground</key>
-				<string>#50a14f</string>
+				<string>#4c9a4c</string>
 			</dict>
 		</dict>
 		<dict>
@@ -370,7 +370,7 @@ return {
 			<key>settings</key>
 			<dict>
 				<key>foreground</key>
-				<string>#50a14f</string>
+				<string>#4c9a4c</string>
 			</dict>
 		</dict>
 		<dict>
@@ -526,7 +526,7 @@ return {
 			<key>settings</key>
 			<dict>
 				<key>foreground</key>
-				<string>#98c379</string>
+				<string>#669643</string>
 			</dict>
 		</dict>
 		<dict>
@@ -537,7 +537,7 @@ return {
 			<key>settings</key>
 			<dict>
 				<key>foreground</key>
-				<string>#e06c75</string>
+				<string>#de616b</string>
 			</dict>
 		</dict>
 		<dict>
@@ -548,7 +548,7 @@ return {
 			<key>settings</key>
 			<dict>
 				<key>foreground</key>
-				<string>#e5c07b</string>
+				<string>#b38023</string>
 			</dict>
 		</dict>
 		<dict>
@@ -559,7 +559,7 @@ return {
 			<key>settings</key>
 			<dict>
 				<key>foreground</key>
-				<string>#50a14f</string>
+				<string>#4c9a4c</string>
 			</dict>
 		</dict>
 		<dict>
@@ -570,7 +570,7 @@ return {
 			<key>settings</key>
 			<dict>
 				<key>foreground</key>
-				<string>#0997b3</string>
+				<string>#0996b2</string>
 			</dict>
 		</dict>
 		<dict>
@@ -594,7 +594,7 @@ return {
 				<key>background</key>
 				<string>#e06c75</string>
 				<key>foreground</key>
-				<string>#fafafa</string>
+				<string>#c43c35</string>
 			</dict>
 		</dict>
 		<dict>
@@ -607,7 +607,7 @@ return {
 				<key>background</key>
 				<string>#e5c07b</string>
 				<key>foreground</key>
-				<string>#fafafa</string>
+				<string>#6b6b6b</string>
 			</dict>
 		</dict>
 		<dict>
@@ -620,7 +620,7 @@ return {
 				<key>background</key>
 				<string>#e5c07b</string>
 				<key>foreground</key>
-				<string>#fafafa</string>
+				<string>#6b6b6b</string>
 			</dict>
 		</dict>
 		<dict>
@@ -633,7 +633,7 @@ return {
 				<key>background</key>
 				<string>#c678dd</string>
 				<key>foreground</key>
-				<string>#fafafa</string>
+				<string>#3e3e3e</string>
 			</dict>
 		</dict>
 	</array>
@@ -642,19 +642,19 @@ return {
 	base = "light",
 	palette = {
 		accent = "#a626a4",
-		accent2 = "#40813f",
+		accent2 = "#3d7a3c",
 		add_bg = "#e1e6de",
-		add_word = "#c9d1c2",
+		add_word = "#ced5c8",
 		blue = "#017baf",
 		border = "#909196",
 		code_bg = "#f0f0f0",
 		del_bg = "#e4e4e4",
-		del_word = "#cfcfcf",
+		del_word = "#d3d3d3",
 		dim = "#727277",
-		green = "#607b4c",
+		green = "#556c43",
 		muted = "#656569",
 		on_color = "#fafafa",
-		red = "#737373",
+		red = "#656565",
 		selection = "#ddb2dd",
 		subtle = "#909196",
 		text = "#383a42",

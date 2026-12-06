@@ -96,10 +96,12 @@ return {
 			apply = "next_op",
 		},
 		preferred_aspect_ratio = {
-			type = "number",
+			type = "union",
 			default = 0,
-			min = 0,
-			max = 10.0,
+			variants = {
+				{ type = "number", min = 0, max = 0 },
+				{ type = "number", min = 0.1, max = 10.0 },
+			},
 			desc = "Preferred aspect ratio (0 for auto, or 0.1..10.0).",
 			apply = "live",
 		},
@@ -170,11 +172,14 @@ return {
 			assert(not cfg[key]:find("%z"), "invalid " .. key)
 		end
 		assert(cfg.command ~= "" and cfg.node ~= "", "renderer commands must be nonempty")
-		assert(
-			cfg.preferred_aspect_ratio == 0
-				or (cfg.preferred_aspect_ratio >= 0.1 and cfg.preferred_aspect_ratio <= 10.0),
-			"invalid preferred_aspect_ratio"
-		)
+		if
+			not (
+				cfg.preferred_aspect_ratio == 0
+				or (cfg.preferred_aspect_ratio >= 0.1 and cfg.preferred_aspect_ratio <= 10.0)
+			)
+		then
+			error("invalid preferred_aspect_ratio", 0)
+		end
 		local mare_lib = require("mare_lib")
 		local caps_ok, caps = false, nil
 		if ctx.tools and mare_lib.callable(ctx.tools.capabilities) then

@@ -409,8 +409,9 @@ describe("presets lifecycle", function()
 		expect.truthy(tostring(err_def):find("disk full", 1, true))
 		expect.eq(fi2.command("default need_model").status, "rejected")
 		fi2.command("list")
-		expect.truthy(fi2:last().text:find("fallback_def [fallback_def] (default)", 1, true))
-		expect.falsy(fi2:last().text:find("need_model [need_model] (default)", 1, true))
+		local list_text = #fi2.overlays > 0 and fi2.overlays[#fi2.overlays].text or fi2:last().text
+		expect.truthy(list_text:find("fallback_def [fallback_def] (default)", 1, true))
+		expect.falsy(list_text:find("need_model [need_model] (default)", 1, true))
 
 		mare.state.update = function()
 			return nil, "readonly state store"
@@ -457,4 +458,42 @@ describe("presets lifecycle", function()
 		expect.eq(child.service.staged().id, "staged")
 		child.dispose()
 	end)
+
+	it(
+		"uses overlay for /preset list and inspect in connected TUI, notifies over RPC, and sanitizes broken errors (#123, #106)",
+		function()
+			local f = H.fixture({
+				alpha = { name = "Alpha", system = "ALPHA", order = 1 },
+				badfield = { name = "BF", bogus = 1, order = 2 },
+			})
+			f.connected = true
+			f.command("list")
+			expect.truthy(#f.overlays >= 1)
+			expect.truthy(f.overlays[#f.overlays].text:find("Alpha [alpha]", 1, true))
+			expect.falsy(f.overlays[#f.overlays].text:find("%.lua:%d+:"))
+
+			f.command("inspect badfield")
+			expect.truthy(#f.overlays >= 2)
+			expect.truthy(f.overlays[#f.overlays].text:find("badfield [broken]", 1, true))
+			expect.falsy(f.overlays[#f.overlays].text:find("%.lua:%d+:"))
+
+			-- /preset <id> emits concise toast rather than full preset roster
+			local overlays_before = #f.overlays
+			f.command("alpha")
+			expect.eq(#f.overlays, overlays_before)
+			expect.truthy(f:last().text:find("Preset: alpha.", 1, true))
+			expect.falsy(f:last().text:find("badfield", 1, true))
+
+			-- RPC mode falls back to mare.ui.notify even when connected() is true
+			local orig_mode = mare.mode
+			mare.mode = "rpc"
+			local ok, err = pcall(function()
+				f.command("list")
+				expect.eq(#f.overlays, overlays_before)
+				expect.truthy(f:last().text:find("Alpha [alpha]", 1, true))
+			end)
+			mare.mode = orig_mode
+			assert(ok, err)
+		end
+	)
 end)

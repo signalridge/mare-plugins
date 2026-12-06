@@ -1,6 +1,6 @@
 # mare-plugins
 
-Optional plugins and theme flavors for [mare](https://github.com/signalridge/mare) (`1.0.0`, requires Mare `>= 1.0.0`).
+Optional plugins and theme flavors for [mare](https://github.com/signalridge/mare) (`1.1.0`, requires Mare `>= 1.0.0`).
 
 [Quick start](#quick-start) · [Plugins](#plugins) · [Themes](#themes) · [Documentation](#documentation) · **English** · [简体中文](README.zh-CN.md)
 

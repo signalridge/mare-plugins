@@ -679,4 +679,114 @@ describe("peers", function()
 			expect.eq(#listed.details.peers, 2)
 		end
 	)
+
+	it(
+		"resolves unique plugins.session.name targets, rejects ambiguous names, and provides peer_list summary/render (#113, #122)",
+		function()
+			mount()
+			entries = {
+				{
+					name = "work-1111",
+					pid = mare.pid + 1,
+					cwd = "/tmp/a",
+					started_at_ms = 100,
+					status = { state = "idle" },
+					plugins = { session = { session_id = "s-a", name = "peerA" } },
+				},
+				{
+					name = "work-2222",
+					pid = mare.pid + 2,
+					cwd = "/tmp/b",
+					started_at_ms = 200,
+					status = { state = "idle" },
+					plugins = { session = { session_id = "s-b", name = "dup" } },
+				},
+				{
+					name = "work-3333",
+					pid = mare.pid + 3,
+					cwd = "/tmp/c",
+					started_at_ms = 300,
+					status = { state = "idle" },
+					plugins = { session = { session_id = "s-c", name = "dup" } },
+				},
+			}
+
+			local filtered = tools.peer_list.execute({ name = "peerA" })
+			expect.falsy(filtered.is_error)
+			expect.eq(#filtered.details.peers, 1)
+			expect.eq(filtered.details.peers[1].name, "work-1111")
+			expect.eq(tools.peer_list.summary({ name = "peerA" }), "PeerList(name=peerA)")
+			expect.truthy(tools.peer_list.render({}, filtered, true) ~= nil)
+
+			local sent_to = nil
+			mare.peers.connect = function(target)
+				sent_to = target
+				return {
+					info = function()
+						return { name = target }
+					end,
+					send = function()
+						return { message_id = "m1", status = "delivered" }
+					end,
+					status = function()
+						return { state = "idle" }
+					end,
+					close = function() end,
+				}
+			end
+
+			local send_res = tools.peer_send.execute({ to = "peerA", message = "hello peerA" }, {})
+			expect.falsy(send_res.is_error)
+			expect.eq(sent_to, "work-1111")
+
+			local st_res = tools.peer_status.execute({ to = "peerA" }, {})
+			expect.falsy(st_res.is_error)
+
+			local amb_res = tools.peer_send.execute({ to = "dup", message = "hi" }, {})
+			expect.truthy(amb_res.is_error)
+			expect.truthy(amb_res.content:find("Ambiguous session name", 1, true))
+
+			-- Disambiguating duplicate session name with pid + started_at_ms succeeds even when
+			-- remote PeerInfo reports generated instance name instead of session name (#113)
+			mare.peers.connect = function(target)
+				sent_to = target
+				local resolved_name = (type(target) == "table" and target.pid == mare.pid + 2) and "work-2222"
+					or (type(target) == "table" and target.pid == mare.pid + 1 and "work-1111")
+					or tostring(target)
+				return {
+					info = function()
+						return { name = resolved_name }
+					end,
+					send = function()
+						return { message_id = "m-dup", status = "delivered" }
+					end,
+					status = function()
+						return { state = "idle" }
+					end,
+					close = function() end,
+				}
+			end
+			local dup_send = tools.peer_send.execute(
+				{ to = "dup", pid = mare.pid + 2, started_at_ms = 200, message = "hi dup" },
+				{}
+			)
+			expect.falsy(dup_send.is_error)
+			local dup_st = tools.peer_status.execute({ to = "dup", pid = mare.pid + 2, started_at_ms = 200 }, {})
+			expect.falsy(dup_st.is_error)
+			local wrong_st = tools.peer_status.execute(
+				{ to = "wrong-name", pid = mare.pid + 2, started_at_ms = 200 },
+				{}
+			)
+			expect.truthy(wrong_st.is_error)
+			expect.truthy(wrong_st.content:find("Target name mismatch", 1, true))
+
+			-- Block-array res.content render on peer_list error and success (#122)
+			local list_err_rendered = mare.json.encode(tools.peer_list.render({}, {
+				content = { { type = "text", text = "`name` must be a string" } },
+				is_error = true,
+			}, false))
+			expect.falsy(list_err_rendered:find("table:", 1, true))
+			expect.truthy(list_err_rendered:find("`name` must be a string", 1, true))
+		end
+	)
 end)

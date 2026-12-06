@@ -499,4 +499,82 @@ describe("codemode", function()
 			expect.eq(ok, false)
 		end
 	end)
+
+	it(
+		"sanitizes sandbox and plugin paths in clean_error and distinguishes /codemode stop when idle (#106, #108)",
+		function()
+			local r1 = present({
+				status = "failed",
+				error = "runtime error: runtime error: sandbox:1: boom\nstack traceback:\n\t[C]: in ?",
+			})
+			expect.eq(r1.details.error, "boom")
+			local r2 = present({ status = "failed", error = "runtime error: sandbox: time limit exceeded" })
+			expect.eq(r2.details.error, "time limit exceeded")
+			local r3 = present({
+				status = "failed",
+				error = "runtime error: /repo/plugins/terminals:842: Terminal cwd is not an accessible directory",
+			})
+			expect.eq(r3.details.error, "Terminal cwd is not an accessible directory")
+
+			-- Real Core cells/execute.lua populates cell.content with the raw error block too (#106)
+			local raw_chain = table.concat({
+				"runtime error: runtime error: runtime error: Terminal cwd is not an accessible directory",
+				"stack traceback:",
+				"\t[C]: in global 'error'",
+				"\t.../crates/mare-plugin/preset/plugins/lua/cells/execute.lua:128: in function <execute.lua:120>",
+				"stack traceback:",
+				"\t[C]: in local 'poll'",
+				"\t__mlua_async_poll:29: in function <__mlua_async_poll:3>",
+			}, "\n")
+			local r4 = present({
+				status = "failed",
+				content = {
+					{ type = "text", text = "before error\n" },
+					{ type = "text", text = raw_chain },
+				},
+				error = raw_chain,
+				is_error = true,
+			}, 256)
+			expect.eq(r4.details.error, "Terminal cwd is not an accessible directory")
+			local all_content = mare.json.encode(r4.content)
+			local all_details = mare.json.encode(r4.details.content)
+			for _, encoded in ipairs({ all_content, all_details }) do
+				expect.truthy(encoded:find("before error", 1, true))
+				expect.truthy(encoded:find("Terminal cwd is not an accessible directory", 1, true))
+				expect.falsy(encoded:find("runtime error:", 1, true))
+				expect.falsy(encoded:find("stack traceback", 1, true))
+				expect.falsy(encoded:find("execute.lua", 1, true))
+				expect.falsy(encoded:find("__mlua_async_poll", 1, true))
+			end
+
+			local commands = {}
+			local reset_called = false
+			plugin.apply({
+				context = { section = function() end },
+				commands = {
+					register = function(_, name, def)
+						commands[name] = def
+					end,
+				},
+				tools = { register = function() end },
+				cells = {
+					list_tools = function()
+						return { data = {} }
+					end,
+					get = function()
+						return { running = 0, stored_keys = 0, retains_state = true }
+					end,
+					reset = function()
+						reset_called = true
+					end,
+				},
+				provide = function() end,
+			}, { timeout_ms = 60000 })
+
+			notifications = {}
+			commands.codemode.run("stop")
+			expect.eq(reset_called, false)
+			expect.truthy(notifications[#notifications].msg:find("No scripts running", 1, true))
+		end
+	)
 end)

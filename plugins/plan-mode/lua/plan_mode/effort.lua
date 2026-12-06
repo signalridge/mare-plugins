@@ -15,6 +15,30 @@ return function(ctx, cfg, is_active, current_view)
 	local pending_config_clear = false
 	local desired_active = nil
 	local disposed = false
+	local warned_clamps = {}
+
+	local function notify_clamped(model, target, clamped, from_config)
+		if not from_config or not target or not clamped then
+			return
+		end
+		local t = tostring(target):lower()
+		local c = tostring(clamped):lower()
+		if c == t or (t == "none" and c == "off") then
+			return
+		end
+		local ref = model and model.ref or "current model"
+		local key = ref .. "\0" .. t .. "\0" .. c
+		if warned_clamps[key] then
+			return
+		end
+		warned_clamps[key] = true
+		if mare and mare.ui and type(mare.ui.notify) == "function" then
+			mare.ui.notify(
+				("Plan effort %q is not supported by %s; clamped to %q."):format(target, ref, clamped),
+				"warning"
+			)
+		end
+	end
 
 	local function current_scope()
 		if scope_override ~= nil then
@@ -171,6 +195,7 @@ return function(ctx, cfg, is_active, current_view)
 			if scoped == nil and target ~= nil and has_effort_param then
 				local clamped = clamp(llm, model, target)
 				if clamped ~= nil then
+					notify_clamped(model, target, clamped, from_config)
 					local prev_entry = ref ~= nil and applied_config_effort[ref] or nil
 					if from_config and ref ~= nil then
 						applied_config_effort[ref] = { value = clamped, model = model }
@@ -214,6 +239,7 @@ return function(ctx, cfg, is_active, current_view)
 		then
 			local clamped = clamp(llm, model, target)
 			if clamped ~= nil then
+				notify_clamped(model, target, clamped, from_config)
 				local pre_scoped = supports_scoped(llm) and llm:scoped_effort("plan", model) or nil
 				local owns_plan_scope = supports_scoped(llm)
 					and from_config
@@ -329,6 +355,12 @@ return function(ctx, cfg, is_active, current_view)
 	end
 
 	function M.command(rest)
+		local function reject(reason)
+			if mare and mare.ui and type(mare.ui.notify) == "function" then
+				mare.ui.notify(reason, "warning")
+			end
+			return { status = "rejected", reason = reason }
+		end
 		local tokens = {}
 		for tok in tostring(rest or ""):gmatch("%S+") do
 			tokens[#tokens + 1] = tok:lower()
@@ -336,10 +368,9 @@ return function(ctx, cfg, is_active, current_view)
 		local llm = get_llm()
 		if #tokens == 0 or tokens[1] == "status" then
 			if #tokens > 1 then
-				return {
-					status = "rejected",
-					reason = "Usage: /plan effort [status|clear|scope <plan|global>|<level> [plan|global] [--session]]",
-				}
+				return reject(
+					"Usage: /plan effort [status|clear|scope <plan|global>|<level> [plan|global] [--session]]"
+				)
 			end
 			local st = M.state()
 			local target = st.scoped_effort or current_wanted() or "none"
@@ -356,10 +387,10 @@ return function(ctx, cfg, is_active, current_view)
 		if tokens[1] == "scope" then
 			local next_scope = tokens[2]
 			if #tokens ~= 2 or (next_scope ~= "plan" and next_scope ~= "global") then
-				return { status = "rejected", reason = "Plan effort scope must be 'plan' or 'global'" }
+				return reject("Plan effort scope must be 'plan' or 'global'")
 			end
 			if next_scope == "plan" and llm and not supports_scoped(llm) then
-				return { status = "rejected", reason = "Plan-scoped effort is not supported by this runtime" }
+				return reject("Plan-scoped effort is not supported by this runtime")
 			end
 			local previous = current_scope()
 			scope_override = next_scope
@@ -381,7 +412,7 @@ return function(ctx, cfg, is_active, current_view)
 		end
 		if tokens[1] == "clear" or tokens[1] == "off" or tokens[1] == "reset" then
 			if #tokens > 2 or (#tokens == 2 and not is_temp_flag(tokens[2])) then
-				return { status = "rejected", reason = "Usage: /plan effort clear [--session]" }
+				return reject("Usage: /plan effort clear [--session]")
 			end
 			local temporary = #tokens == 2
 			local model = llm and require("mare_lib").callable(llm.current) and llm:current() or nil
@@ -404,7 +435,7 @@ return function(ctx, cfg, is_active, current_view)
 			return nil
 		end
 		if #tokens > 3 then
-			return { status = "rejected", reason = "Usage: /plan effort <level> [plan|global] [--session]" }
+			return reject("Usage: /plan effort <level> [plan|global] [--session]")
 		end
 		local level = tokens[1]
 		local explicit_scope, temporary = nil, false
@@ -412,31 +443,31 @@ return function(ctx, cfg, is_active, current_view)
 			local tok = tokens[i]
 			if is_temp_flag(tok) then
 				if temporary then
-					return { status = "rejected", reason = "Usage: /plan effort <level> [plan|global] [--session]" }
+					return reject("Usage: /plan effort <level> [plan|global] [--session]")
 				end
 				temporary = true
 			elseif tok == "plan" or tok == "global" then
 				if explicit_scope ~= nil or temporary then
-					return { status = "rejected", reason = "Plan effort scope must be 'plan' or 'global'" }
+					return reject("Plan effort scope must be 'plan' or 'global'")
 				end
 				explicit_scope = tok
 			else
-				return { status = "rejected", reason = "Plan effort scope must be 'plan' or 'global'" }
+				return reject("Plan effort scope must be 'plan' or 'global'")
 			end
 		end
 		local target_scope = explicit_scope or current_scope()
 		if not llm or not require("mare_lib").callable(llm.set_effort) then
-			return { status = "rejected", reason = "LLM effort control is unavailable" }
+			return reject("LLM effort control is unavailable")
 		end
 		if target_scope == "plan" and not supports_scoped(llm) then
-			return { status = "rejected", reason = "Plan-scoped effort is not supported by this runtime" }
+			return reject("Plan-scoped effort is not supported by this runtime")
 		end
 		local model = require("mare_lib").callable(llm.current) and llm:current() or nil
 		if not model then
-			return { status = "rejected", reason = "No model selected" }
+			return reject("No model selected")
 		end
 		if not model_supports_effort(llm, model) then
-			return { status = "rejected", reason = (model.ref or "current model") .. " has no effort parameter" }
+			return reject((model.ref or "current model") .. " has no effort parameter")
 		end
 		local save = not temporary
 		local set_opts = target_scope == "plan" and { scope_name = "plan", save = save }
@@ -445,7 +476,7 @@ return function(ctx, cfg, is_active, current_view)
 		local ok, err = pcall(llm.set_effort, llm, level, set_opts)
 		internal_plan_write = internal_plan_write - 1
 		if not ok then
-			return { status = "rejected", reason = tostring(err) }
+			return reject(require("mare_lib").clean_error(err))
 		end
 		if explicit_scope ~= nil then
 			scope_override = explicit_scope

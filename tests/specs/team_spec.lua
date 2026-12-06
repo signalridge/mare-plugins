@@ -2102,4 +2102,55 @@ describe("team", function()
 		expect.truthy(ok_res)
 		expect.eq(lock_calls, 0)
 	end)
+
+	it("enforces lease_ms >= 1000 and distinguishes stale tasks in /team status (#119)", function()
+		team_plugin.apply({
+			tools = {
+				register = function(_, name, def)
+					tools[name] = def
+				end,
+			},
+			commands = {
+				register = function(_, name, def)
+					commands[name] = def
+				end,
+			},
+			context = { section = function() end, invalidate = function() end },
+			ui = { widget = function() end, invalidate = function() end },
+			session = {
+				info = function()
+					return session_info
+				end,
+				identity = function()
+					return "owner:" .. tostring(session_info.session_id) .. ":" .. tostring(session_info.session_epoch)
+				end,
+				list_records = function()
+					return { data = {} }
+				end,
+				add_record = function()
+					return { durable = true }
+				end,
+			},
+			provide = function() end,
+			on = function() end,
+			emit = function() end,
+			effect = function() end,
+		}, { default_lease_ms = 5000, release_on_agent_end = true, widget = true, shared_file = false })
+
+		local created = tools.team_create.execute({ title = "Short lease" })
+		expect.falsy(created.is_error)
+		local tid = created.details.id
+
+		local bad_claim = tools.team_claim.execute({ id = tid, lease_ms = 500 })
+		expect.truthy(bad_claim.is_error)
+		expect.truthy(bad_claim.content:find("1000", 1, true))
+
+		local ok_claim = tools.team_claim.execute({ id = tid, lease_ms = 1000 })
+		expect.falsy(ok_claim.is_error)
+
+		fake_now = fake_now + 2000
+		notices = {}
+		commands.team.run("status")
+		expect.eq(notices[#notices].msg, "Team: 1 total (0 active, 1 stale, 0 ready, 0 blocked, 0 completed)")
+	end)
 end)

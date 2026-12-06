@@ -82,9 +82,16 @@ return {
 			apply = "next_op",
 		},
 		plan_effort = {
-			type = "string",
+			type = "union",
 			default = nil,
 			nullable = true,
+			variants = {
+				{
+					type = "enum",
+					choices = { "off", "none", "minimal", "low", "medium", "high", "xhigh", "max" },
+				},
+				{ type = "boolean" },
+			},
 			desc = "Optional reasoning effort level applied while plan mode is active.",
 			apply = "live",
 		},
@@ -113,8 +120,24 @@ return {
 		if not cfg.section:find("%S") then
 			error("plan-mode section must be non-empty text")
 		end
-		if cfg.plan_effort ~= nil and cfg.plan_effort ~= false and not cfg.plan_effort:find("%S") then
-			error("plan-mode plan_effort must be a non-empty string or nil")
+		if cfg.plan_effort ~= nil and cfg.plan_effort ~= false then
+			local valid_efforts = {
+				off = true,
+				none = true,
+				minimal = true,
+				low = true,
+				medium = true,
+				high = true,
+				xhigh = true,
+				max = true,
+			}
+			local normalized = type(cfg.plan_effort) == "string" and cfg.plan_effort:match("^%s*(.-)%s*$"):lower() or ""
+			if not valid_efforts[normalized] then
+				error(
+					"plan-mode plan_effort must be one of: off, none, minimal, low, medium, high, xhigh, max, or nil",
+					0
+				)
+			end
 		end
 		if cfg.enforce ~= nil and type(cfg.enforce) ~= "boolean" then
 			error("plan-mode enforce must be a boolean")
@@ -250,6 +273,61 @@ return {
 					},
 				},
 			},
+			summary = function(args)
+				local plan = type(args) == "table" and type(args.plan) == "string" and args.plan or ""
+				local heading = plan:match("^%s*#%s+([^\r\n]+)")
+				if heading and heading ~= "" then
+					return "ExitPlanMode(" .. heading .. ")"
+				end
+				return "ExitPlanMode"
+			end,
+			render = function(args, res, expanded)
+				local function res_text(fallback)
+					if type(res) ~= "table" then
+						return fallback
+					end
+					if type(res.content) == "string" or type(res.content) == "table" then
+						local txt = require("mare_lib").tool_result_text(res)
+						return txt ~= "" and txt or fallback
+					end
+					return res.content ~= nil and tostring(res.content) or fallback
+				end
+				if res and res.is_error then
+					return mare.ui.Line({
+						mare.ui.Span(res_text("Plan review failed")):hl("MareError"),
+					})
+				end
+				local plan = type(args) == "table" and type(args.plan) == "string" and args.plan or ""
+				local heading = plan:match("^%s*#%s+([^\r\n]+)")
+				local d = type(res) == "table" and type(res.details) == "table" and res.details or nil
+				if not d then
+					local raw = res_text("")
+					if raw:sub(1, 1) == "{" then
+						local ok_dec, dec = pcall(mare.json.decode, raw)
+						if ok_dec and type(dec) == "table" then
+							d = dec
+						end
+					end
+				end
+				local label
+				if d and d.approved == true then
+					local action = d.action == "clean" and "approved (fresh session)" or "approved"
+					label = heading and ("Plan " .. action .. ": " .. heading) or ("Plan " .. action)
+				elseif d and d.approved == false then
+					local fb = type(d.feedback) == "string" and d.feedback ~= "" and (": " .. d.feedback) or ""
+					label = heading and ("Plan kept in review (" .. heading .. ")" .. fb)
+						or ("Plan kept in review" .. fb)
+				else
+					label = res_text("Plan reviewed")
+				end
+				if expanded and plan ~= "" then
+					return mare.ui.Lines({
+						mare.ui.Line({ mare.ui.Span(label):hl("MareTitle") }),
+						mare.ui.Markdown(plan),
+					})
+				end
+				return mare.ui.Line({ mare.ui.Span(label) })
+			end,
 			execute = function(args, tctx)
 				return review(args.plan, tctx.cancel, tctx.tool_call_id)
 			end,

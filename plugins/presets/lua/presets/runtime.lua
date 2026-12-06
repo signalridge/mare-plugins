@@ -93,6 +93,20 @@ local function build_typed_definition(ctx, id, value)
 	}
 end
 
+local function clean_error(err)
+	local s = require("mare_lib").clean_error(err)
+	while true do
+		local next_s = s:match("^sandbox:%d*:?%s*(.*)$")
+			or s:match("^[^:\r\n]*plugins/[^:\r\n]*:%d+:%s*(.*)$")
+			or s:match("^runtime error:%s*(.*)$")
+		if not next_s or next_s == s then
+			break
+		end
+		s = require("mare_lib").clean_error(next_s)
+	end
+	return s
+end
+
 local function init_definitions(ctx, cfg)
 	local signatures, broken, broken_lines, disposers = {}, {}, {}, {}
 	local ids = {}
@@ -117,7 +131,7 @@ local function init_definitions(ctx, cfg)
 			end
 		end
 		if not ok then
-			local key, reason = tostring(id), tostring(value)
+			local key, reason = tostring(id), clean_error(value)
 			broken[key], broken_lines[key] = reason, D.build_broken_lines(reason, raw)
 		end
 	end

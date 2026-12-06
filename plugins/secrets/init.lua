@@ -317,23 +317,43 @@ return {
 			"owner",
 			"state",
 		}
+		local function clean_error(err)
+			local lib = require("mare_lib")
+			local s = type(lib.clean_error) == "function" and lib.clean_error(err) or tostring(err)
+			while true do
+				local next_s = s:match("^sandbox:%d*:?%s*(.*)$")
+					or s:match("^[^:\r\n]*plugins/[^:\r\n]*:%d+:%s*(.*)$")
+					or s:match("^runtime error:%s*(.*)$")
+				if not next_s or next_s == s then
+					break
+				end
+				s = type(lib.clean_error) == "function" and lib.clean_error(next_s) or next_s
+			end
+			return s
+		end
+		local function check(cond, msg)
+			if not cond then
+				error(msg, 0)
+			end
+			return cond
+		end
 		local MIN_SECRET_LEN = 5
 		local function validate_secret_value(name, value)
-			assert(type(value) == "string" and value ~= "", "Secret value must be a non-empty string")
+			check(type(value) == "string" and value ~= "", "Secret value must be a non-empty string")
 			local ulen = utf8.len(value)
-			assert(ulen, "Invalid secret UTF-8")
-			assert(
+			check(ulen, "Invalid secret UTF-8")
+			check(
 				#value >= MIN_SECRET_LEN and ulen >= MIN_SECRET_LEN,
 				"Secret value must be at least " .. MIN_SECRET_LEN .. " characters"
 			)
-			assert(
+			check(
 				not value:find("[[mare-value:", 1, true) and not ("[[mare-value:"):find(value, 1, true),
 				"Secret value conflicts with projection reference syntax"
 			)
 			for _, reserved in ipairs(RESERVED_KEYS) do
-				assert(not reserved:find(value, 1, true), "Secret value conflicts with reserved protocol key")
+				check(not reserved:find(value, 1, true), "Secret value conflicts with reserved protocol key")
 			end
-			assert(
+			check(
 				not name:find(value, 1, true)
 					and not ("mare-plugin/secrets/" .. name):find(value, 1, true)
 					and mare.projection.project(name) == name,
@@ -341,9 +361,9 @@ return {
 			)
 		end
 		local function secret_name(name)
-			assert(type(name) == "string", "Invalid secret name")
+			check(type(name) == "string", "Invalid secret name")
 			name = name:match("^%s*(.-)%s*$")
-			assert(name:match("^[A-Z0-9_]+$"), "Invalid secret name")
+			check(name:match("^[A-Z0-9_]+$"), "Invalid secret name")
 			return name
 		end
 		local service = {}
@@ -351,10 +371,10 @@ return {
 		function service.register(_, _, name, value)
 			sync()
 			name = secret_name(name)
-			assert(not entries[name], "Secret name already registered; remove it before replacing")
+			check(not entries[name], "Secret name already registered; remove it before replacing")
 			validate_secret_value(name, value)
 			for known in pairs(entries) do
-				assert(not known:find(value, 1, true), "Secret names must not contain registered values")
+				check(not known:find(value, 1, true), "Secret names must not contain registered values")
 			end
 			mare.projection.project(value)
 			local lease = mare.projection.register(value)
@@ -432,7 +452,9 @@ return {
 						projected[i] = mare.projection.project(item)
 					end
 					if
-						type(mare.ui.connected) == "function"
+						mare.mode ~= "rpc"
+						and mare.mode ~= "acp"
+						and type(mare.ui.connected) == "function"
 						and mare.ui.connected()
 						and type(mare.ui.overlay) == "function"
 						and type(mare.ui.Lines) == "function"
@@ -447,8 +469,9 @@ return {
 								nodes[#nodes + 1] = mare.ui.Paragraph(item)
 							end
 						end
-						mare.ui.overlay(title, mare.ui.Lines(nodes))
-						return
+						if pcall(mare.ui.overlay, title, mare.ui.Lines(nodes)) then
+							return
+						end
 					end
 					local lines = { notify_header }
 					for _, item in ipairs(projected) do
@@ -459,7 +482,7 @@ return {
 				if (action == "add" or action == "save") and name ~= "" then
 					local ok_name, valid_name = pcall(secret_name, name)
 					if not ok_name then
-						mare.ui.notify(mare.projection.project(tostring(valid_name)), "error")
+						mare.ui.notify(mare.projection.project(clean_error(valid_name)), "error")
 						return
 					end
 					if action == "add" and entries[valid_name] then
@@ -496,7 +519,7 @@ return {
 					local operation = action == "save" and service.save or service.register
 					local ok, reference = pcall(operation, service, ctx, name, value)
 					if not ok then
-						mare.ui.notify(mare.projection.project(tostring(reference)), "error")
+						mare.ui.notify(mare.projection.project(clean_error(reference)), "error")
 						return
 					end
 					if action == "save" then
@@ -513,7 +536,7 @@ return {
 				elseif (action == "load" or action == "describe" or action == "delete") and name ~= "" then
 					local ok, result, reason = pcall(service[action], service, ctx, name)
 					if not ok or result == nil then
-						mare.ui.notify(mare.projection.project(tostring(reason or result)), "error")
+						mare.ui.notify(mare.projection.project(clean_error(reason or result)), "error")
 					elseif action == "load" then
 						mare.ui.notify(
 							"Registered " .. name .. ": " .. result .. ". Every tool use requires approval.",
@@ -534,15 +557,14 @@ return {
 				elseif action == "remove" and name ~= "" then
 					local ok, removed = pcall(service.remove, service, ctx, name)
 					if not ok then
-						mare.ui.notify(mare.projection.project(tostring(removed)), "error")
+						mare.ui.notify(mare.projection.project(clean_error(removed)), "error")
 						return
 					end
 					mare.ui.notify(removed and "Registration revoked" or "No such registration", "info")
 				elseif action == "stored" and name == "" then
 					local ok, rows = pcall(service.stored)
 					if not ok then
-						local msg = type(rows) == "table" and rows.message or tostring(rows)
-						mare.ui.notify(mare.projection.project(msg), "warning")
+						mare.ui.notify(mare.projection.project(clean_error(rows)), "warning")
 						return
 					end
 					local items = {}

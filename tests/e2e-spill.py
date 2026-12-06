@@ -945,53 +945,55 @@ with tempfile.TemporaryDirectory(prefix="mare-spill-e2e-") as temp:
         assert set(mm_root.rglob("*.txt")) == before_bad
 
         print("[e2e] 7. N11 tight token budget", flush=True)
-        # 7. N11: Strict token budget enforcement (explicit failure at tok_fail, compact fallback at tok_compact, unexpressible 10, critical T_tight)
-        tok_fail = 72 if measure_cap == "measure=yes" else 20
+        # 7. N11: Strict token budget enforcement (explicit failure at tok_fail when budget < compact notice,
+        # compact fallback at schema minimum 32 / tok_compact, unexpressible 16/10, critical T_tight)
         n11_root = root / "s"
-        before_72 = set(n11_root.rglob("*.txt")) if n11_root.exists() else set()
-        init.write_text(
-            f'mare.setup {{ model = "measured-faux/m1" }}\n'
-            f'mare.plugins.add {{ {{ "test/spill", url = "{package.as_uri()}" }} }}\n'
-            f'mare.plugin("tool-spill", {{ root = {json.dumps(str(n11_root))}, max_inline_tokens = {tok_fail} }})\n',
-            encoding="utf-8",
-        )
-        (root / "script.json").write_text(
-            json.dumps(
-                [
-                    {
-                        "tool_calls": [
-                            {"name": "spill_text_token", "arguments": {}},
-                            {"name": "spill_multimodal", "arguments": {}},
-                        ]
-                    },
-                    {"text": "72 strict budget failure"},
-                ]
-            ),
-            encoding="utf-8",
-        )
-        run(str(binary), "-C", str(work), "-p", "--session-id", "spill-72", "tight 72")
-        tokens_captured = json.loads((root / "tokens.json").read_text(encoding="utf-8"))
-        assert tokens_captured["spill_text_token"] <= tok_fail, (
-            tokens_captured["spill_text_token"],
-            tok_fail,
-        )
-        assert tokens_captured["spill_multimodal"] <= tok_fail, (
-            tokens_captured["spill_multimodal"],
-            tok_fail,
-        )
-        m72_msgs = json.loads((root / "capture.json").read_text(encoding="utf-8"))
-        m72_res = next(m for m in m72_msgs if m.get("tool_name") == "spill_text_token")
-        m72_mm_res = next(m for m in m72_msgs if m.get("tool_name") == "spill_multimodal")
-        m72_text = "".join(b["text"] for b in m72_res["content"])
-        m72_mm_text = "".join(b["text"] for b in m72_mm_res["content"])
-        assert m72_res.get("is_error") and "output exceeds inline token budget" in m72_text
-        assert m72_mm_res.get("is_error") and "output exceeds inline token budget" in m72_mm_text
-        assert "Complete tool output" not in m72_text
-        after_72 = set(n11_root.rglob("*.txt")) if n11_root.exists() else set()
-        assert after_72 == before_72, f"notice exceeding budget={tok_fail} must revoke all saved handles"
+        if measure_cap == "measure=yes":
+            tok_fail = 72
+            before_72 = set(n11_root.rglob("*.txt")) if n11_root.exists() else set()
+            init.write_text(
+                f'mare.setup {{ model = "measured-faux/m1" }}\n'
+                f'mare.plugins.add {{ {{ "test/spill", url = "{package.as_uri()}" }} }}\n'
+                f'mare.plugin("tool-spill", {{ root = {json.dumps(str(n11_root))}, max_inline_tokens = {tok_fail} }})\n',
+                encoding="utf-8",
+            )
+            (root / "script.json").write_text(
+                json.dumps(
+                    [
+                        {
+                            "tool_calls": [
+                                {"name": "spill_text_token", "arguments": {}},
+                                {"name": "spill_multimodal", "arguments": {}},
+                            ]
+                        },
+                        {"text": "72 strict budget failure"},
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            run(str(binary), "-C", str(work), "-p", "--session-id", "spill-72", "tight 72")
+            tokens_captured = json.loads((root / "tokens.json").read_text(encoding="utf-8"))
+            assert tokens_captured["spill_text_token"] <= tok_fail, (
+                tokens_captured["spill_text_token"],
+                tok_fail,
+            )
+            assert tokens_captured["spill_multimodal"] <= tok_fail, (
+                tokens_captured["spill_multimodal"],
+                tok_fail,
+            )
+            m72_msgs = json.loads((root / "capture.json").read_text(encoding="utf-8"))
+            m72_res = next(m for m in m72_msgs if m.get("tool_name") == "spill_text_token")
+            m72_mm_res = next(m for m in m72_msgs if m.get("tool_name") == "spill_multimodal")
+            m72_text = "".join(b["text"] for b in m72_res["content"])
+            m72_mm_text = "".join(b["text"] for b in m72_mm_res["content"])
+            assert m72_res.get("is_error") and "output exceeds inline token budget" in m72_text
+            assert m72_mm_res.get("is_error") and "output exceeds inline token budget" in m72_mm_text
+            assert "Complete tool output" not in m72_text
+            after_72 = set(n11_root.rglob("*.txt")) if n11_root.exists() else set()
+            assert after_72 == before_72, f"notice exceeding budget={tok_fail} must revoke all saved handles"
 
-        # Budget=90 (or 48 under fallback-tokens): rich path hint (> budget) falls back to compact read_spill notice (<= budget)
-        tok_compact = 90 if measure_cap == "measure=yes" else 48
+        # Budget=90 (or schema minimum 64 under fallback-tokens): rich path hint (> budget) falls back to compact read_spill notice (<= budget)
+        tok_compact = 90 if measure_cap == "measure=yes" else 64
         n90_root = root / "s90"
         init.write_text(
             f'mare.setup {{ model = "measured-faux/m1" }}\n'
@@ -1016,11 +1018,11 @@ with tempfile.TemporaryDirectory(prefix="mare-spill-e2e-") as temp:
         m90_text = "".join(b["text"] for b in m90_res["content"])
         assert "Complete tool output" in m90_text and "Use read_spill with offset/limit." in m90_text
 
-        # Unexpressible config max_inline_tokens=10 fails loudly instead of silently passing raw payloads
+        # Unexpressible config max_inline_tokens=16 (below schema minimum 32) fails loudly
         init.write_text(
             f'mare.setup {{ model = "measured-faux/m1" }}\n'
             f'mare.plugins.add {{ {{ "test/spill", url = "{package.as_uri()}" }} }}\n'
-            f'mare.plugin("tool-spill", {{ root = {json.dumps(str(n90_root))}, max_inline_tokens = 10 }})\n',
+            f'mare.plugin("tool-spill", {{ root = {json.dumps(str(n90_root))}, max_inline_tokens = 16 }})\n',
             encoding="utf-8",
         )
         bad_cfg = subprocess.run(

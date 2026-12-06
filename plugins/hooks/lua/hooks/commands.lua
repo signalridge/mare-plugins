@@ -69,6 +69,35 @@ local function notify(text, level)
 	end
 end
 
+local function reject(reason)
+	notify(reason, "warning")
+	return { status = "rejected", reason = reason }
+end
+
+local function show_hooks_overlay(commands, summary)
+	if
+		#commands > 0
+		and mare
+		and mare.mode ~= "rpc"
+		and mare.mode ~= "acp"
+		and mare.ui
+		and type(mare.ui.connected) == "function"
+		and mare.ui.connected()
+		and type(mare.ui.overlay) == "function"
+		and type(mare.ui.Lines) == "function"
+		and type(mare.ui.Paragraph) == "function"
+	then
+		local nodes = {}
+		for line in (summary .. "\n"):gmatch("(.-)\n") do
+			nodes[#nodes + 1] = mare.ui.Paragraph(line)
+		end
+		if pcall(mare.ui.overlay, ("Hooks (%d)"):format(#commands), mare.ui.Lines(nodes)) then
+			return
+		end
+	end
+	notify(summary, "info")
+end
+
 local function inactive_rejection(cmd)
 	return {
 		status = "rejected",
@@ -92,43 +121,44 @@ return function(ctx, commands, state, on_state_change)
 			local trimmed = (args or ""):match("^%s*(.-)%s*$")
 			if trimmed == "status" or trimmed == "list" then
 				local summary = format_status(commands, state)
-				notify(summary, "info")
+				show_hooks_overlay(commands, summary)
 				return { status = "completed", summary = summary }
 			end
 			local action, target = trimmed:match("^(%S+)%s+(.+)$")
 			if action == "toggle" or action == "enable" or action == "disable" or action == "trust" then
 				local cmd = find_command(commands, target)
 				if not cmd then
-					return { status = "rejected", reason = "unknown hook handler: " .. tostring(target) }
+					return reject("unknown hook handler: " .. tostring(target))
 				end
 				if cmd.unsupported_type then
-					return inactive_rejection(cmd)
+					local r = inactive_rejection(cmd)
+					return reject(r.reason)
 				end
 				if action == "toggle" then
 					local enabled, err = state.toggle(cmd)
 					if enabled == nil then
-						return { status = "rejected", reason = tostring(err) }
+						return reject(tostring(err))
 					end
 					notify_state_change()
 					notify("Hook " .. cmd.label .. (enabled and " enabled" or " disabled"), "info")
 				elseif action == "enable" then
 					local enabled, err = state.set_enabled(cmd, true)
 					if enabled == nil then
-						return { status = "rejected", reason = tostring(err) }
+						return reject(tostring(err))
 					end
 					notify_state_change()
 					notify("Hook " .. cmd.label .. " enabled", "info")
 				elseif action == "disable" then
 					local enabled, err = state.set_enabled(cmd, false)
 					if enabled == nil then
-						return { status = "rejected", reason = tostring(err) }
+						return reject(tostring(err))
 					end
 					notify_state_change()
 					notify("Hook " .. cmd.label .. " disabled", "info")
 				elseif action == "trust" then
 					local ok, hash_or_err = state.trust(cmd, true)
 					if not ok then
-						return { status = "rejected", reason = tostring(hash_or_err) }
+						return reject(tostring(hash_or_err))
 					end
 					notify(
 						"Hook " .. cmd.label .. " trusted (sha256:" .. tostring(hash_or_err):sub(1, 12) .. ")",
@@ -138,10 +168,7 @@ return function(ctx, commands, state, on_state_change)
 				return { status = "completed" }
 			end
 			if trimmed ~= "" then
-				return {
-					status = "rejected",
-					reason = "usage: /hooks [status|list|toggle <n>|enable <n>|disable <n>|trust <n>]",
-				}
+				return reject("usage: /hooks [status|list|toggle <n>|enable <n>|disable <n>|trust <n>]")
 			end
 			if #commands == 0 then
 				notify("No hooks configured.", "info")

@@ -73,10 +73,14 @@ local function poll_operation(cfg, caps, r, op, token, op_cancel)
 	end
 end
 
-return function(ctx, cfg, registry, caps)
+return function(ctx, cfg, registry, caps, normalize_cfg)
 	local M = {}
 	function M:start(r, text, timeout_ms, token, opts)
-		Config.validate(cfg)
+		if type(normalize_cfg) == "function" then
+			normalize_cfg(cfg)
+		else
+			Config.validate(cfg)
+		end
 		Config.ensure(not r.busy and not r.closing and not r.eof, "Terminal busy, closing or exited")
 		Config.ensure(not token:is_cancelled(), "Terminal send cancelled before write")
 		opts = opts or {}

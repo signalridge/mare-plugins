@@ -5,18 +5,18 @@ Shared multi-agent task board with directed acyclic dependencies, exclusive owne
 ## Command and UI
 
 - `/team`: open a read-only tabbed task inspector (`All`, `Ready`, `Active`, `Blocked`, `Done`) with live task previews when tasks exist, or notify `Team board is empty.` when the board is empty.
-- `/team status`: notify counts of total, active, ready, blocked, and completed tasks.
+- `/team status`: notify counts of total, active (non-stale), stale (if any), ready, blocked, and completed tasks.
 - `/team clear`: clear all tasks on the current session's board.
 - `/team widget on|off`: show or hide the compact `below-editor` summary widget.
 
-Active and pending tasks are also injected into model context via the `team:board` section.
+Active and pending tasks are also injected into model context via the `team:board` section. Team boards are tied to their session and are not inherited by `--fork-session`.
 
 ## Tools
 
-- `team_create`: required `title` (`string`); optional `description`, `priority` (`"low" | "medium" | "high"`, default `"medium"`), `blocked_by` (array of existing task IDs; rejects unknown IDs, self-dependencies, and cycles), `owner` (starts `in_progress` immediately if unblocked), and `lease_ms`.
+- `team_create`: required `title` (`string`); optional `description`, `priority` (`"low" | "medium" | "high"`, default `"medium"`), `blocked_by` (array of existing task IDs; rejects unknown IDs, self-dependencies, and cycles), `owner` (starts `in_progress` immediately if unblocked), and `lease_ms` (`integer >= 1000`).
 - `team_list`: optional `status` (`"pending" | "in_progress" | "completed" | "cancelled"`), `owner`, `ready_only` (`boolean`), and `include_completed` (`boolean`). Returns `{ tasks, counts }`.
-- `team_claim`: optional `id` (omit to claim the highest-priority ready unassigned task, breaking ties by creation sequence), `owner` (defaults to `mare.agent_id` or `"main"`), `lease_ms`, and `force` (`boolean`, overrides an active lease held by another owner).
-- `team_update`: required `id`; optional `title`, `description`, `status`, `priority`, `owner`, `add_blocked_by`, `remove_blocked_by`, `note`, `renew_lease` (`boolean`), `lease_ms`, `expected_revision` (`integer`), `lease_token` (`string`), and `force` (`boolean`).
+- `team_claim`: optional `id` (omit to claim the highest-priority ready unassigned task, breaking ties by creation sequence), `owner` (defaults to `mare.agent_id` or `"main"`), `lease_ms` (`integer >= 1000`), and `force` (`boolean`, overrides an active lease held by another owner).
+- `team_update`: required `id`; optional `title`, `description`, `status`, `priority`, `owner`, `add_blocked_by`, `remove_blocked_by`, `note`, `renew_lease` (`boolean`), `lease_ms` (`integer >= 1000`), `expected_revision` (`integer`), `lease_token` (`string`), and `force` (`boolean`).
 - `team_complete`: required `id`; optional `owner`, `result`, `note`, `expected_revision`, `lease_token`, and `force`. Marks the task `completed`, clears its lease, and returns `{ task, unblocked }`.
 
 ## Leases, concurrency, and persistence

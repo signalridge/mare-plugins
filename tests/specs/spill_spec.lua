@@ -35,7 +35,7 @@ describe("spill", function()
 		local schema = plugin.config_schema.max_inline_tokens
 		expect.eq(schema.type, "integer")
 		expect.eq(schema.nullable, true)
-		expect.eq(schema.min, 16)
+		expect.eq(schema.min, 64)
 		expect.eq(schema.max, 9007199254740991)
 	end)
 
@@ -1093,4 +1093,68 @@ describe("spill", function()
 		expect.eq(plugin.config_schema.cleanup_period_days.min, 1)
 		expect.eq(plugin.config_schema.cleanup_period_days.max, 4294967295)
 	end)
+
+	it(
+		"supports extra_exclude alongside defaults and allows backend='local' with cleanup_period_days (#107)",
+		function()
+			local storage = make_storage()
+			local llm = make_llm({})
+			local ctx, handlers = make_ctx(storage, llm)
+			plugin.apply(ctx, {
+				max_bytes = 64,
+				max_lines = 2,
+				cleanup_period_days = 7,
+				backend = "local",
+				exclude = { "read", "bash", "powershell", "read_spill" },
+				extra_exclude = { "custom_keep" },
+			})
+			local big = string.rep("x\n", 100)
+			local kept_bash = handlers["tool/result"]({ content = big }, { name = "bash" }, { session_id = "s1" })
+			expect.eq(kept_bash.content, big)
+			local kept_custom = handlers["tool/result"](
+				{ content = big },
+				{ name = "custom_keep" },
+				{ session_id = "s1" }
+			)
+			expect.eq(kept_custom.content, big)
+			local spilled_other = handlers["tool/result"]({ content = big }, { name = "grep" }, { session_id = "s1" })
+			expect.truthy(spilled_other.truncated)
+
+			-- Schema minimum (64 tokens) safely accommodates 40-char tool names (#107)
+			local min_ctx, min_handlers = make_ctx(storage, llm)
+			plugin.apply(min_ctx, {
+				max_bytes = 51200,
+				max_lines = 2000,
+				max_inline_tokens = 64,
+				cleanup_period_days = 30,
+				exclude = {},
+			})
+			local long_tool_out = min_handlers["tool/result"](
+				{ content = string.rep("Z", 1200) },
+				{ name = "mcp__playwright_browser__browser_snapsho" },
+				{ session_id = string.rep("a", 64), tool_call_id = "c-long", max_bytes = 51200, max_lines = 2000 }
+			)
+			expect.falsy(long_tool_out.is_error)
+			expect.truthy(long_tool_out.truncated)
+			expect.truthy(long_tool_out.details and long_tool_out.details.spill and long_tool_out.details.spill.handle)
+
+			-- explicit_budget_failure sanitizes details.spill_error (#106)
+			local tiny_ctx, tiny_handlers = make_ctx(storage, llm)
+			plugin.apply(tiny_ctx, {
+				max_bytes = 51200,
+				max_lines = 2000,
+				max_inline_tokens = 12,
+				cleanup_period_days = 30,
+				exclude = {},
+			})
+			local tiny_err = tiny_handlers["tool/result"](
+				{ content = string.rep("Z", 1200) },
+				{ name = "mcp__playwright_browser__browser_snapsho" },
+				{ session_id = string.rep("a", 64), tool_call_id = "c-tiny", max_bytes = 51200, max_lines = 2000 }
+			)
+			expect.eq(tiny_err.is_error, true)
+			expect.truthy(tiny_err.details and tiny_err.details.spill_error)
+			expect.falsy(tiny_err.details.spill_error:find("%.lua:%d+:"))
+		end
+	)
 end)

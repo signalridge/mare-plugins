@@ -210,7 +210,6 @@ return {
 		},
 	},
 	apply = function(ctx, cfg)
-		assert(cfg.fallback_max_bytes <= cfg.max_title_bytes, "fallback_max_bytes exceeds max_title_bytes")
 		assert(
 			(cfg.provider == nil and cfg.model == nil)
 				or (
@@ -221,6 +220,19 @@ return {
 				),
 			"provider and model must both be nonempty or both omitted"
 		)
-		require("session_title.runtime")(ctx, cfg)
+		local runtime_cfg = cfg
+		if cfg.fallback_max_bytes > cfg.max_title_bytes then
+			mare.log(
+				"warn",
+				("session-title: fallback_max_bytes (%d) exceeds max_title_bytes (%d); clamping fallback_max_bytes to %d"):format(
+					cfg.fallback_max_bytes,
+					cfg.max_title_bytes,
+					cfg.max_title_bytes
+				)
+			)
+			runtime_cfg = table.copy(cfg)
+			runtime_cfg.fallback_max_bytes = cfg.max_title_bytes
+		end
+		require("session_title.runtime")(ctx, runtime_cfg)
 	end,
 }

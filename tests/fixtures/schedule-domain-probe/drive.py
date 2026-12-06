@@ -90,7 +90,7 @@ try:
     target=model["target"]["session_id"]
     command("view",model["record"]["id"])
     command("history",model["record"]["id"])
-    assert "MODEL_SAVED" in ui() and '"records":[]' in ui(),ui()
+    assert "MODEL_SAVED" in ui() and "No delivery receipts" in ui(),ui()
     rpc("commands.run",{"line":"/domain-checks"})
     assert "DOMAIN_LIFETIME_CHECKS_PASSED" in ui(),ui()
     now=dt.datetime.now(dt.timezone.utc)

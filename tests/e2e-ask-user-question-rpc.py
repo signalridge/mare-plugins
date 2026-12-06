@@ -332,8 +332,8 @@ assert not results(resumed_messages), resumed_messages
 def assert_fresh_q1(params):
     assert params.get("tab", 0) == 0 and params.get("tabs"), params
     labels = [item["label"] for item in params["tabs"][0]["items"]]
-    assert any(label.startswith("[ ] Alpha") for label in labels), labels
-    assert any(label.startswith("[ ] Beta") for label in labels), labels
+    assert any(label.startswith("Alpha") and not label.startswith("[") for label in labels), labels
+    assert any(label.startswith("Beta") and not label.startswith("[") for label in labels), labels
 
 def assert_fresh_q2(params):
     assert params.get("tab") == 1 and params.get("tabs"), params

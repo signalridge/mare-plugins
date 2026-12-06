@@ -60,7 +60,7 @@ return {
 			<key>settings</key>
 			<dict>
 				<key>foreground</key>
-				<string>#5c6370</string>
+				<string>#666e7c</string>
 			</dict>
 		</dict>
 		<dict>
@@ -592,7 +592,7 @@ return {
 			<key>settings</key>
 			<dict>
 				<key>background</key>
-				<string>#e06c75</string>
+				<string>#d94d58</string>
 				<key>foreground</key>
 				<string>#dcdfe4</string>
 			</dict>
@@ -605,7 +605,7 @@ return {
 			<key>settings</key>
 			<dict>
 				<key>background</key>
-				<string>#e5c07b</string>
+				<string>#a37520</string>
 				<key>foreground</key>
 				<string>#dcdfe4</string>
 			</dict>
@@ -618,7 +618,7 @@ return {
 			<key>settings</key>
 			<dict>
 				<key>background</key>
-				<string>#e5c07b</string>
+				<string>#a37520</string>
 				<key>foreground</key>
 				<string>#dcdfe4</string>
 			</dict>
@@ -631,7 +631,7 @@ return {
 			<key>settings</key>
 			<dict>
 				<key>background</key>
-				<string>#c678dd</string>
+				<string>#b652d4</string>
 				<key>foreground</key>
 				<string>#dcdfe4</string>
 			</dict>
@@ -649,7 +649,7 @@ return {
 		border = "#707681",
 		code_bg = "#20232a",
 		del_bg = "#454950",
-		del_word = "#62656c",
+		del_word = "#5f626a",
 		dim = "#8f939c",
 		green = "#98c379",
 		muted = "#b6b9bf",
