@@ -58,14 +58,27 @@ return function(ctx, scheduler)
 				notify(#lines > 0 and table.concat(lines, "\n") or "No scheduled prompts")
 				return
 			end
-			local action, id = args:match("^(%a+)%s+(%d+)$")
+			local action, id = args:match("^(%S+)%s+(.+)$")
 			if action == "stop" or action == "pause" or action == "resume" then
+				if not id:match("^%d+$") then
+					notify("Invalid loop ID '" .. id .. "'. Usage: /loop pause|resume|stop <id>", "error")
+					return
+				end
 				local ok, message = scheduler.control(nil, nil, action, id)
 				notify(message, ok and "info" or "error")
 				return
 			end
 			if args == "" or args == "stop" or args == "pause" or args == "resume" then
 				notify("Usage: /loop [interval] <prompt> | list | pause|resume|stop <id>", "warning")
+				return
+			end
+			if not args:find("%s") and (args:match("^%d") or args:match("^[-+]%d")) then
+				local parsed, perr = policy.interval(args)
+				if not parsed then
+					notify(tostring(perr) .. "; missing prompt. Usage: /loop [interval] <prompt>", "error")
+				else
+					notify("Missing prompt. Usage: /loop [interval] <prompt>", "warning")
+				end
 				return
 			end
 			local first, rest = args:match("^(%S+)%s+(.+)$")

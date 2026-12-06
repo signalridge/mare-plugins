@@ -159,7 +159,6 @@ Deterministic Lua multi-agent workflow orchestration running inside a bounded `m
 - **Options**:
   - Activation and naming: `tool_enabled` (`boolean`, default `false`), `tool_name` (`string`, default `"workflow"`), `provider` (`string`, default `"spawn"`).
   - Execution limits: `max_result_chars` (`50000`), `child_result_chars` (`12000`), `child_timeout_ms` (`7200000` ms), `stop_grace_ms` (`3000` ms, `1..600000`), `max_concurrent_agents` (`0` = auto `min(16, max(1, cpus - 2))`, override via `MARE_WORKFLOW_CPUS`), `max_total_agents` (`1000`), `max_items_per_call` (`4096`), `sync_timeout_ms` (`5000` ms).
-  - Progress panel (`panel`): `layout` (`"grid" | "list"`, default `"grid"`), `max_height` (`0.33`, `0.05..1.0`), `cell_width` (`30`, min `12`), `bar` (`"braille" | "block" | "ascii"`, default `"braille"`), `collapse_done` (`true`).
 
 ---
 

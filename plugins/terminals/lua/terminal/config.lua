@@ -17,6 +17,12 @@ function M.clean_error(err)
 		if stripped == text then
 			stripped = text:gsub("^%s*@?[^:\r\n]-%.lua:%d+:%s*", "")
 		end
+		if stripped == text then
+			stripped = text:gsub("^%s*@?%a:[^:\r\n]-:%d+:%s*", "")
+		end
+		if stripped == text then
+			stripped = text:gsub("^%s*@?[/\\][^:\r\n]-:%d+:%s*", "")
+		end
 		text = stripped:match("^%s*(.-)%s*$") or ""
 		if text == prev or text == "" then
 			break
@@ -30,6 +36,77 @@ function M.ensure(cond, msg)
 		error(msg or "assertion failed", 0)
 	end
 	return cond
+end
+
+function M.normalize(cfg)
+	local warnings = {}
+	if cfg.rows * cfg.cols > 200000 then
+		warnings[#warnings + 1] = string.format(
+			"terminals: rows*cols (%d*%d=%d) exceeds 200000 cell budget; falling back to 40x160",
+			cfg.rows,
+			cfg.cols,
+			cfg.rows * cfg.cols
+		)
+		cfg.rows = 40
+		cfg.cols = 160
+	end
+	if cfg.read_max_bytes > cfg.buffer_bytes then
+		local clamped = math.min(cfg.buffer_bytes, 256 * 1024)
+		warnings[#warnings + 1] = string.format(
+			"terminals: read_max_bytes (%d) exceeds buffer_bytes (%d); clamping read_max_bytes to %d",
+			cfg.read_max_bytes,
+			cfg.buffer_bytes,
+			clamped
+		)
+		cfg.read_max_bytes = clamped
+	end
+	if cfg.handoff_grace_ms ~= 0 and cfg.handoff_grace_ms < cfg.poll_interval_ms then
+		warnings[#warnings + 1] = string.format(
+			"terminals: handoff_grace_ms (%d) must be 0 or >= poll_interval_ms (%d); adjusting handoff_grace_ms to %d",
+			cfg.handoff_grace_ms,
+			cfg.poll_interval_ms,
+			cfg.poll_interval_ms
+		)
+		cfg.handoff_grace_ms = cfg.poll_interval_ms
+	end
+	if cfg.prompt_tail_grace_ms ~= 0 and cfg.prompt_tail_grace_ms < cfg.poll_interval_ms then
+		warnings[#warnings + 1] = string.format(
+			"terminals: prompt_tail_grace_ms (%d) must be 0 or >= poll_interval_ms (%d); adjusting prompt_tail_grace_ms to %d",
+			cfg.prompt_tail_grace_ms,
+			cfg.poll_interval_ms,
+			cfg.poll_interval_ms
+		)
+		cfg.prompt_tail_grace_ms = cfg.poll_interval_ms
+	end
+	local count = 0
+	local valid_args = type(cfg.shell_args) == "table"
+	if valid_args then
+		for i, arg in pairs(cfg.shell_args) do
+			count = count + 1
+			if
+				math.type(i) ~= "integer"
+				or i < 1
+				or i > #cfg.shell_args
+				or type(arg) ~= "string"
+				or arg:find("\0", 1, true) ~= nil
+			then
+				valid_args = false
+				break
+			end
+		end
+		if count ~= #cfg.shell_args then
+			valid_args = false
+		end
+	end
+	if not valid_args then
+		warnings[#warnings + 1] = "terminals: invalid shell_args; falling back to {}"
+		cfg.shell_args = {}
+	end
+	if cfg.shell ~= nil and (type(cfg.shell) ~= "string" or cfg.shell == "" or cfg.shell:find("\0", 1, true) ~= nil) then
+		warnings[#warnings + 1] = "terminals: invalid shell option; falling back to default shell"
+		cfg.shell = nil
+	end
+	return warnings
 end
 
 function M.validate(cfg)
@@ -152,6 +229,41 @@ function M.same_argv(a, b)
 	return true
 end
 
+local NON_BASH_SHELLS = {
+	sh = true,
+	dash = true,
+	ash = true,
+	busybox = true,
+	ksh = true,
+	mksh = true,
+	pdksh = true,
+	zsh = true,
+	fish = true,
+	csh = true,
+	tcsh = true,
+}
+
+function M.is_bash_executable(path)
+	if type(path) ~= "string" or path == "" then
+		return true
+	end
+	local base = (path:match("([^/\\]+)$") or path):lower():gsub("%.exe$", "")
+	return not NON_BASH_SHELLS[base]
+end
+
+function M.has_prompt_tail(pty, view, cols)
+	if type(view) == "table" and type(view.tail) == "string" and view.tail:sub(-6) == "mare> " then
+		return true
+	end
+	if type(cols) == "number" and cols < 8 and pty and type(pty.page) == "function" then
+		local ok_page, page = pcall(pty.page, pty, { offset = 0, count = 8, max_bytes = 256 })
+		if ok_page and type(page) == "table" and type(page.text) == "string" then
+			return page.text:gsub("\r?\n", ""):sub(-6) == "mare> "
+		end
+	end
+	return false
+end
+
 function M.shell(cfg)
 	local path = resolve_shell_path(cfg)
 	assert(path, "Terminal shell executable unavailable")
@@ -160,7 +272,13 @@ function M.shell(cfg)
 		args[i] = arg
 	end
 	if #args == 0 then
-		args = cfg.shell_dialect == "pwsh" and { "-NoLogo", "-NoProfile" } or { "--noprofile", "--norc", "-i" }
+		if cfg.shell_dialect == "pwsh" then
+			args = { "-NoLogo", "-NoProfile" }
+		elseif M.is_bash_executable(path) then
+			args = { "--noprofile", "--norc", "-i" }
+		else
+			args = { "-i" }
+		end
 	end
 	return path, args
 end

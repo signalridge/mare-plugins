@@ -2249,6 +2249,113 @@ describe("@mare-web/panel-sdk and official web panels", () => {
       dom.restore();
     }
   });
+
+  test("terminals panel shows 1-based tail line range, paginates older/newer/latest lines, and wraps session rows at narrow widths (#131, #132)", async () => {
+    const dom = installMockDom();
+    const controller = new AbortController();
+    const inspectCalls: Array<{ offset: number; count: number }> = [];
+
+    const mockCtx: MarePanelContext = {
+      binding: {
+        scope: "session",
+        plugin: "terminals",
+        panel_id: "sessions",
+        instance_id: "inst-term-paging",
+        mount_generation: "1",
+      },
+      methods: ["terminals.snapshot", "terminals.inspect", "terminals.signal"],
+      theme: null,
+      signal: controller.signal,
+      async call<T>(method: string, params?: unknown): Promise<T> {
+        if (method === "terminals.snapshot") {
+          return {
+            backends: ["bash"],
+            max_sessions: 4,
+            sessions: [
+              {
+                session_id: "0123456789abcdef0123456789abcdef",
+                name: "long-session",
+                type: "bash",
+                pid: 4242,
+                status: "running",
+                command_exit_code: 0,
+                screen: "LINE_305",
+              },
+            ],
+          } as T;
+        }
+        const p = (params ?? {}) as { offset?: number; count?: number };
+        const offset = p.offset ?? 0;
+        const count = p.count ?? 150;
+        inspectCalls.push({ offset, count });
+        const total = 306;
+        const end = Math.max(0, total - offset);
+        const start = Math.max(0, end - count);
+        const returned = end - start;
+        const lines: string[] = [];
+        for (let i = start + 1; i <= end; i++) {
+          lines.push(`LINE_${String(i).padStart(3, "0")}`);
+        }
+        return {
+          session_id: "0123456789abcdef0123456789abcdef",
+          status: "running",
+          text: lines.join("\n"),
+          total_lines: total,
+          line_begin: offset,
+          line_end: offset + returned,
+          truncated: false,
+        } as T;
+      },
+      onThemeChange: () => () => {},
+      releaseFocus() {},
+    };
+
+    try {
+      const cleanup = await mountTerminalsPanel(mockCtx);
+      try {
+        await new Promise((r) => setTimeout(r, 20));
+        expect(inspectCalls[0]).toEqual({ offset: 0, count: 150 });
+        const initialText = dom.walkNodes().map(dom.textOf).join("\n");
+        expect(initialText).toContain("lines 157..306 of 306 (newest)");
+        expect(initialText).not.toContain("lines 0..150");
+
+        // #132: session card metadata/Inspect row includes row-wrap class
+        const inspectBtn = dom.walkNodes().find((n) => n.tagName === "button" && n.textContent === "Inspecting");
+        expect(inspectBtn).toBeDefined();
+        expect(inspectBtn!.parentNode!.className).toContain("row-wrap");
+
+        // #131: click Older -> requests offset 150 and updates range to 7..156
+        const olderBtn = dom.walkNodes().find((n) => n.tagName === "button" && n.textContent === "Older");
+        expect(olderBtn).toBeDefined();
+        expect(Boolean(olderBtn!.disabled)).toBe(false);
+        olderBtn!.click();
+        await new Promise((r) => setTimeout(r, 20));
+        expect(inspectCalls[inspectCalls.length - 1]).toEqual({ offset: 150, count: 150 });
+        const olderText = dom.walkNodes().map(dom.textOf).join("\n");
+        expect(olderText).toContain("lines 7..156 of 306");
+        expect(olderText).toContain("LINE_007");
+
+        // Refresh preserves current offset (150) rather than snapping back to newest
+        const refreshBtn = dom.walkNodes().find((n) => n.tagName === "button" && n.textContent === "Refresh");
+        refreshBtn!.click();
+        await new Promise((r) => setTimeout(r, 20));
+        expect(inspectCalls[inspectCalls.length - 1]).toEqual({ offset: 150, count: 150 });
+
+        // Click Latest -> returns to offset 0
+        const latestBtn = dom.walkNodes().find((n) => n.tagName === "button" && n.textContent === "Latest");
+        expect(Boolean(latestBtn!.disabled)).toBe(false);
+        latestBtn!.click();
+        await new Promise((r) => setTimeout(r, 20));
+        expect(inspectCalls[inspectCalls.length - 1]).toEqual({ offset: 0, count: 150 });
+        expect(dom.walkNodes().map(dom.textOf).join("\n")).toContain("lines 157..306 of 306 (newest)");
+      } finally {
+        controller.abort();
+        cleanup();
+      }
+    } finally {
+      dom.restore();
+    }
+  });
 });
 
 interface MockNode {

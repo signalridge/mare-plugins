@@ -140,7 +140,7 @@ cat >"$tmp_root/script.json" <<'JSON'
 [{"tool_calls":[{"name":"hooks_probe","arguments":{"value":"actual"}}]},{"text":"done"}]
 JSON
 export MARE_FAUX_SCRIPT="$tmp_root/script.json"
-export PARITY_LOG="$tmp_root/work/parity.jsonl"
+export PARITY_LOG="$tmp_root/work/plugin-root/parity.jsonl"
 export HOOK_MODE="allow"
 
 # 1. PermissionRequest allow + placeholder substitution + SessionEnd + warnings
@@ -225,7 +225,7 @@ def flat(raw):
     text = re.sub(r"[│╭╮╰╯─]+", " ", terminal.plain(raw))
     return " ".join(text.split())
 
-work = pathlib.Path(os.environ["PARITY_LOG"]).parent
+work = pathlib.Path(os.environ["PARITY_LOG"]).parent.parent
 env = {k: v for k, v in os.environ.items() if k != "TERM"}
 env["MARE_NO_TERM_PROBE"] = "1"
 
@@ -1166,7 +1166,7 @@ LUA
 "$mare_bin" -C "$tmp_root/discover-work" trust
 
 # Untrusted project dir skips project .mare hooks
-export PARITY_LOG="$tmp_root/untrusted.jsonl"
+export PARITY_LOG="$tmp_root/untrusted-work/untrusted.jsonl"
 rm -f "$PARITY_LOG"
 "$mare_bin" -C "$tmp_root/untrusted-work" --yolo -p --no-session --json 'untrusted discover check' >"$tmp_root/untrusted-out.jsonl"
 rg -q '"start"' "$PARITY_LOG" # the user layer did run
@@ -1240,7 +1240,7 @@ PY
 cat >"$MARE_HOME/config/hooks.json" <<JSON
 {"hooks":{"SessionStart":[{"matcher":"startup|resume","hooks":[{"type":"command","command":"python3 '$host_tmp_root/work/spill_start.py'"}]}]}}
 JSON
-export PARITY_LOG="$tmp_root/spill-start.jsonl"
+export PARITY_LOG="$tmp_root/discover-work/spill-start.jsonl"
 rm -f "$PARITY_LOG"
 python3 - <<'PY'
 import importlib.util, os, pathlib

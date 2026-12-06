@@ -7,6 +7,7 @@ return function(ctx, cfg, store)
 		floor_end = store.floor_end,
 		drain_notices = store.drain_notices,
 		revision = store.revision,
+		sync_external = store.sync_external,
 	}
 
 	local function is_recurring(task)

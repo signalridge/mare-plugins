@@ -1098,4 +1098,92 @@ describe("hooks parity", function()
 			orig_paths, orig_env, orig_ws, orig_plugins, orig_no_user, orig_trusted
 		assert(ok_cap, err_cap)
 	end)
+
+	it("labels Mare user/project hooks as mare instead of codex and surfaces broken source paths fail-closed (#121)", function()
+		local orig_fs = mare.fs
+		local orig_paths = mare.paths
+		local orig_env = mare.env
+		local orig_ws = mare.workspace
+		local orig_plugins = mare.plugins
+		local orig_trusted = mare.trusted
+		local _restore <close> = setmetatable({}, {
+			__close = function()
+				mare.fs = orig_fs
+				mare.paths = orig_paths
+				mare.env = orig_env
+				mare.workspace = orig_ws
+				mare.plugins = orig_plugins
+				mare.trusted = orig_trusted
+			end,
+		})
+
+		local files = {
+			["/cfg/hooks.json"] = mare.json.encode_strict({
+				hooks = { PreToolUse = { { matcher = "bash", hooks = { { command = "user-check" } } } } },
+			}),
+			["/work/.mare/hooks.json"] = mare.json.encode_strict({
+				hooks = { PreToolUse = { { matcher = "read", hooks = { { command = "proj-check" } } } } },
+			}),
+			["/home/.codex/hooks.json"] = mare.json.encode_strict({
+				hooks = { Stop = { { hooks = { { command = "codex-stop" } } } } },
+			}),
+		}
+		mare.paths = { config = "/cfg", state = "/state" }
+		mare.env = { home = "/home" }
+		mare.trusted = true
+		mare.workspace = {
+			dirs = function()
+				return { "/work" }
+			end,
+		}
+		mare.plugins = {
+			dirs = function()
+				return {}
+			end,
+		}
+		mare.fs = {
+			exists = function(p)
+				return files[p] ~= nil
+			end,
+			realpath = function(p)
+				return p
+			end,
+			read = function(p)
+				if files[p] then
+					return files[p]
+				end
+				return nil, "No such file or directory (os error 2)", "not_found"
+			end,
+		}
+
+		local cmds = require("hooks.config")({ discover = true })
+		local by_cmd = {}
+		for _, c in ipairs(cmds) do
+			by_cmd[c.command] = c
+		end
+		expect.eq(by_cmd["user-check"].source.dialect, "mare")
+		expect.truthy(by_cmd["user-check"].label:find("^mare PreToolUse"))
+		expect.eq(by_cmd["proj-check"].source.dialect, "mare")
+		expect.truthy(by_cmd["proj-check"].label:find("^mare PreToolUse"))
+		expect.eq(by_cmd["codex-stop"].source.dialect, "codex")
+
+		expect.eq(plugin.required, true)
+		local ok_apply, err_apply = pcall(plugin.apply, {
+			policy = { voter = function() end },
+			on = function() end,
+			commands = { register = function() end },
+			agent = {},
+			session = {},
+			llm = {},
+			tools = {},
+			task = {},
+		}, {
+			discover = false,
+			sources = { { dialect = "codex", path = "/missing-hooks-source.json" } },
+		})
+		expect.falsy(ok_apply)
+		local msg = tostring(err_apply)
+		expect.truthy(msg:find("fail-closed", 1, true), msg)
+		expect.truthy(msg:find("/missing-hooks-source.json", 1, true), msg)
+	end)
 end)

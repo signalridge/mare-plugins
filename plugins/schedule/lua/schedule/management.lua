@@ -176,7 +176,7 @@ return function(ctx, domain, engine)
 			end
 			local msg
 			if not result then
-				msg = err.code .. ": " .. err.message
+				msg = err.message
 			elseif action == "list" then
 				msg = format_list(result)
 			else

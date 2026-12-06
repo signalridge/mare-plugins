@@ -66,4 +66,35 @@ describe("terminal.config", function()
 			Config.validate(cfg)
 		end, "Invalid terminal shell_args")
 	end)
+
+	it("normalizes cross-field limits with warnings, omits bash-only flags for /bin/sh, and strips raw paths (#100, #116)", function()
+		cfg.poll_interval_ms = 1000
+		cfg.rows = 1000
+		cfg.cols = 1000
+		cfg.buffer_bytes = 1024
+		cfg.read_max_bytes = 2048
+		local warnings = Config.normalize(cfg)
+		expect.eq(#warnings, 3)
+		Config.validate(cfg)
+		expect.eq(cfg.rows, 40)
+		expect.eq(cfg.cols, 160)
+		expect.eq(cfg.read_max_bytes, 1024)
+		expect.eq(cfg.handoff_grace_ms, 1000)
+
+		cfg = support.copy_table(base_cfg)
+		cfg.shell = "/bin/sh"
+		local sh_path, sh_args = Config.shell(cfg)
+		expect.eq(sh_path, "/bin/sh")
+		expect.eq(sh_args, { "-i" })
+
+		expect.eq(Config.clean_error("/home/u/plugins/terminals:606: count must be an integer"), "count must be an integer")
+		expect.eq(
+			Config.has_prompt_tail({
+				page = function()
+					return { text = "m\na\nr\ne\n>\n " }
+				end,
+			}, { tail = " " }, 1),
+			true
+		)
+	end)
 end)

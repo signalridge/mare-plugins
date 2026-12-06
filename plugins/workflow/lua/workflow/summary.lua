@@ -932,6 +932,21 @@ function M.create(ctx, svc)
 				mare.ui.Span(("◐ %s · background job %s"):format(label, jid)):hl("MareAccent"),
 			})
 		end
+		if result.is_error == true then
+			local label = type(args) == "table" and type(args.meta) == "table" and args.meta.name or "workflow"
+			local err_txt = type(result.content) == "string" and result.content or "workflow error"
+			local first_line = err_txt:match("^([^\r\n]+)") or err_txt
+			local head = mare.ui.Line({
+				mare.ui.Span(("✗ %s — %s"):format(tostring(label), first_line)):hl("MareToolError"),
+			})
+			if expanded then
+				return mare.ui.Lines({
+					head,
+					mare.ui.Paragraph(mare.ui.Line({ mare.ui.Span(err_txt):hl("MareError") })),
+				})
+			end
+			return head
+		end
 		return nil
 	end
 

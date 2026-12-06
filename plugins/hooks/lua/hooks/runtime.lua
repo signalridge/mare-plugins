@@ -437,7 +437,7 @@ return function(ctx, commands, turn, state)
 			permission_mode = "default",
 		}
 		for key, value in pairs(fields) do
-			if key ~= "turn_id" or command.source.dialect == "codex" then
+			if key ~= "turn_id" or command.source.dialect == "codex" or command.source.dialect == "mare" then
 				payload[key] = value
 			end
 		end
@@ -445,7 +445,7 @@ return function(ctx, commands, turn, state)
 			payload.tool_name = matcher_mod.CLAUDE_TOOL_NAMES[payload.tool_name] or payload.tool_name
 		end
 		local env = {}
-		if command.source.dialect == "codex" then
+		if command.source.dialect == "codex" or command.source.dialect == "mare" then
 			payload.model = model and model.ref or ""
 			if event ~= "SessionStart" and event ~= "SessionEnd" then
 				payload.turn_id = fields.turn_id or tostring(turn())

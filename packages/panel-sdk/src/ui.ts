@@ -173,6 +173,9 @@ button, input, select { font: inherit; color: inherit; }
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 .badge {
   display: inline-flex;

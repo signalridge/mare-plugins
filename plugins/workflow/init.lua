@@ -143,7 +143,7 @@ return {
 			type = "string",
 			default = "workflow",
 			apply = "reload",
-			desc = "Name of the registered workflow orchestration tool.",
+			desc = "Name of the registered workflow orchestration tool (must match ^[a-zA-Z_][a-zA-Z0-9_-]*$, max 64 chars).",
 		},
 		max_result_chars = {
 			type = "integer",
@@ -222,7 +222,15 @@ return {
 			ctx,
 			{ "session", "context", "jobs", "commands", "ui", "subagent", "tasks", "permissions", "llm" }
 		)
-		local cfg = config.normalize(raw_cfg)
+		local function warn_config(msg)
+			if mare and type(mare.log) == "function" then
+				mare.log("warn", msg)
+			end
+			if mare and mare.mode ~= "child" and mare.ui and type(mare.ui.notify) == "function" then
+				pcall(mare.ui.notify, msg, "warning")
+			end
+		end
+		local cfg = config.normalize(raw_cfg, warn_config)
 		local enabled = config.load_enabled(cfg)
 
 		local function get_cfg()
@@ -376,7 +384,7 @@ return {
 						set_enabled(false)
 					elseif trimmed == "" or trimmed == "status" then
 						local runs = summary.list()
-						local msg = ("Workflow is %s (recorded runs in session: %d). Usage: /workflow on|off"):format(
+						local msg = ("Workflow is %s (recorded runs in session: %d). Usage: /workflow on|off|status"):format(
 							enabled and "on" or "off",
 							#runs
 						)

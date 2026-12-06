@@ -161,7 +161,7 @@ return {
 			min = 1,
 			max = 4 * 1024 * 1024,
 			unit = "bytes",
-			desc = "Maximum bytes returned by a single terminal read.",
+			desc = "Maximum bytes returned by a single terminal read (must be <= buffer_bytes).",
 			apply = "next_op",
 		},
 		rows = {
@@ -170,7 +170,7 @@ return {
 			min = 1,
 			max = 1000,
 			unit = "rows",
-			desc = "Default terminal viewport rows.",
+			desc = "Default terminal viewport rows (rows * cols must be <= 200000).",
 			apply = "next_op",
 		},
 		cols = {
@@ -179,7 +179,7 @@ return {
 			min = 1,
 			max = 1000,
 			unit = "cols",
-			desc = "Default terminal viewport columns.",
+			desc = "Default terminal viewport columns (rows * cols must be <= 200000).",
 			apply = "next_op",
 		},
 		shell = {
@@ -233,7 +233,7 @@ return {
 			min = 0,
 			max = 30000,
 			unit = "ms",
-			desc = "Grace period in milliseconds when handing off a running terminal.",
+			desc = "Grace period in milliseconds when handing off a running terminal (0 or >= poll_interval_ms).",
 			apply = "next_op",
 		},
 		prompt_tail_grace_ms = {
@@ -242,7 +242,7 @@ return {
 			min = 0,
 			max = 30000,
 			unit = "ms",
-			desc = "Grace period in milliseconds waiting for prompt tail output.",
+			desc = "Grace period in milliseconds waiting for prompt tail output (0 or >= poll_interval_ms).",
 			apply = "next_op",
 		},
 		poll_interval_ms = {
@@ -251,7 +251,7 @@ return {
 			min = 1,
 			max = 1000,
 			unit = "ms",
-			desc = "Polling interval in milliseconds for PTY output checks.",
+			desc = "Polling interval in milliseconds for PTY output checks (non-zero handoff_grace_ms and prompt_tail_grace_ms must be >= poll_interval_ms).",
 			apply = "next_op",
 		},
 		stop_grace_ms = {
@@ -264,7 +264,7 @@ return {
 			apply = "next_op",
 		},
 	},
-	apply = function(ctx, cfg)
+	apply = function(ctx, raw_cfg)
 		assert(mare.pty and type(mare.pty.capabilities) == "function", "terminal requires public bounded PTY support")
 		local caps = mare.pty.capabilities()
 		assert(
@@ -272,6 +272,18 @@ return {
 			"terminal requires safe PTY text and policy fencing"
 		)
 		local Config = require("terminal.config")
+		local cfg = raw_cfg
+		local ok_norm, warnings = pcall(Config.normalize, cfg)
+		if not ok_norm then
+			cfg = table.copy(raw_cfg)
+			warnings = Config.normalize(cfg)
+		end
+		for _, warning in ipairs(warnings) do
+			mare.log("warn", warning)
+			if mare.mode ~= "child" and mare.ui and type(mare.ui.notify) == "function" then
+				pcall(mare.ui.notify, warning, "warning")
+			end
+		end
 		Config.validate(cfg)
 		-- Freeze for this plugin instance so schema and execute() stay aligned even if a runtime
 		-- write commits a new cfg value while a reload fails (takes effect once reload succeeds).
@@ -599,11 +611,13 @@ return {
 		local function result(value)
 			return { content = mare.json.encode(value), details = value, is_error = value.stop_unconfirmed or nil }
 		end
-		local function integer(value, default, min, max)
+		local function integer(value, default, min, max, name)
 			if value == nil then
 				return default
 			end
-			assert(math.type(value) == "integer" and value >= min and value <= max, "Integer argument out of range")
+			if math.type(value) ~= "integer" or value < min or value > max then
+				error(string.format("%s must be an integer between %d and %d", name or "Integer argument", min, max), 0)
+			end
 			return value
 		end
 		local function ready(r, token)
@@ -621,7 +635,7 @@ return {
 				local view, foreground = r.pty:view({ screen = false }), r.pty:foreground()
 				if
 					view.prompt_generation > 0
-					and view.tail:sub(-6) == "mare> "
+					and Config.has_prompt_tail(r.pty, view, cfg.cols)
 					and mare.task.clock() - r.last_output >= cfg.poll_interval_ms
 					and (foreground or not caps.foreground)
 				then
@@ -739,10 +753,18 @@ return {
 			policy_bound = true
 			ctx.policy:voter("tool/before", function(call, info)
 				local tool_name = (type(call) == "table" and call.name) or (type(info) == "table" and info.tool) or nil
+				local call_args = type(call) == "table" and call.arguments or nil
+				if tool_name == "terminal_send" then
+					local sid = type(call_args) == "table" and call_args.session_id or nil
+					local ok_get, r = pcall(registry.get, registry, sid)
+					if not ok_get or not r then
+						return { decision = "deny", reason = Config.clean_error(r or "Unknown or expired terminal") }
+					end
+					return
+				end
 				if tool_name ~= "terminal_open" then
 					return
 				end
-				local call_args = type(call) == "table" and call.arguments or nil
 				if type(call_args) == "table" then
 					direct_by_args[call_args] = nil
 				end
@@ -779,21 +801,29 @@ return {
 					})
 					return
 				end
-				local expect_launch_error = false
-				if backend and type(backend.launch) == "function" then
-					local ok = pcall(backend.launch)
+				if not backend then
+					return {
+						decision = "deny",
+						reason = "Unknown terminal backend type",
+					}
+				end
+				if type(backend.launch) == "function" then
+					local ok, launch_or_err = pcall(backend.launch)
 					if ok then
 						return {
 							decision = "deny",
 							reason = "Terminal launch configuration changed after permission analysis",
 						}
 					end
-					expect_launch_error = true
+					return {
+						decision = "deny",
+						reason = Config.clean_error(launch_or_err),
+					}
 				end
 				bind_exec(exec_id, {
 					backend = backend,
 					argv = nil,
-					expect_launch_error = expect_launch_error,
+					expect_launch_error = false,
 				})
 			end)
 		end
@@ -915,7 +945,7 @@ return {
 					#text <= 16384 and not text:find("\0", 1, true),
 					"Terminal input must be at most 16384 bytes and contain no NUL"
 				)
-				local ms = integer(args.wait_ms, cfg.timeout_ms, 0, cfg.timeout_ms)
+				local ms = integer(args.wait_ms, cfg.timeout_ms, 0, cfg.timeout_ms, "wait_ms")
 				if args.run_in_background then
 					assert(allow_run_in_background, "Background send is disabled by enable_run_in_background")
 					assert(jobs_of(), "Background send requires the jobs service")
@@ -993,8 +1023,8 @@ return {
 			function(args)
 				local r = registry:get(args.session_id)
 				local page = r.pty:page({
-					offset = integer(args.offset, 0, 0, cfg.scrollback_lines),
-					count = integer(args.count, 500, 1, cfg.scrollback_lines),
+					offset = integer(args.offset, 0, 0, cfg.scrollback_lines, "offset"),
+					count = integer(args.count, 500, 1, cfg.scrollback_lines, "count"),
 					max_bytes = cfg.read_max_bytes,
 				})
 				local snapshot = registry:snapshot(r)

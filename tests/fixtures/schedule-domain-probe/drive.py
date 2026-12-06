@@ -108,11 +108,11 @@ try:
     command("edit",{"id":before["record"]["id"],"action":"update","expected_updated_at":before["updated_at"],"patch":{"title":"TYPE_every","prompt":"Changed description"}})
     changed=task("TYPE_every");assert changed["record"]["scheduled_at"]==scheduled and changed["pattern"]["anchor_ms"]==anchor
     command("edit",{"id":changed["record"]["id"],"action":"update","expected_updated_at":before["updated_at"],"patch":{"title":"WRONG"}})
-    assert not any(t["record"]["title"]=="WRONG" for t in tasks()) and "schedule_conflict" in ui()
+    assert not any(t["record"]["title"]=="WRONG" for t in tasks()) and "Task changed; reread before saving" in ui()
     count=len(tasks())
     command("create",{"title":"INVALID","prompt":"none","timing":{"kind":"after","after_seconds":1,"every_seconds":60},"target":{"kind":"session","session_id":target}})
     command("create",{"title":"NO_CHILD_FALLBACK","prompt":"none","timing":{"kind":"after","after_seconds":1},"target":{"kind":"new_once"}})
-    assert len(tasks())==count and "target_runtime_unavailable" in ui()
+    assert len(tasks())==count and "new/new_once require the public background runtime creation provider" in ui()
     stop();launch(target)
     assert len(tasks())==8 and all(t["status"]=="paused" for t in tasks())
     rpc("commands.run",{"line":"/domain-capabilities"})
@@ -213,7 +213,7 @@ try:
     preserved=snapshot();expected_count=len(preserved["value"]["tasks"])
     bad=rpc("state.compare_exchange",{"namespace":"schedule.tasks","expected_revision":preserved["revision"],"value":{"version":999,"tasks":[]}})
     assert bad["status"]=="ok"
-    command("list");assert "storage_corrupt" in ui() or "storage_unavailable" in ui()
+    command("list");assert "Unsupported or corrupt scheduler domain" in ui() or "Ambiguous storage failure" in ui()
     latest=snapshot();assert latest["value"]["version"]==999
     restored=rpc("state.compare_exchange",{"namespace":"schedule.tasks","expected_revision":latest["revision"],"value":preserved["value"]});assert restored["status"]=="ok"
     stop();launch(target);command("list");assert len(tasks())==expected_count

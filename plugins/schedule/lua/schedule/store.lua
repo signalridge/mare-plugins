@@ -64,7 +64,7 @@ return function(ctx, cfg)
 		end
 	end
 
-	local function enqueue_notice(change, task, actor_session_id)
+	local function enqueue_notice(change, task, actor_session_id, sync)
 		local involved =
 			V.copy(task.involved_session_ids or (task.target.session_id and { task.target.session_id } or {}))
 		if #involved == 0 then
@@ -80,8 +80,11 @@ return function(ctx, cfg)
 			involved = involved,
 			actor_session_id = actor_session_id,
 		}
-		if not require("mare_lib").callable(ctx.spawn) then
-			deliver_notice(item)
+		if (sync and not notice_running and #notice_queue == 0) or not require("mare_lib").callable(ctx.spawn) then
+			local ok, err = pcall(deliver_notice, item)
+			if not ok then
+				mare.log("warn", "schedule notice delivery failed: " .. tostring(err))
+			end
 			return
 		end
 		notice_queue[#notice_queue + 1] = item
@@ -153,20 +156,22 @@ return function(ctx, cfg)
 		return out
 	end
 
-	local function emit_external_diff(prev, cur_index)
+	local function emit_external_diff(prev, cur_index, sync)
 		for id, cur in pairs(cur_index) do
 			local old = prev[id]
 			if not old then
 				enqueue_notice(
 					"created",
 					{ record = { id = id, title = cur.title }, target = {}, involved_session_ids = cur.involved },
-					nil
+					nil,
+					sync
 				)
 			elseif old.sig ~= cur.sig then
 				enqueue_notice(
 					"updated",
 					{ record = { id = id, title = cur.title }, target = {}, involved_session_ids = cur.involved },
-					nil
+					nil,
+					sync
 				)
 			end
 		end
@@ -175,13 +180,14 @@ return function(ctx, cfg)
 				enqueue_notice(
 					"deleted",
 					{ record = { id = id, title = old.title }, target = {}, involved_session_ids = old.involved },
-					nil
+					nil,
+					sync
 				)
 			end
 		end
 	end
 
-	function store.read(cancel, inside_mutate)
+	function store.read(cancel, inside_mutate, sync_notices)
 		local ok, err = store.available(cancel)
 		if not ok then
 			return nil, err
@@ -217,12 +223,20 @@ return function(ctx, cfg)
 			last_seen_tasks = snapshot_index(result.tasks)
 		elseif not inside_mutate and rev ~= last_seen_revision then
 			local indexed = snapshot_index(result.tasks)
-			emit_external_diff(last_seen_tasks or {}, indexed)
+			emit_external_diff(last_seen_tasks or {}, indexed, sync_notices)
 			last_seen_revision = rev
 			last_seen_tasks = indexed
 			ctx.bus:emit("schedule/changed", { revision = rev, source = "external" })
 		end
 		return result, rev
+	end
+
+	function store.sync_external(cancel)
+		local data, rev_or_err = store.read(cancel, false, true)
+		if not notices_settled() then
+			store.drain_notices()
+		end
+		return data, rev_or_err
 	end
 
 	local function exchange(request, cancel)
@@ -307,9 +321,15 @@ return function(ctx, cfg)
 			return nil, err
 		end
 		if request.kind ~= "session" then
+			if request.kind == "new" or request.kind == "new_once" then
+				return V.fail(
+					"target_runtime_unavailable",
+					"new/new_once require the public background runtime creation provider; no child fallback"
+				)
+			end
 			return V.fail(
-				"target_runtime_unavailable",
-				"new/new_once require the public background runtime creation provider; no child fallback"
+				"invalid_selector",
+				"Unknown target kind: " .. tostring(request.kind) .. " (expected session, new, or new_once)"
 			)
 		end
 		if request.create ~= nil then

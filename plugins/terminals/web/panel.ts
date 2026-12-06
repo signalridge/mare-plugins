@@ -66,9 +66,11 @@ function terminalBadge(status: string, stopUnconfirmed?: boolean): string {
 }
 
 export async function mountTerminalsPanel(ctx: MarePanelContext) {
+  const PAGE_SIZE = 150;
   const root = document.getElementById("app") ?? document.body;
   let snapshot: TerminalsSnapshot = { sessions: [], backends: [], max_sessions: 4 };
   let selectedId: string | null = null;
+  let inspectOffset = 0;
   let inspected: TerminalInspectPage | null = null;
   let inspectSeq = 0;
   let notice: string | null = null;
@@ -114,9 +116,22 @@ export async function mountTerminalsPanel(ctx: MarePanelContext) {
     }
   };
 
-  const selectTerminal = async (terminalId: string): Promise<void> => {
+  const formatLineMeta = (page: TerminalInspectPage): string => {
+    const returned = Math.max(0, page.line_end - page.line_begin);
+    const endLine = Math.max(0, page.total_lines - page.line_begin);
+    const startLine = returned > 0 ? Math.max(1, endLine - returned + 1) : 0;
+    const trunc = page.truncated ? " (truncated)" : "";
+    if (returned > 0 && endLine >= startLine) {
+      const tailLabel = page.line_begin === 0 ? " (newest)" : "";
+      return `lines ${startLine}..${endLine} of ${page.total_lines}${tailLabel}${trunc}`;
+    }
+    return `0 of ${page.total_lines} lines${trunc}`;
+  };
+
+  const selectTerminal = async (terminalId: string, offset = 0): Promise<void> => {
     const reqSeq = ++inspectSeq;
     selectedId = terminalId;
+    inspectOffset = Math.max(0, offset);
     detailError = null;
     const target = (snapshot.sessions ?? []).find((s) => s.session_id === terminalId) ?? null;
     if (!canInspect || !target || target.retired) {
@@ -128,8 +143,8 @@ export async function mountTerminalsPanel(ctx: MarePanelContext) {
     try {
       const page = await callPanelMethod<TerminalInspectPage>(ctx, "terminals.inspect", {
         terminal_id: terminalId,
-        offset: 0,
-        count: 150,
+        offset: inspectOffset,
+        count: PAGE_SIZE,
       });
       if (ctx.signal.aborted || reqSeq !== inspectSeq || selectedId !== terminalId) {
         return;
@@ -168,6 +183,7 @@ export async function mountTerminalsPanel(ctx: MarePanelContext) {
     const bodyKey = JSON.stringify({
       snapshot,
       selectedId: selected?.session_id ?? null,
+      inspectOffset,
       inspected: activeInspected,
       notice,
       refreshError,
@@ -241,7 +257,7 @@ export async function mountTerminalsPanel(ctx: MarePanelContext) {
           const isSel = selected?.session_id === s.session_id;
           bodyChildren.push(
             el("div", { key: `session:${s.session_id}`, className: `card${isSel ? " is-selected" : ""}` }, [
-              el("div", { className: "row" }, [
+              el("div", { className: "row row-wrap" }, [
                 el("div", { className: "row-wrap" }, [
                   el("strong", { className: "mono", text: s.name || s.session_id }),
                   el("span", { className: "badge mono", text: s.type }),
@@ -253,7 +269,7 @@ export async function mountTerminalsPanel(ctx: MarePanelContext) {
                   text: s.stop_unconfirmed ? "stop_unconfirmed" : s.status,
                 }),
               ]),
-              el("div", { className: "row" }, [
+              el("div", { className: "row row-wrap" }, [
                 el("div", { className: "row-wrap muted mono" }, [
                   el("span", { text: `id:${s.session_id}` }),
                   s.pid != null && el("span", { text: `pid:${s.pid}` }),
@@ -279,19 +295,53 @@ export async function mountTerminalsPanel(ctx: MarePanelContext) {
           const outputText = activeInspected ? activeInspected.text : selected.screen ?? "";
           const viewTruncatedSuffix = selected.view_truncated ? " (truncated)" : "";
           const lineMeta = activeInspected
-            ? `lines ${activeInspected.line_begin}..${activeInspected.line_end} of ${activeInspected.total_lines}${
-                activeInspected.truncated ? " (truncated)" : ""
-              }`
+            ? formatLineMeta(activeInspected)
             : selected.retired
               ? `viewport snapshot (retired)${viewTruncatedSuffix}`
               : `viewport snapshot${viewTruncatedSuffix}`;
+          const hasOlder = activeInspected ? activeInspected.line_end < activeInspected.total_lines : false;
+          const showPaging =
+            activeInspected != null &&
+            (activeInspected.total_lines > PAGE_SIZE || inspectOffset > 0 || hasOlder);
 
           bodyChildren.push(
             el("div", { key: `output-card:${selected.session_id}`, className: "card" }, [
-              el("div", { className: "row" }, [
+              el("div", { className: "row row-wrap" }, [
                 el("span", { className: "section-label", text: `Output · ${selected.name || selected.session_id}` }),
                 el("span", { className: "mono dim", text: lineMeta }),
               ]),
+              showPaging &&
+                activeInspected &&
+                el("div", { key: `paging:${selected.session_id}`, className: "row-wrap" }, [
+                  el("button", {
+                    key: `page-older:${selected.session_id}`,
+                    className: "btn btn-sm",
+                    type: "button",
+                    disabled: !hasOlder,
+                    text: "Older",
+                    onClick: () =>
+                      void selectTerminal(
+                        selected.session_id,
+                        Math.min(Math.max(0, activeInspected.total_lines - 1), inspectOffset + PAGE_SIZE),
+                      ),
+                  }),
+                  el("button", {
+                    key: `page-newer:${selected.session_id}`,
+                    className: "btn btn-sm",
+                    type: "button",
+                    disabled: inspectOffset <= 0,
+                    text: "Newer",
+                    onClick: () => void selectTerminal(selected.session_id, Math.max(0, inspectOffset - PAGE_SIZE)),
+                  }),
+                  el("button", {
+                    key: `page-latest:${selected.session_id}`,
+                    className: "btn btn-sm",
+                    type: "button",
+                    disabled: inspectOffset <= 0,
+                    text: "Latest",
+                    onClick: () => void selectTerminal(selected.session_id, 0),
+                  }),
+                ]),
               activeInspected?.read_error &&
                 el("div", {
                   key: `read-error:${selected.session_id}`,
@@ -378,6 +428,7 @@ export async function mountTerminalsPanel(ctx: MarePanelContext) {
         if (fallbackId !== selectedId) {
           inspectSeq += 1;
           selectedId = fallbackId;
+          inspectOffset = 0;
           inspected = null;
           detailError = null;
         }
@@ -389,8 +440,8 @@ export async function mountTerminalsPanel(ctx: MarePanelContext) {
         try {
           const page = await callPanelMethod<TerminalInspectPage>(ctx, "terminals.inspect", {
             terminal_id: targetId,
-            offset: 0,
-            count: 150,
+            offset: inspectOffset,
+            count: PAGE_SIZE,
           });
           if (!ctx.signal.aborted && reqSeq === inspectSeq && selectedId === targetId) {
             inspected = page;

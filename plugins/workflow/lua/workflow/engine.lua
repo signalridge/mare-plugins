@@ -1017,25 +1017,34 @@ function M.new(deps)
 			end
 		end
 
-		if
-			declared_list == nil
-			and cli_agent
-			and cli_agent.tools == nil
-			and cli_agent.disallowed_tools ~= nil
-			and ctx
-			and ctx.tools
-			and type(ctx.tools.definitions) == "function"
-		then
+		local function collect_tool_names(defs)
+			local list, set = {}, {}
+			for _, td in ipairs(defs or {}) do
+				if type(td) == "table" and type(td.name) == "string" and not set[td.name] then
+					set[td.name] = true
+					list[#list + 1] = td.name
+				end
+			end
+			return list, set
+		end
+
+		if declared_list == nil and ctx and ctx.tools and type(ctx.tools.definitions) == "function" then
 			local model = parent_model
-			local ok_tools, defs = pcall(ctx.tools.definitions, ctx.tools, model)
-			if ok_tools and type(defs) == "table" then
-				declared_list = {}
-				declared_set = {}
-				for _, td in ipairs(defs) do
-					if type(td) == "table" and type(td.name) == "string" and not declared_set[td.name] then
-						declared_set[td.name] = true
-						declared_list[#declared_list + 1] = td.name
-					end
+			if llm and type(llm.constrain_request) == "function" then
+				local defs = ctx.tools:definitions(model)
+				local request = llm:constrain_request({
+					model = model,
+					messages = {},
+					tools = defs,
+					purpose = "agent",
+					session_id = svc.session and type(svc.session.info) == "function" and svc.session:info().session_id
+						or nil,
+				})
+				declared_list, declared_set = collect_tool_names(request and request.tools)
+			elseif cli_agent and cli_agent.tools == nil and cli_agent.disallowed_tools ~= nil then
+				local ok_tools, defs = pcall(ctx.tools.definitions, ctx.tools, model)
+				if ok_tools and type(defs) == "table" then
+					declared_list, declared_set = collect_tool_names(defs)
 				end
 			end
 		end

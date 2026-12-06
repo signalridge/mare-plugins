@@ -413,4 +413,47 @@ describe("schedule /loop scheduler", function()
 			expect.match(out, "%d%d:%d%d")
 		end
 	)
+
+	it("rejects /loop control commands with non-numeric IDs and interval-only args without creating loops (#98)", function()
+		local cmds, notices = {}, {}
+		local orig_notify = mare.ui.notify
+		local _restore_n <close> = setmetatable({}, {
+			__close = function()
+				mare.ui.notify = orig_notify
+			end,
+		})
+		mare.ui.notify = function(text, level)
+			notices[#notices + 1] = { text = text, level = level }
+		end
+		local iface_ctx = support.adapt_mock({
+			commands = {
+				register = function(_, name, def)
+					cmds[name] = def
+				end,
+			},
+			tools = { register = function() end },
+		})
+		make_interface(iface_ctx, scheduler)
+
+		for _, line in ipairs({ "pause x", "resume abc", "stop nope" }) do
+			cmds.loop.run(line)
+			expect.eq(#scheduler.list(), 0)
+			expect.eq(notices[#notices].level, "error")
+			expect.truthy(notices[#notices].text:find("Invalid loop ID", 1, true))
+		end
+
+		cmds.loop.run("1m")
+		expect.eq(#scheduler.list(), 0)
+		expect.eq(notices[#notices].level, "warning")
+		expect.truthy(notices[#notices].text:find("Missing prompt", 1, true))
+
+		cmds.loop.run("10s")
+		expect.eq(#scheduler.list(), 0)
+		expect.eq(notices[#notices].level, "error")
+		expect.truthy(notices[#notices].text:find("missing prompt", 1, true))
+
+		cmds.loop.run("ping")
+		expect.eq(#scheduler.list(), 1)
+		expect.truthy(control("stop", scheduler.list()[1].id))
+	end)
 end)

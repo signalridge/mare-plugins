@@ -31,7 +31,7 @@ local function poll_operation(cfg, caps, r, op, token, op_cancel)
 		if
 			view.prompt_generation > op.generation
 			and quiet
-			and view.tail:sub(-6) == "mare> "
+			and Config.has_prompt_tail(r.pty, view, cfg.cols)
 			and (not caps.foreground or (foreground and foreground.pgid == r.shell_pgid))
 		then
 			op.reason = "prompt"
