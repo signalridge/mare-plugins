@@ -59,6 +59,14 @@ function M.ask(qs, cancel, restored, save)
 	end
 	local position = restored and restored.position or 1
 	local reviewing = false
+	local has_multi = false
+	for _, q in ipairs(qs) do
+		if q.multi_select then
+			has_multi = true
+			break
+		end
+	end
+	local select_keys = has_multi and { { key = " ", label = "toggle" } } or nil
 	local function changed()
 		if save then
 			save({ drafts = drafts, position = position })
@@ -71,22 +79,33 @@ function M.ask(qs, cancel, restored, save)
 		if not mare.ui.can_respond() then
 			return empty("disconnected", "The interactive responder disconnected; no answers were submitted.")
 		end
+		local compact = editor.is_compact()
+		local active_q = qs[position]
+		local move_q_to_body = compact and active_q ~= nil and active_q.multi_select == true
 		local built_tabs = {}
 		---@type {name: string, items: mare.SelectItem[], selected?: integer}[]
 		local select_tabs = {}
 		for i, q in ipairs(qs) do
-			local built = editor.build_tab(q, drafts[i], cursors[i])
+			local built =
+				editor.build_tab(q, drafts[i], cursors[i], compact and q.multi_select == true and i == position)
 			built_tabs[i] = built
 			select_tabs[i] = { name = built.name, items = built.items, selected = built.selected }
 		end
 		local review_tab, missing, skipped = build_review_tab(qs, drafts)
 		select_tabs[#qs + 1] = review_tab
-		local index, tab_or_reason = mare.ui.select({
-			title = ("Questions (%d)"):format(#qs),
+		local body = nil
+		if move_q_to_body then
+			body = active_q.question
+		elseif not compact then
 			body = #qs > 1 and "Switch tabs with ←/→, Tab, or [ / ]; submit on Review."
-				or "Switch to Review with Tab or → to review or submit.",
+				or "Switch to Review with Tab or → to review or submit."
+		end
+		local index, tab_or_reason, key = mare.ui.select({
+			title = ("Questions (%d)"):format(#qs),
+			body = body,
 			tabs = select_tabs,
 			tab = position,
+			keys = select_keys,
 			cancel = cancel,
 		})
 		if cancel:is_cancelled() then
@@ -123,7 +142,7 @@ function M.ask(qs, cancel, restored, save)
 				return empty("invalid_ui_answer", "The UI returned an invalid answer.")
 			end
 			cursors[active_tab] = index
-			local outcome = editor.apply_action(qs[active_tab], drafts[active_tab], action, cancel, changed)
+			local outcome = editor.apply_action(qs[active_tab], drafts[active_tab], action, cancel, changed, key)
 			if outcome == "next" then
 				position = reviewing and (#qs + 1) or math.min(#qs + 1, active_tab + 1)
 				reviewing = false
@@ -138,6 +157,8 @@ function M.ask(qs, cancel, restored, save)
 						or "No answers were submitted: " .. outcome
 				)
 			end
+		elseif key == " " then
+			position = active_tab
 		else
 			local rows = review_tab.items
 			if index < 1 or index > #rows or rows[index].disabled then

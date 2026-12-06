@@ -338,7 +338,8 @@ describe("presets", function()
 
 		expect.truthy(picker.service.set_default(nil, nil, "b"))
 		picker.command("list")
-		expect.truthy(picker:last().text:find("Second [b] (current) (default)", 1, true))
+		expect.truthy(#picker.overlays >= 1)
+		expect.truthy(picker.overlays[#picker.overlays].text:find("Second [b] (current) (default)", 1, true))
 
 		picker.pick = nil
 		expect.eq(picker.command("").status, "cancelled")

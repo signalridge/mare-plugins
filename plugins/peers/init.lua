@@ -116,6 +116,11 @@ return {
 		local function is_cancelled(cancel)
 			return cancel ~= nil and type(cancel.is_cancelled) == "function" and cancel:is_cancelled()
 		end
+		local function session_name_of(p)
+			local plugins = type(p) == "table" and type(p.plugins) == "table" and p.plugins or nil
+			local sess = plugins and type(plugins.session) == "table" and plugins.session or nil
+			return sess and type(sess.name) == "string" and sess.name or nil
+		end
 		local function validate_target_args(args)
 			if type(args.to) ~= "string" or args.to:match("%S") == nil then
 				return false, "`to` must be a non-empty peer name"
@@ -133,9 +138,35 @@ return {
 				if type(args.started_at_ms) ~= "number" or args.started_at_ms % 1 ~= 0 or args.started_at_ms < 0 then
 					return false, "`started_at_ms` must be a non-negative integer"
 				end
-				return true, { pid = args.pid, started_at_ms = args.started_at_ms }
+				return true, { pid = args.pid, started_at_ms = args.started_at_ms }, args.to
 			end
-			return true, args.to
+			local all_peers = others()
+			for _, p in ipairs(all_peers) do
+				if p.name == args.to then
+					return true, args.to, args.to
+				end
+			end
+			local by_session = {}
+			for _, p in ipairs(all_peers) do
+				if session_name_of(p) == args.to then
+					by_session[#by_session + 1] = p
+				end
+			end
+			if #by_session == 1 then
+				return true, by_session[1].name, by_session[1].name
+			elseif #by_session > 1 then
+				local names = {}
+				for _, p in ipairs(by_session) do
+					names[#names + 1] = tostring(p.name)
+				end
+				return false,
+					("Ambiguous session name %q matches %d live peers (%s); specify peer name or pid + started_at_ms"):format(
+						args.to,
+						#by_session,
+						table.concat(names, ", ")
+					)
+			end
+			return true, args.to, args.to
 		end
 
 		ctx.tools:register("peer_list", {
@@ -146,10 +177,62 @@ return {
 				type = "object",
 				additionalProperties = false,
 				properties = {
-					name = { type = "string", description = "Optional exact peer name filter." },
+					name = { type = "string", description = "Optional peer or session name filter." },
 					cwd = { type = "string", description = "Optional directory path prefix filter." },
 				},
 			},
+			summary = function(args)
+				local parts = {}
+				if type(args) == "table" and type(args.name) == "string" and args.name ~= "" then
+					parts[#parts + 1] = "name=" .. args.name
+				end
+				if type(args) == "table" and type(args.cwd) == "string" and args.cwd ~= "" then
+					parts[#parts + 1] = "cwd=" .. args.cwd
+				end
+				return #parts > 0 and ("PeerList(" .. table.concat(parts, ", ") .. ")") or "PeerList"
+			end,
+			render = function(_, res, expanded)
+				local function line(text, hl)
+					local span = mare.ui.Span(text)
+					if hl then
+						span = span:hl(hl)
+					end
+					return mare.ui.Line({ span })
+				end
+				if res and res.is_error then
+					return line(tostring(res.content or "Peer list failed"), "MareError")
+				end
+				local d = type(res) == "table" and type(res.details) == "table" and res.details or nil
+				if not d and type(res) == "table" and type(res.content) == "string" then
+					local ok_dec, dec = pcall(mare.json.decode, res.content)
+					if ok_dec and type(dec) == "table" then
+						d = dec
+					end
+				end
+				local list = d and type(d.peers) == "table" and d.peers or nil
+				if not list then
+					return line(tostring(res and res.content or "Peers"))
+				end
+				if #list == 0 then
+					return line("No other live mare sessions.")
+				end
+				if not expanded then
+					return line(("%d live peer session(s)"):format(#list))
+				end
+				local out = { line(("Live peer sessions (%d):"):format(#list), "MareTitle") }
+				for _, p in ipairs(list) do
+					local sname = type(p.session) == "table" and p.session.name and (" · " .. p.session.name) or ""
+					out[#out + 1] = line(
+						("• %s (%s, pid %s)%s"):format(
+							tostring(p.name),
+							tostring(p.status or "?"),
+							tostring(p.pid or "?"),
+							sname
+						)
+					)
+				end
+				return mare.ui.Lines(out)
+			end,
 			execute = function(args)
 				if args ~= nil and type(args) ~= "table" then
 					return fail("Invalid arguments: expected an object")
@@ -170,7 +253,7 @@ return {
 				local peers = mare.json.array({})
 				for _, p in ipairs(others()) do
 					local ok = true
-					if args.name and args.name ~= "" and p.name ~= args.name then
+					if args.name and args.name ~= "" and p.name ~= args.name and session_name_of(p) ~= args.name then
 						ok = false
 					end
 					if ok and args.cwd and args.cwd ~= "" and not matches_cwd_prefix(p.cwd, args.cwd) then
@@ -268,7 +351,7 @@ return {
 						return fail("Unknown argument: " .. tostring(key))
 					end
 				end
-				local ok_target, target_or_err = validate_target_args(args)
+				local ok_target, target_or_err, expected_name = validate_target_args(args)
 				if not ok_target then
 					return fail(target_or_err)
 				end
@@ -299,8 +382,10 @@ return {
 						return fail("peer_send cancelled before sending; no message was sent.")
 					end
 					local info = client:info() or {}
-					if type(target_or_err) == "table" and info.name ~= args.to then
-						return fail(("Target name mismatch: expected %q, got %q"):format(args.to, tostring(info.name)))
+					if type(target_or_err) == "table" and info.name ~= expected_name then
+						return fail(
+							("Target name mismatch: expected %q, got %q"):format(expected_name, tostring(info.name))
+						)
 					end
 					local delivery = args.delivery or "trigger_turn"
 					local receipt, serr = client:send({
@@ -401,7 +486,7 @@ return {
 						return fail("Unknown argument: " .. tostring(key))
 					end
 				end
-				local ok_target, target_or_err = validate_target_args(args)
+				local ok_target, target_or_err, expected_name = validate_target_args(args)
 				if not ok_target then
 					return fail(target_or_err)
 				end
@@ -431,8 +516,10 @@ return {
 						return fail("peer_status cancelled before querying.")
 					end
 					local info = client:info() or {}
-					if type(target_or_err) == "table" and info.name ~= args.to then
-						return fail(("Target name mismatch: expected %q, got %q"):format(args.to, tostring(info.name)))
+					if type(target_or_err) == "table" and info.name ~= expected_name then
+						return fail(
+							("Target name mismatch: expected %q, got %q"):format(expected_name, tostring(info.name))
+						)
 					end
 					if args.wait_idle then
 						local current_or_next = args.current_or_next ~= false

@@ -267,6 +267,7 @@ return {
 				elseif args == "expand" or args == "collapse" or args == "toggle" then
 					state.collapsed = args == "collapse" or args == "toggle" and not state.collapsed
 					ctx.ui:invalidate("todo")
+					mare.ui.notify(state.collapsed and "Todos panel collapsed." or "Todos panel expanded.", "info")
 				else
 					mare.ui.notify("Usage: /todos [expand|collapse|toggle]", "warning")
 				end

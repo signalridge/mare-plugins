@@ -12,6 +12,7 @@ Whole-list session task checklists with diff tracking, a collapsible `below-edit
   - Required: `todos` (complete array replacing any previous list; pass `[]` to clear). Each entry requires `content` (`string`) and `status` (`"pending" | "in_progress" | "completed"`).
   - Optional: `explanation` (`string`).
   - Rejects writes in child sessions (`tool_context_unavailable`), read-only sessions (`readonly_session`), or when blocked by the `plan-mode` gate while `plan_mode` is active with `enforce = true` (`todo_write` is excluded from plan mode unless `enforce = false` or listed in `allow_tools`).
+  - **Per-turn lifecycle**: checklists are scoped to the current user turn and reset automatically when a new user prompt starts (`turn/started` when `trigger` is neither `"continue"` nor `"notification"`, protected by a `request/ready` policy voter). Continuing turns and notifications preserve the checklist.
 
 ## Service (`todo`) and Web Panel
 

@@ -82,7 +82,7 @@ try:
     until("Choose a preset")
     raw.clear()
     os.write(master, b"\x1b")
-    until("Ask mare anything")
+    until("? shortcuts")
     send("verify cancelled choice")
     until(replies[1])
     send("/preset clear")

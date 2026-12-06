@@ -499,4 +499,51 @@ describe("codemode", function()
 			expect.eq(ok, false)
 		end
 	end)
+
+	it(
+		"sanitizes sandbox and plugin paths in clean_error and distinguishes /codemode stop when idle (#106, #108)",
+		function()
+			local r1 = present({
+				status = "failed",
+				error = "runtime error: runtime error: sandbox:1: boom\nstack traceback:\n\t[C]: in ?",
+			})
+			expect.eq(r1.details.error, "boom")
+			local r2 = present({ status = "failed", error = "runtime error: sandbox: time limit exceeded" })
+			expect.eq(r2.details.error, "time limit exceeded")
+			local r3 = present({
+				status = "failed",
+				error = "runtime error: /repo/plugins/terminals:842: Terminal cwd is not an accessible directory",
+			})
+			expect.eq(r3.details.error, "Terminal cwd is not an accessible directory")
+
+			local commands = {}
+			local reset_called = false
+			plugin.apply({
+				context = { section = function() end },
+				commands = {
+					register = function(_, name, def)
+						commands[name] = def
+					end,
+				},
+				tools = { register = function() end },
+				cells = {
+					list_tools = function()
+						return { data = {} }
+					end,
+					get = function()
+						return { running = 0, stored_keys = 0, retains_state = true }
+					end,
+					reset = function()
+						reset_called = true
+					end,
+				},
+				provide = function() end,
+			}, { timeout_ms = 60000 })
+
+			notifications = {}
+			commands.codemode.run("stop")
+			expect.eq(reset_called, false)
+			expect.truthy(notifications[#notifications].msg:find("No scripts running", 1, true))
+		end
+	)
 end)

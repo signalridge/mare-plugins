@@ -7,6 +7,17 @@ local function text_width(s)
 	return #s
 end
 
+local function ui_dims()
+	local w = mare and mare.ui and type(mare.ui.width) == "function" and mare.ui.width() or nil
+	local h = mare and mare.ui and type(mare.ui.height) == "function" and mare.ui.height() or nil
+	return (type(w) == "number" and w > 0) and w or nil, (type(h) == "number" and h > 0) and h or nil
+end
+
+function M.is_compact()
+	local w, h = ui_dims()
+	return (h ~= nil and h <= 18) or (w ~= nil and w <= 68)
+end
+
 local function question_lines(question)
 	if
 		type(question) ~= "string"
@@ -18,7 +29,8 @@ local function question_lines(question)
 	then
 		return nil
 	end
-	local max_w = 64
+	local w = ui_dims()
+	local max_w = w and math.min(64, math.max(24, w - 8)) or 64
 	local lines = {}
 	for para in (question .. "\n"):gmatch("(.-)\n") do
 		if para == "" then
@@ -48,7 +60,7 @@ local function tab_label(q, draft)
 end
 
 --- Build a `mare.ui.select` tab entry and action lookup table for one question.
-function M.build_tab(q, draft, saved_cursor)
+function M.build_tab(q, draft, saved_cursor, omit_header)
 	---@type mare.SelectItem[]
 	local rows = {}
 	local actions = {}
@@ -56,8 +68,11 @@ function M.build_tab(q, draft, saved_cursor)
 		rows[#rows + 1] = item
 		actions[#rows] = action
 	end
+	local w, h = ui_dims()
+	local compact_h = h ~= nil and h <= 18
+	local narrow_w = w ~= nil and w <= 68
 	local default_cursor
-	if type(q.question) == "string" and q.question ~= "" then
+	if not omit_header and type(q.question) == "string" and q.question ~= "" then
 		row({ label = q.question, header = true, lines = question_lines(q.question) }, nil)
 	end
 	for i, o in ipairs(q.options) do
@@ -65,18 +80,27 @@ function M.build_tab(q, draft, saved_cursor)
 		if not default_cursor or o.recommended then
 			default_cursor = idx
 		end
+		local prefix
+		if q.multi_select then
+			prefix = draft.selected[i] and "[x] " or "[ ] "
+		else
+			prefix = draft.selected[i] and "● " or ""
+		end
 		row({
-			label = (draft.selected[i] and "[x] " or "[ ] ") .. o.label .. (o.recommended and " ★ Recommended" or ""),
+			label = prefix .. o.label .. (o.recommended and " ★ Recommended" or ""),
 			detail = o.description,
 			preview = o.preview and mare.ui.Code(o.preview) or nil,
 		}, { kind = "option", index = i })
 	end
-	row({ label = "Other — write an answer", detail = draft.custom }, { kind = "other" })
+	row({ label = narrow_w and "Other" or "Other — write an answer", detail = draft.custom }, { kind = "other" })
 	row({
 		label = draft.custom and "Edit notes" or "Add notes",
-		detail = "Include details alongside a selected option.",
+		detail = narrow_w and nil or "Include details alongside a selected option.",
 	}, { kind = "notes" })
-	row({ label = "Done", disabled = not next(draft.selected) and not draft.custom }, { kind = "done" })
+	local has_answer = next(draft.selected) ~= nil or draft.custom ~= nil
+	if not compact_h or q.multi_select or has_answer then
+		row({ label = "Done", disabled = not has_answer }, { kind = "done" })
+	end
 	row({ label = "Skip this question" }, { kind = "skip" })
 	row({ label = "Dismiss questions" }, { kind = "dismissed" })
 	local cursor = (saved_cursor and actions[saved_cursor] and saved_cursor) or default_cursor or 1
@@ -89,7 +113,15 @@ function M.build_tab(q, draft, saved_cursor)
 end
 
 --- Apply a chosen row action on one question draft; returns `"next"`, `"stay"`, or terminal reason.
-function M.apply_action(q, draft, action, cancel, changed)
+function M.apply_action(q, draft, action, cancel, changed, key)
+	if key == " " then
+		if q.multi_select and action.kind == "option" then
+			draft.selected[action.index] = not draft.selected[action.index] or nil
+			draft.status = (next(draft.selected) or draft.custom) and "answered" or nil
+			changed()
+		end
+		return "stay"
+	end
 	if action.kind == "option" then
 		if q.multi_select then
 			draft.selected[action.index] = not draft.selected[action.index] or nil

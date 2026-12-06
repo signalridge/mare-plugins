@@ -16,7 +16,7 @@ The fallback strips basic Markdown formatting and extra whitespace from the firs
 - `automatic` (`"first-prompt"` default, or `"all-prompts"`): `"all-prompts"` anchors on the existing generated title and keeps the wording unchanged when the topic stays the same. New user input supersedes older pending work, and conditional session writes stop stale results from overwriting a manual name.
 - `llm` (`boolean`, default `true`): set `false` to use only the immediate prompt-excerpt fallback or before registering a custom title provider.
 - `provider` and `model` (`string | nil`): explicit model route (requires both nonempty, or omit both to use the main request model).
-- Limits: `max_input_bytes` (`8192`, oversized input errors), `max_tokens` (`128`), `timeout_ms` (`15000`), `max_title_bytes` (`320`), `fallback_max_bytes` (`80`), `fallback_max_words` (`8`), `target_words` (`6`), `target_cjk_characters` (`16`).
+- Limits: `max_input_bytes` (`8192`, oversized input errors), `max_tokens` (`128`), `timeout_ms` (`15000`), `max_title_bytes` (`320`, min `1`), `fallback_max_bytes` (`80`, min `1`; clamped at runtime to `max_title_bytes` if `max_title_bytes` is smaller), `fallback_max_words` (`8`), `target_words` (`6`), `target_cjk_characters` (`16`).
 
 ## Service (`session_title`, `expose = "lua"`)
 

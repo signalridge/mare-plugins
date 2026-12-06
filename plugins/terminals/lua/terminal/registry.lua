@@ -1,6 +1,6 @@
 local Buffer = require("terminal.buffer")
 local Config = require("terminal.config")
-return function(ctx, cfg, backends)
+return function(ctx, cfg, backends, normalize_cfg)
 	local records, count, generation, disposed = {}, 0, 0, false
 	local pending, reserved = 0, {}
 	local R = {}
@@ -287,7 +287,11 @@ return function(ctx, cfg, backends)
 		mare.log("warn", stale.cleanup_error)
 	end
 	function R:open(name, cwd, tool, backend_type, expected_launch)
-		Config.validate(cfg)
+		if type(normalize_cfg) == "function" then
+			normalize_cfg(cfg)
+		else
+			Config.validate(cfg)
+		end
 		if disposed then
 			error("Terminals plugin disposed", 0)
 		end

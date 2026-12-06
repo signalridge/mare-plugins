@@ -295,4 +295,50 @@ describe("secrets plugin", function()
 		expect.eq(notices[#notices].level, "error")
 		expect.truthy(notices[#notices].msg:find("Usage: /secrets", 1, true))
 	end)
+
+	it(
+		"falls back to notify over RPC for /secrets list and stored and sanitizes /secrets errors (#112, #106)",
+		function()
+			local orig_connected, orig_overlay, orig_mode = mare.ui.connected, mare.ui.overlay, mare.mode
+			local overlays = 0
+			mare.ui.connected = function()
+				return true
+			end
+			mare.ui.overlay = function()
+				overlays = overlays + 1
+			end
+			local ok, err = pcall(function()
+				mare.mode = "rpc"
+				notices = {}
+				commands.secrets.run("list")
+				expect.eq(overlays, 0)
+				expect.truthy(#notices >= 1)
+				expect.truthy(notices[#notices].msg:find("Session registrations", 1, true))
+
+				notices = {}
+				commands.secrets.run("stored")
+				expect.eq(overlays, 0)
+				expect.truthy(#notices >= 1)
+				expect.truthy(notices[#notices].msg:find("Saved profile names", 1, true))
+
+				-- Also falls back when overlay throws in TUI
+				mare.mode = "main"
+				mare.ui.overlay = function()
+					error("overlay unsupported")
+				end
+				notices = {}
+				commands.secrets.run("list")
+				expect.truthy(#notices >= 1)
+				expect.truthy(notices[#notices].msg:find("Session registrations", 1, true))
+
+				-- Sanitized error messages without file/line prefix (#106)
+				notices = {}
+				commands.secrets.run("add lowercase_bad")
+				expect.eq(notices[#notices].level, "error")
+				expect.eq(notices[#notices].msg, "Invalid secret name")
+			end)
+			mare.ui.connected, mare.ui.overlay, mare.mode = orig_connected, orig_overlay, orig_mode
+			assert(ok, err)
+		end
+	)
 end)

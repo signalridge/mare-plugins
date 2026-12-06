@@ -32,28 +32,35 @@ return {
 			type = "list",
 			items = { type = "string", desc = "Excluded tool name." },
 			default = { "read", "bash", "powershell", "read_spill" },
-			desc = "Tool names excluded from automatic output spilling.",
+			desc = "Tool names excluded from automatic output spilling (replaces defaults; use extra_exclude to add without dropping defaults).",
+			apply = "next_op",
+		},
+		extra_exclude = {
+			type = "list",
+			items = { type = "string", desc = "Additional excluded tool name." },
+			default = {},
+			desc = "Additional tool names excluded alongside exclude defaults.",
 			apply = "next_op",
 		},
 		backend = {
 			type = "string",
 			default = nil,
 			nullable = true,
-			desc = 'Spill storage backend; only "local" (or unset/empty for the default local store) is supported, and any other value errors (cannot be combined with root or non-default cleanup_period_days).',
+			desc = 'Spill storage backend; only "local" (or unset/empty for the default local store) is supported, and any other value errors.',
 			apply = "reload",
 		},
 		root = {
 			type = "string",
 			default = nil,
 			nullable = true,
-			desc = "Optional local spill directory override (cannot be combined with backend).",
+			desc = "Optional local spill directory override.",
 			apply = "reload",
 		},
 		max_inline_tokens = {
 			type = "integer",
 			default = nil,
 			nullable = true,
-			min = 16,
+			min = 48,
 			max = 9007199254740991,
 			unit = "tokens",
 			desc = "Optional inline token ceiling before spilling tool output.",
@@ -64,15 +71,15 @@ return {
 		local notice = require("spill.notice")
 		local retain = require("spill.retain")
 		local backend = cfg.backend
+		if backend ~= nil and backend ~= "" and backend ~= "local" then
+			error("spill backend unavailable: " .. tostring(backend), 0)
+		end
 		local local_store = nil
 		if cfg.root or cfg.cleanup_period_days ~= 30 then
-			assert(not backend, "spill root/cleanup options cannot be combined with a selected backend")
 			local_store = mare.spill.new_local({ root = cfg.root, cleanup_period_days = cfg.cleanup_period_days })
 			ctx:effect(function()
 				return local_store.dispose
 			end)
-		elseif backend ~= nil and backend ~= "" and backend ~= "local" then
-			error("spill backend unavailable: " .. tostring(backend), 0)
 		end
 		local backend_impl = local_store or mare.spill
 		-- handles carry no store identity, and other producers (session-search events, mermaid
@@ -96,6 +103,7 @@ return {
 		}
 		local function is_excluded(tool_name)
 			return table.find(cfg.exclude or {}, tool_name) ~= nil
+				or table.find(cfg.extra_exclude or {}, tool_name) ~= nil
 		end
 		local function spill_result(result, call, budget)
 			-- a cancelled call keeps its output as is and saves nothing: natively this listener runs in
@@ -122,7 +130,7 @@ return {
 				end
 				return value
 			end
-			local err_str = tostring(value)
+			local err_str = require("mare_lib").clean_error(value)
 			if err_str:find("output budget cannot fit", 1, true) then
 				mare.log("error", "spill: " .. err_str)
 				local out = table.copy(result)

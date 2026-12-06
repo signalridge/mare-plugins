@@ -186,9 +186,16 @@ return function(ctx, state, usage_of)
 			preview = mare.ui.Markdown(plan),
 		}
 		actions[#actions + 1] = "feedback"
+		local plan_title = plan:match("^%s*#%s+([^\r\n]+)") or "Plan ready for review"
+		local _, nl = plan:gsub("\n", "\n")
+		local plan_lines = nl + 1
 		local index, tab_or_reason = mare.ui.select({
 			title = "Plan review",
-			body = plan,
+			body = ("%s (%d %s) — inspect the full plan in the preview pane."):format(
+				plan_title,
+				plan_lines,
+				plan_lines == 1 and "line" or "lines"
+			),
 			cancel = cancel,
 			items = items,
 		})

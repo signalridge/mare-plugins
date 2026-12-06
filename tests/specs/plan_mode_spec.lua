@@ -3269,4 +3269,144 @@ describe("plan-mode", function()
 		expect.falsy(exit_notice:find("local writes blocked", 1, true))
 		expect.falsy(exit_notice:find("soft guidance", 1, true))
 	end)
+
+	it(
+		"keeps Plan review body concise, adds exit_plan_mode summary/render, validates/warns plan_effort, and notifies on /plan effort reject (#128, #122, #118, #109)",
+		function()
+			expect.eq(plugin.config_schema.plan_effort.type, "union")
+			local notices = {}
+			mare.ui.notify = function(msg, level)
+				notices[#notices + 1] = { msg = msg, level = level }
+			end
+			local selected_opts = nil
+			mare.ui.can_respond = function()
+				return true
+			end
+			mare.ui.select = function(opts)
+				selected_opts = opts
+				return 1
+			end
+			local tools, cmd = {}, nil
+			local model = { ref = "m/1", options = { "low", "medium", "high" } }
+			local ctx = {
+				llm = {
+					current = function()
+						return model
+					end,
+					effort_options = function(_, m)
+						return m.options
+					end,
+					clamp_effort = function(_, m, wanted)
+						for _, o in ipairs(m.options) do
+							if o == wanted then
+								return o
+							end
+						end
+						return "high"
+					end,
+					effort = function()
+						return "medium"
+					end,
+					set_effort = function()
+						error("llm.unknown_effort: bogus")
+					end,
+					active_scope = function()
+						return nil
+					end,
+					scoped_effort = function()
+						return nil
+					end,
+					set_active_scope = function() end,
+					clear_scope = function() end,
+				},
+				session = {
+					info = function()
+						return { session_id = "s-p2", session_epoch = "g-1", readonly = false, ephemeral = false }
+					end,
+					identity = function()
+						return "owner:s-p2:g-1"
+					end,
+					list_records = function()
+						return { data = {} }
+					end,
+					add_record = function()
+						return { durable = true }
+					end,
+				},
+				context = { invalidate = function() end, section = function() end },
+				ui = {
+					invalidate = function() end,
+					widget = function() end,
+					card = function()
+						return true
+					end,
+				},
+				policy = {
+					voter = function()
+						return function() end
+					end,
+				},
+				commands = {
+					register = function(_, _, def)
+						cmd = def
+					end,
+				},
+				tools = {
+					register = function(_, name, def)
+						tools[name] = def
+					end,
+				},
+				agent = {
+					get = function()
+						return { busy = false, queued = 0, turn_id = 1 }
+					end,
+					register_activity = function() end,
+					notify = function() end,
+				},
+				on = function() end,
+				emit = function() end,
+				effect = function() end,
+				spawn = spawn,
+				provide = function() end,
+			}
+
+			local bad_cfg = support.default_config(plugin)
+			bad_cfg.plan_effort = "bogus"
+			local ok_bad = pcall(plugin.apply, ctx, bad_cfg)
+			expect.eq(ok_bad, false)
+
+			local cfg = support.default_config(plugin)
+			cfg.plan_effort = "max"
+			plugin.apply(ctx, cfg)
+			cmd.run("on")
+			-- Clamping "max" to "high" emits a one-time warning toast (#118)
+			local clamp_warn = false
+			for _, n in ipairs(notices) do
+				if n.level == "warning" and n.msg:find("clamped", 1, true) then
+					clamp_warn = true
+				end
+			end
+			expect.truthy(clamp_warn)
+
+			-- Rejected /plan effort emits visible warning toast (#109)
+			notices = {}
+			local rej = cmd.run("effort bogus")
+			expect.eq(rej.status, "rejected")
+			expect.eq(notices[#notices].level, "warning")
+
+			-- Plan review uses concise summary body while keeping full Markdown preview (#128) and exit_plan_mode has summary/render (#122)
+			local long_plan = "# Build Feature\n\n" .. string.rep("- Step item\n", 40)
+			expect.eq(tools.exit_plan_mode.summary({ plan = long_plan }), "ExitPlanMode(Build Feature)")
+			local res = tools.exit_plan_mode.execute(
+				{ plan = long_plan },
+				{ cancel = mare.task.token(), tool_call_id = "c-p2" }
+			)
+			expect.falsy(res.is_error)
+			expect.truthy(selected_opts and type(selected_opts.body) == "string")
+			expect.falsy(selected_opts.body:find("- Step item", 1, true))
+			expect.truthy(selected_opts.body:find("Build Feature", 1, true))
+			expect.truthy(selected_opts.items[1].preview ~= nil)
+			expect.truthy(tools.exit_plan_mode.render({ plan = long_plan }, res, false) ~= nil)
+		end
+	)
 end)

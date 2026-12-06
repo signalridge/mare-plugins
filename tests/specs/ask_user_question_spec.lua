@@ -72,7 +72,7 @@ describe("ask_user_question", function()
 				if label:find(step.label, 1, true) then
 					expect.falsy(type(row) ~= "string" and row.disabled, "clicked disabled row: " .. label)
 					expect.falsy(type(row) ~= "string" and row.header, "clicked header row: " .. label)
-					return i, opts.tabs and active_tab or nil
+					return i, opts.tabs and active_tab or nil, step.key
 				end
 			end
 			error("missing row " .. tostring(step.label))
@@ -468,7 +468,7 @@ describe("ask_user_question", function()
 					expect.truthy(opts.tabs[1].name:find("Target", 1, true))
 					expect.eq(opts.tabs[1].items[1].header, true)
 					expect.eq(opts.tabs[1].items[1].label, "Which target?")
-					expect.match(opts.tabs[1].items[3].label, "^%[ %] Beta")
+					expect.eq(opts.tabs[1].items[3].label, "Beta")
 				end,
 			},
 			{ label = "Submit answers" },
@@ -495,8 +495,8 @@ describe("ask_user_question", function()
 				check = function(opts)
 					expect.eq(opts.tab, 1)
 					expect.truthy(opts.tabs[1].name:find("Target", 1, true))
-					expect.match(opts.tabs[1].items[2].label, "^%[ %] Alpha")
-					expect.match(opts.tabs[1].items[3].label, "^%[ %] Beta")
+					expect.eq(opts.tabs[1].items[2].label, "Alpha ★ Recommended")
+					expect.eq(opts.tabs[1].items[3].label, "Beta")
 				end,
 			},
 			{ label = "Submit answers" },
@@ -523,7 +523,7 @@ describe("ask_user_question", function()
 				check = function(opts)
 					expect.eq(opts.tab, 1)
 					expect.truthy(opts.tabs[1].name:find("Target", 1, true))
-					expect.match(opts.tabs[1].items[3].label, "^%[ %] Beta")
+					expect.eq(opts.tabs[1].items[3].label, "Beta")
 				end,
 			},
 			{ label = "Submit answers" },
@@ -960,5 +960,134 @@ describe("ask_user_question", function()
 		expect.eq(err_res.is_error, true)
 		expect.falsy(err_res.content:find("%.lua:%d+:"))
 		expect.truthy(err_res.content:find("questions", 1, true))
+	end)
+
+	it("names exact failing fields and limits in validation errors (#126)", function()
+		local long_id = string.rep("x", 65)
+		local r_id = tool.execute({ questions = { base_q({ id = long_id }) } }, { cancel = mare.task.token() })
+		expect.eq(r_id.is_error, true)
+		expect.truthy(r_id.content:find("id", 1, true))
+		expect.truthy(r_id.content:find("64", 1, true))
+
+		local r_header = tool.execute(
+			{ questions = { base_q({ header = "Database choice" }) } },
+			{ cancel = mare.task.token() }
+		)
+		expect.eq(r_header.is_error, true)
+		expect.truthy(r_header.content:find("header", 1, true))
+		expect.truthy(r_header.content:find("12", 1, true))
+
+		local r_label = tool.execute({
+			questions = {
+				base_q({
+					options = {
+						{ label = string.rep("a", 121) },
+						{ label = "Beta" },
+					},
+				}),
+			},
+		}, { cancel = mare.task.token() })
+		expect.eq(r_label.is_error, true)
+		expect.truthy(r_label.content:find("option.label", 1, true))
+		expect.truthy(r_label.content:find("120", 1, true))
+	end)
+
+	it("omits checkboxes on single-select and supports Space toggle on multi_select (#101)", function()
+		local single = base_q({ id = "single", header = "Single" })
+		local multi = base_q({ id = "multi", header = "Multi", multi_select = true })
+		local saw_single = false
+		local saw_toggle_key = false
+		local res = run_tool({ single, multi }, {
+			-- Single select has no "[ ] " checkboxes; Space is ignored on single-select option
+			{
+				label = "Alpha",
+				key = " ",
+				check = function(opts)
+					saw_single = true
+					expect.falsy(opts.tabs[1].items[2].label:find("^%["))
+					expect.truthy(type(opts.keys) == "table" and opts.keys[1].key == " ")
+					saw_toggle_key = opts.keys[1].label == "toggle"
+				end,
+			},
+			-- Still on tab 1 because Space did not select single-select item; press Enter on Alpha
+			{
+				label = "Alpha",
+				check = function(opts)
+					expect.eq(opts.tab, 1)
+				end,
+			},
+			-- Now on tab 2 (multi_select); Space toggles Alpha without advancing
+			{
+				label = "Alpha",
+				key = " ",
+				check = function(opts)
+					expect.eq(opts.tab, 2)
+					expect.match(opts.tabs[2].items[2].label, "^%[ %] Alpha")
+				end,
+			},
+			-- Alpha should now be checked [x]; toggle Beta with Enter too, then Done
+			{
+				label = "Beta",
+				check = function(opts)
+					expect.eq(opts.tab, 2)
+					expect.match(opts.tabs[2].items[2].label, "^%[x%] Alpha")
+				end,
+			},
+			{ label = "Done" },
+			{ label = "Submit answers" },
+		})
+		expect.truthy(saw_single)
+		expect.truthy(saw_toggle_key)
+		expect.falsy(res.is_error)
+		expect.eq(res.details.answers[1].selected[1], "Alpha")
+		expect.eq(res.details.answers[2].selected[1], "Alpha")
+		expect.eq(res.details.answers[2].selected[2], "Beta")
+	end)
+
+	it("uses compact layout at 60x15 so Dismiss questions fits within 7 rows (#125)", function()
+		local orig_width, orig_height = mare.ui.width, mare.ui.height
+		mare.ui.width = function()
+			return 60
+		end
+		mare.ui.height = function()
+			return 15
+		end
+		local ok, err = pcall(function()
+			local res = run_tool({ base_q(), base_q({ id = "q2", header = "Next", question = "Next?" }) }, {
+				{
+					label = "Alpha",
+					check = function(opts)
+						expect.eq(opts.body, nil)
+						expect.eq(opts.tabs[1].items[1].header, true)
+						-- Compact single-select omits disabled Done row so all trailing actions fit in <= 7 rows
+						expect.truthy(#opts.tabs[1].items <= 7)
+						local found_dismiss = false
+						for _, item in ipairs(opts.tabs[1].items) do
+							if item.label == "Dismiss questions" then
+								found_dismiss = true
+							end
+						end
+						expect.truthy(found_dismiss)
+					end,
+				},
+				{ label = "Beta" },
+				{ label = "Submit answers" },
+			})
+			expect.falsy(res.is_error)
+		end)
+		mare.ui.width, mare.ui.height = orig_width, orig_height
+		assert(ok, err)
+	end)
+
+	it("provides summary and render callbacks on ask_user_question (#122)", function()
+		expect.eq(tool.summary({ questions = { base_q(), base_q({ id = "q2" }) } }), "AskUserQuestion(Target, Target)")
+		local node = tool.render({}, {
+			details = {
+				answers = {
+					{ id = "target", header = "Target", selected = { "Alpha" } },
+				},
+			},
+		}, false)
+		expect.truthy(node ~= nil)
 	end)
 end)

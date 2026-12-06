@@ -20,18 +20,62 @@ return function(ctx, rt)
 		end
 	end)
 
+	local function show_long_view(title, lines, plain_fallback, level)
+		if
+			mare
+			and mare.mode ~= "rpc"
+			and mare.mode ~= "acp"
+			and mare.ui
+			and type(mare.ui.connected) == "function"
+			and mare.ui.connected()
+			and type(mare.ui.overlay) == "function"
+			and type(mare.ui.Lines) == "function"
+			and type(mare.ui.Paragraph) == "function"
+		then
+			local nodes = {}
+			for _, line in ipairs(lines) do
+				if line == "" and type(mare.ui.Gap) == "function" then
+					nodes[#nodes + 1] = mare.ui.Gap(1)
+				else
+					nodes[#nodes + 1] = mare.ui.Paragraph(line)
+				end
+			end
+			if pcall(mare.ui.overlay, title, mare.ui.Lines(nodes)) then
+				return
+			end
+		end
+		mare.ui.notify(plain_fallback, level or "info")
+	end
+
 	local function inspect_preset(inspected)
 		local def = rt.read(inspected)
 		if def then
-			local body = table.concat(
-				D.format_definition_lines(def, rt.is_default(inspected), rt.staged_id() == inspected),
-				"\n"
-			)
-			mare.ui.notify(def.name .. " [" .. inspected .. "]\n" .. (def.description or "") .. "\n" .. body, "info")
+			local detail_lines = D.format_definition_lines(def, rt.is_default(inspected), rt.staged_id() == inspected)
+			local header = def.name .. " [" .. inspected .. "]"
+			local all_lines = { header }
+			if def.description and def.description ~= "" then
+				all_lines[#all_lines + 1] = def.description
+			end
+			all_lines[#all_lines + 1] = ""
+			for _, line in ipairs(detail_lines) do
+				all_lines[#all_lines + 1] = line
+			end
+			local body = table.concat(detail_lines, "\n")
+			show_long_view(header, all_lines, header .. "\n" .. (def.description or "") .. "\n" .. body, "info")
 			return
 		end
 		if rt.broken_lines[inspected] then
-			mare.ui.notify(inspected .. " [broken]\n" .. table.concat(rt.broken_lines[inspected], "\n"), "warning")
+			local header = inspected .. " [broken]"
+			local all_lines = { header, "" }
+			for _, line in ipairs(rt.broken_lines[inspected]) do
+				all_lines[#all_lines + 1] = line
+			end
+			show_long_view(
+				header,
+				all_lines,
+				header .. "\n" .. table.concat(rt.broken_lines[inspected], "\n"),
+				"warning"
+			)
 			return
 		end
 		return reject_notice("Unknown preset: " .. inspected)
@@ -137,6 +181,7 @@ return function(ctx, rt)
 					"Staged preset for next session: "
 				)
 			end
+			local list_mode = false
 			if id == "" then
 				local picked, err_res = pick_preset()
 				if not picked then
@@ -144,6 +189,7 @@ return function(ctx, rt)
 				end
 				id = picked
 			elseif id == "list" then
+				list_mode = true
 				id = ""
 			end
 			if id ~= "" then
@@ -152,13 +198,28 @@ return function(ctx, rt)
 					return reject_notice(err)
 				end
 			end
+			if not list_mode then
+				mare.ui.notify(
+					("Preset: %s. Prompt/tools are live session only; /preset list for all presets."):format(
+						rt.active() or "none"
+					),
+					"info"
+				)
+				return
+			end
 			local ids = {}
 			for _, row in ipairs(rt.list()) do
 				local tail = row.broken and (" — broken: " .. row.broken)
 					or (row.description and " — " .. row.description or "")
 				ids[#ids + 1] = ("%s [%s]%s%s"):format(row.name, row.id, D.format_badges(row), tail)
 			end
-			mare.ui.notify(
+			local overlay_lines = { "Active: " .. (rt.active() or "none"), LIVE_NOTE, "" }
+			for _, entry in ipairs(ids) do
+				overlay_lines[#overlay_lines + 1] = entry
+			end
+			show_long_view(
+				"Presets",
+				overlay_lines,
 				("Preset: %s. %s\n%s"):format(rt.active() or "none", LIVE_NOTE, table.concat(ids, "\n")),
 				"info"
 			)

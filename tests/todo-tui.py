@@ -177,13 +177,17 @@ class Terminal:
         self.master, slave = pty.openpty()
         self.screen = ScreenBuffer(28, 90)
         self.resize(28, 90)
+        def ctty():
+            os.setsid()
+            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
         self.p = subprocess.Popen(
             [binary, "-C", work, "--yolo", "--set", "plugins.onboarding.plugins=false", *args],
             stdin=slave,
             stdout=slave,
             stderr=slave,
             env=dict(os.environ, TERM="xterm-256color", **(env or {})),
-            start_new_session=True,
+            preexec_fn=ctty,
         )
         os.close(slave)
         self.raw = bytearray()

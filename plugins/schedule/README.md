@@ -17,17 +17,22 @@
 - `/schedule limits`
 - `/loop [interval] <prompt> | list | pause|resume|stop <id>`
 
-Example `/schedule create` payload:
+Example `/schedule create` and `/schedule edit` payloads:
 
 ```text
 /schedule create {"title":"Check build","prompt":"Check the build results","timing":{"kind":"after","after_seconds":120},"target":{"kind":"session","session_id":"CURRENT_SESSION_ID"}}
+/schedule edit {"id":"TASK_ID","action":"update","patch":{"title":"Updated build check","active":true},"expected_updated_at":"2026-01-01T00:00:00Z"}
 ```
 
-The seven `/schedule` timing selectors pair `kind` with its value field:
+Timing objects are always nested under `timing` (top-level `kind` is rejected with `Unknown field: kind`). The seven `/schedule` timing selectors pair `kind` with its value field:
 
 - `kind = "after"` with `after_seconds` (`>= 1`), e.g. `{"kind":"after","after_seconds":120}`
 - `kind = "every"` with `every_seconds` (`>= 60`), e.g. `{"kind":"every","every_seconds":60}`
-- `kind = "at"`, `kind = "daily"`, `kind = "weekly"`, `kind = "cron"`, and `kind = "rrule"`
+- `kind = "at"` with `at` (ISO-8601 string or `{ "date": "YYYY-MM-DD", "time": "HH:MM[:SS]", "time_zone": "Region/City" }`)
+- `kind = "daily"` with `daily` (`{ "time": "HH:MM[:SS]", "time_zone": "Region/City" }`)
+- `kind = "weekly"` with `weekly` (`{ "time": "HH:MM[:SS]", "time_zone": "Region/City", "weekdays": [1, 3, 5] }`, ISO weekdays `1..7` Monday..Sunday)
+- `kind = "cron"` with `cron` (`{ "expression": "0 9 * * 1-5", "time_zone": "Region/City" }`)
+- `kind = "rrule"` with `rrule` (`"DTSTART;TZID=UTC:...\nRRULE:..."`)
 
 Date, timezone, recurrence validation, and occurrence calculations use `mare.time.query`.
 
@@ -37,7 +42,7 @@ Model tools:
 - `schedule_list`, `schedule_view`, and `schedule_edit`: manage durable definitions (delegated subagents with `mare.agent_id` are rejected with `subagent_session`).
 - `schedule_set_next_delay`: requires `task_id`, `revision`, `run_token`, `delay_ms` (`60000..3600000`), and `reason`. Adjusts the next delay for a running adaptive `/loop` task.
 
-Temporary `/loop` tasks stay session-only and expire after seven days (fixed intervals of seven days or longer are rejected because they cannot fire within that lifetime); durable `/schedule` definitions do not expire after seven days.
+Temporary `/loop` tasks stay session-only, expire after seven days (fixed intervals of seven days or longer are rejected because they cannot fire within that lifetime), and are cleared across `-c` restarts/resumes as well as session forks; durable `/schedule` definitions survive restarts and do not expire after seven days.
 
 ## Targets, error codes, and delivery stages
 
@@ -47,7 +52,7 @@ Keep four stages distinct: creating a temporary `/loop`, saving a durable `/sche
 - **Delivery history vs. completion**: Delivery history confirms durable inbox enqueue via `ctx.agent:enqueue` and records the native input ID and prompt snapshot; it does not confirm that the model turn finished running. Deleting a task stops future deliveries without cancelling messages already in the inbox.
 - **Immediate runs (`schedule:run` vs. `/schedule run ID`)**: triggers an immediate delivery while keeping future scheduled occurrences intact.
   - The Lua service `schedule:run` returns `{ id, admitted = false, delivery_floor_ends_at = ... }` if invoked inside the minimum delivery floor. When `ctx.agent:enqueue` is absent, internal delivery fails with `delivery_unavailable` and the public `schedule:run` service raises `schedule.schedule_unavailable`. If `ctx.agent:enqueue` is present and only `ctx.agent:resume_input` is absent, enqueue can still succeed and return `admitted = true`.
-  - The `/schedule run ID` slash command prints the result JSON in a UI notification and returns `{ status = "completed" }` even when `admitted` is `false` (it returns `{ status = "rejected", reason = ... }` on errors, displaying `delivery_unavailable: ...` or `target_unavailable: ...` in the notification). Callers checking slash-command status should inspect the payload rather than assuming `status = "completed"` means the prompt was admitted.
+  - The `/schedule` slash command formats results as human-readable UI notifications and returns `{ status = "completed" }` even when `run` reports `admitted = false` (it returns `{ status = "rejected", reason = ... }` on errors, displaying `delivery_unavailable: ...` or `target_unavailable: ...` in the notification). Callers checking slash-command status should inspect the result rather than assuming `status = "completed"` means the prompt was admitted.
 - **Concurrency and unconfirmed receipts**: Concurrent edits use namespace revision CAS (external edits can also pass `expected_updated_at`). If an enqueue attempt ends without a confirmed receipt (an unknown ACK), the task stays paused pending reconciliation instead of retrying blindly and risking duplicate prompts. Storage corruption or an unknown schema version fails closed.
 
 ## Plan mode, forks, and scheduler loop

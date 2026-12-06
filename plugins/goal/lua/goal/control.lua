@@ -450,6 +450,6 @@ return function(ctx, store, serial, cfg, M, mutate)
 			end
 			g.status = status
 			return g
-		end)
+		end, user and ref == nil)
 	end
 end

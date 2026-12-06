@@ -3725,4 +3725,36 @@ describe("terminal", function()
 			expect.eq(#pty_state[3].writes, 0)
 		end
 	)
+
+	it("strips sandbox and plugin paths in Config.clean_error and keeps normalized cfg in open/start (#106)", function()
+		local Config = require("terminal.config")
+		expect.eq(
+			Config.clean_error(
+				"runtime error: sandbox:1: /repo/plugins/terminals:842: Terminal cwd is not an accessible directory"
+			),
+			"Terminal cwd is not an accessible directory"
+		)
+		local dirty = {
+			shell_dialect = "bash",
+			shell = nil,
+			shell_args = {},
+			max_sessions = 4,
+			enable_run_in_background = true,
+			buffer_bytes = 4096,
+			read_max_bytes = 8192,
+			scrollback_lines = 100,
+			rows = 40,
+			cols = 160,
+			timeout_ms = 1000,
+			idle_silence_ms = 100,
+			poll_interval_ms = 50,
+			stop_grace_ms = 100,
+			handoff_grace_ms = 10,
+			prompt_tail_grace_ms = 10,
+		}
+		local warnings = Config.normalize(dirty)
+		expect.truthy(#warnings >= 2)
+		expect.eq(dirty.read_max_bytes, 4096)
+		expect.eq(dirty.handoff_grace_ms, 50)
+	end)
 end)

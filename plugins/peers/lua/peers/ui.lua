@@ -101,7 +101,10 @@ local function pick_peer(peers, target_arg)
 	local matches = {}
 	local target_pid = tonumber(target_arg)
 	for _, p in ipairs(peers) do
-		if p.name == target_arg or (target_pid and p.pid == target_pid) then
+		local plugins = type(p.plugins) == "table" and p.plugins or nil
+		local session = plugins and type(plugins.session) == "table" and plugins.session or nil
+		local sname = session and type(session.name) == "string" and session.name or nil
+		if p.name == target_arg or sname == target_arg or (target_pid and p.pid == target_pid) then
 			matches[#matches + 1] = p
 		end
 	end

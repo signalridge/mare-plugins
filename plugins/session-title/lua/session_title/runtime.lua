@@ -643,6 +643,7 @@ return function(ctx, cfg)
 		availability = { "session", "main" },
 		run = function(args)
 			local ok, err
+			local notice_msg
 			if args == "refresh" then
 				local call_ok, call_res, call_err = pcall(service.refresh)
 				if not call_ok then
@@ -651,11 +652,19 @@ return function(ctx, cfg)
 					ok, err = false, tostring(call_err)
 				else
 					ok = true
+					local cur = snapshot().name
+					notice_msg = cur and ("Session title refreshed: " .. cur) or "Session title refreshed (none set)."
 				end
 			elseif args == "cancel" then
 				ok = service.cancel()
+				if ok then
+					notice_msg = "Session title generation cancelled."
+				end
 			elseif args:match("^rename%s+") then
 				ok, err = pcall(service.rename, nil, nil, args:match("^rename%s+(.+)$"))
+				if ok then
+					notice_msg = "Session title renamed: " .. (snapshot().name or "")
+				end
 			elseif args == "" then
 				mare.ui.notify(snapshot().name or "No session title", "info")
 				return
@@ -663,7 +672,9 @@ return function(ctx, cfg)
 				err = "Usage: /title [refresh|cancel|rename TEXT]"
 			end
 			if not ok then
-				mare.ui.notify(tostring(err), "warning")
+				mare.ui.notify(require("mare_lib").clean_error(err), "warning")
+			elseif notice_msg then
+				mare.ui.notify(notice_msg, "info")
 			end
 		end,
 	})

@@ -679,4 +679,72 @@ describe("peers", function()
 			expect.eq(#listed.details.peers, 2)
 		end
 	)
+
+	it(
+		"resolves unique plugins.session.name targets, rejects ambiguous names, and provides peer_list summary/render (#113, #122)",
+		function()
+			mount()
+			entries = {
+				{
+					name = "work-1111",
+					pid = mare.pid + 1,
+					cwd = "/tmp/a",
+					started_at_ms = 100,
+					status = { state = "idle" },
+					plugins = { session = { session_id = "s-a", name = "peerA" } },
+				},
+				{
+					name = "work-2222",
+					pid = mare.pid + 2,
+					cwd = "/tmp/b",
+					started_at_ms = 200,
+					status = { state = "idle" },
+					plugins = { session = { session_id = "s-b", name = "dup" } },
+				},
+				{
+					name = "work-3333",
+					pid = mare.pid + 3,
+					cwd = "/tmp/c",
+					started_at_ms = 300,
+					status = { state = "idle" },
+					plugins = { session = { session_id = "s-c", name = "dup" } },
+				},
+			}
+
+			local filtered = tools.peer_list.execute({ name = "peerA" })
+			expect.falsy(filtered.is_error)
+			expect.eq(#filtered.details.peers, 1)
+			expect.eq(filtered.details.peers[1].name, "work-1111")
+			expect.eq(tools.peer_list.summary({ name = "peerA" }), "PeerList(name=peerA)")
+			expect.truthy(tools.peer_list.render({}, filtered, true) ~= nil)
+
+			local sent_to = nil
+			mare.peers.connect = function(target)
+				sent_to = target
+				return {
+					info = function()
+						return { name = target }
+					end,
+					send = function()
+						return { message_id = "m1", status = "delivered" }
+					end,
+					status = function()
+						return { state = "idle" }
+					end,
+					close = function() end,
+				}
+			end
+
+			local send_res = tools.peer_send.execute({ to = "peerA", message = "hello peerA" }, {})
+			expect.falsy(send_res.is_error)
+			expect.eq(sent_to, "work-1111")
+
+			local st_res = tools.peer_status.execute({ to = "peerA" }, {})
+			expect.falsy(st_res.is_error)
+
+			local amb_res = tools.peer_send.execute({ to = "dup", message = "hi" }, {})
+			expect.truthy(amb_res.is_error)
+			expect.truthy(amb_res.content:find("Ambiguous session name", 1, true))
+		end
+	)
 end)

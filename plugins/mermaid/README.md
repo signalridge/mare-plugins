@@ -51,7 +51,7 @@ mare.plugins.add {
 - `/mermaid` or `/mermaid view`: open the interactive Mermaid Viewer (`+`/`=` and `-` for 50% to 200% zoom, `0` to reset, `s` to toggle source, `c` to copy active source, `[`/`]` to switch active diagrams).
 - `/mermaid copy [index]`: copy raw diagram source.
 - `/mermaid on|off|toggle|prefs|status`: control automatic fence rendering.
-- `/mermaid zoom <50-200|in|out|reset|status>`: adjust inline zoom and re-render.
+- `/mermaid zoom <50-200|in|out|reset|status>`: adjust inline zoom and re-render (zoom state is in-memory and resets to `100%` across `-c` restarts/resumes).
 
 Expanded fences render at `expanded_max_rows` (default `40`) followed by the full source. Because the terminal owns native scrollback and sends no scroll notifications, press `Ctrl+T` after reflow to rematerialize older image references. Cancellation or timeout discards late results; settling the tool does not wait for every descendant browser process to exit.
 

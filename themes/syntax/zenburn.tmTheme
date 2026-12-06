@@ -506,7 +506,7 @@
 			<key>settings</key>
 			<dict>
 				<key>background</key>
-				<string>#9F9D15</string>
+				<string>#9a9814</string>
 				<key>foreground</key>
 				<string>#FFFFFF</string>
 			</dict>
@@ -599,7 +599,7 @@
 			<key>settings</key>
 			<dict>
 				<key>foreground</key>
-				<string>#9E6A5F</string>
+				<string>#9f6b5f</string>
 			</dict>
 		</dict>
 		<dict>
@@ -819,7 +819,7 @@
 			<key>settings</key>
 			<dict>
 				<key>foreground</key>
-				<string>#D02000</string>
+				<string>#e92400</string>
 			</dict>
 		</dict>
 	</array>

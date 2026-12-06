@@ -72,13 +72,29 @@ return {
 						else
 							mare.ui.notify(("Cell %s stop unconfirmed."):format(cell_id), "error")
 						end
-					elseif args == "reset" or args == "stop" then
+					elseif args == "reset" then
 						local ok = pcall(ctx.cells.reset, ctx.cells)
 						mare.ui.notify(
 							ok and "Program memory reset; completed tool effects remain."
 								or "Script stop unconfirmed; memory was not reset.",
 							ok and "info" or "error"
 						)
+					elseif args == "stop" then
+						local state = ctx.cells:get()
+						if (state and state.running or 0) == 0 then
+							mare.ui.notify(
+								"No scripts running; program memory preserved. Use /codemode reset to clear memory.",
+								"info"
+							)
+						else
+							local ok = pcall(ctx.cells.reset, ctx.cells)
+							mare.ui.notify(
+								ok
+										and "Stopped running scripts and reset program memory; completed tool effects remain."
+									or "Script stop unconfirmed; memory was not reset.",
+								ok and "info" or "error"
+							)
+						end
 					elseif args == "" or args == "status" then
 						local state = ctx.cells:get()
 						local active_cells, cursor = 0, nil

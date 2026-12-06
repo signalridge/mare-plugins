@@ -241,6 +241,18 @@ return function(ctx, cfg)
 		description = "Render Mermaid with an installed mmdc >=12 and Node. Uses normal tool approval/sandbox; source remains readable on failure. PNG artifacts use the shared output backend.",
 		side_effect = "external",
 		idempotent = false,
+		summary = function(args)
+			local fmt = type(args) == "table" and args.format or nil
+			local src = type(args) == "table" and type(args.source) == "string" and args.source or ""
+			local first_line = (src:match("^%s*([^\r\n]+)") or ""):gsub("%s+$", "")
+			if #first_line > 36 then
+				first_line = first_line:sub(1, 33) .. "..."
+			end
+			if fmt and fmt ~= "auto" then
+				return ("Mermaid(%s: %s)"):format(tostring(fmt), first_line ~= "" and first_line or "diagram")
+			end
+			return ("Mermaid(%s)"):format(first_line ~= "" and first_line or "diagram")
+		end,
 		parameters = {
 			type = "object",
 			additionalProperties = false,

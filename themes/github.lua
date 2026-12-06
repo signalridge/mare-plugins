@@ -42,7 +42,7 @@ return {
           <key>settings</key>
           <dict>
               <key>foreground</key>
-              <string>#969896</string>
+              <string>#8b8d8b</string>
           </dict>
       </dict>
       <dict>
@@ -320,7 +320,7 @@ return {
               <key>fontStyle</key>
               <string />
               <key>foreground</key>
-              <string>#63a35c</string>
+              <string>#5e9b58</string>
           </dict>
       </dict>
       <dict>
@@ -398,7 +398,7 @@ return {
               <key>fontStyle</key>
               <string></string>
               <key>foreground</key>
-              <string>#63a35c</string>
+              <string>#5e9b58</string>
           </dict>
       </dict>
       <dict>
@@ -519,7 +519,7 @@ return {
       <key>settings</key>
       <dict>
         <key>foreground</key>
-        <string>#ececec</string>
+        <string>#555555</string>
       </dict>
     </dict>
     </array>

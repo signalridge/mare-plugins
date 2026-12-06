@@ -30,18 +30,37 @@ return {
 	apply = function(ctx, config)
 		local policy = require("time_context.policy")
 		local opts = policy.options(config)
+		local function fail(err)
+			local s = require("mare_lib").clean_error(err)
+			while true do
+				local next_s = s:match("^sandbox:%d*:?%s*(.*)$")
+					or s:match("^[^:\r\n]*plugins/[^:\r\n]*:%d+:%s*(.*)$")
+					or s:match("^runtime error:%s*(.*)$")
+				if not next_s or next_s == s then
+					break
+				end
+				s = require("mare_lib").clean_error(next_s)
+			end
+			error(s, 0)
+		end
+		local function ensure(cond, err)
+			if not cond then
+				fail(err or "time-context assertion failed")
+			end
+			return cond
+		end
 		local function query(request)
 			local value, err = mare.time.query(request)
-			assert(value, err)
+			ensure(value, err)
 			return value
 		end
 		local function format(ms, zone, pattern)
 			return query({ action = "format", instant_ms = ms, timezone = zone, format = pattern }).text
 		end
 		local function canonical(zone, strict)
-			assert(type(zone) == "string", "client timezone must be a string")
+			ensure(type(zone) == "string", "client timezone must be a string")
 			if strict then
-				assert(
+				ensure(
 					zone ~= ""
 						and not zone:find("%s")
 						and (zone == "UTC" or zone:match("^[A-Z][A-Za-z0-9_%+%-]*/[A-Z][A-Za-z0-9_%+%-%/]*$")),
@@ -57,7 +76,7 @@ return {
 					and formatted.timezone
 				or zone
 			if strict then
-				assert(normalized == zone, "client timezone must be canonical: " .. zone)
+				ensure(normalized == zone, "client timezone must be canonical: " .. zone)
 			end
 			return normalized
 		end
@@ -72,7 +91,7 @@ return {
 			if opts.nonfatal_clock_read_errors then
 				warn("time-context activation host sample unavailable: " .. tostring(sample_err))
 			else
-				error(sample_err)
+				fail(sample_err)
 			end
 		end
 		ctx.agent:step_participant("time-context", function(previous, step)

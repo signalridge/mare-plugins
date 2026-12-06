@@ -125,29 +125,59 @@ describe("schedule durable domain", function()
 		expect.eq(env.cmds.schedule.run("view " .. rec_task.record.id).status, "rejected")
 	end)
 
-	it("formats /schedule list as readable text while preserving JSON for view and history", function()
-		env.ui_notices = {}
-		expect.eq(env.cmds.schedule.run("list").status, "completed")
-		expect.eq(env.ui_notices[#env.ui_notices].msg, "No scheduled tasks.")
+	it(
+		"formats /schedule commands as readable text without raw JSON and provides tool summary/render (#122)",
+		function()
+			env.ui_notices = {}
+			expect.eq(env.cmds.schedule.run("list").status, "completed")
+			expect.eq(env.ui_notices[#env.ui_notices].msg, "No scheduled tasks.")
 
-		local t = assert(domain.create(nil, nil, {
-			title = "Morning Check",
-			prompt = "Check inbox",
-			timing = { kind = "every", every_seconds = 120 },
-			target = { kind = "session", session_id = "sess-1" },
-		}))
-		env.ui_notices = {}
-		expect.eq(env.cmds.schedule.run("list").status, "completed")
-		local list_msg = env.ui_notices[#env.ui_notices].msg
-		expect.truthy(list_msg:find("Scheduled tasks:", 1, true))
-		expect.truthy(list_msg:find("Morning Check", 1, true))
-		expect.falsy(list_msg:find('{"items":', 1, true))
+			local t = assert(domain.create(nil, nil, {
+				title = "Morning Check",
+				prompt = "Check inbox",
+				timing = { kind = "every", every_seconds = 120 },
+				target = { kind = "session", session_id = "sess-1" },
+			}))
+			env.ui_notices = {}
+			expect.eq(env.cmds.schedule.run("list").status, "completed")
+			local list_msg = env.ui_notices[#env.ui_notices].msg
+			expect.truthy(list_msg:find("Scheduled tasks", 1, true))
+			expect.truthy(list_msg:find("Morning Check", 1, true))
+			expect.falsy(list_msg:find('{"items":', 1, true))
 
-		expect.eq(env.cmds.schedule.run("view " .. t.record.id).status, "completed")
-		expect.truthy(env.ui_notices[#env.ui_notices].msg:find('"title":"Morning Check"', 1, true))
-		expect.eq(env.cmds.schedule.run("history " .. t.record.id).status, "completed")
-		expect.truthy(env.ui_notices[#env.ui_notices].msg:find('"records":[]', 1, true))
-	end)
+			expect.eq(env.cmds.schedule.run("view " .. t.record.id).status, "completed")
+			local view_msg = env.ui_notices[#env.ui_notices].msg
+			expect.truthy(view_msg:find("Morning Check", 1, true))
+			expect.falsy(view_msg:find('{"record":', 1, true))
+
+			expect.eq(env.cmds.schedule.run("history " .. t.record.id).status, "completed")
+			local hist_msg = env.ui_notices[#env.ui_notices].msg
+			expect.truthy(hist_msg:find("No delivery receipts", 1, true))
+			expect.falsy(hist_msg:find('"records":[]', 1, true))
+
+			expect.eq(env.cmds.schedule.run("limits").status, "completed")
+			local limits_msg = env.ui_notices[#env.ui_notices].msg
+			expect.truthy(limits_msg:find("Minimum interval:", 1, true))
+			expect.falsy(limits_msg:find('"minimum_seconds":', 1, true))
+
+			expect.eq(env.cmds.schedule.run("delete-inactive").status, "completed")
+			local del_msg = env.ui_notices[#env.ui_notices].msg
+			expect.truthy(del_msg:find("Deleted 0 inactive", 1, true))
+			expect.falsy(del_msg:find('{"deleted":', 1, true))
+
+			expect.eq(env.tools.schedule_create.summary({ title = "T1" }), "ScheduleCreate(T1)")
+			expect.eq(env.tools.schedule_list.summary({ active = true }), "ScheduleList(active=true)")
+			expect.eq(env.tools.schedule_view.summary({ id = t.record.id }), "ScheduleView(" .. t.record.id .. ")")
+			expect.eq(
+				env.tools.schedule_edit.summary({ action = "update", id = t.record.id }),
+				"ScheduleEdit(update: " .. t.record.id .. ")"
+			)
+			local list_res = env.tools.schedule_list.execute({}, nil)
+			expect.truthy(env.tools.schedule_list.render({}, list_res, false) ~= nil)
+			local view_res = env.tools.schedule_view.execute({ id = t.record.id }, nil)
+			expect.truthy(env.tools.schedule_view.render({ id = t.record.id }, view_res, true) ~= nil)
+		end
+	)
 
 	it(
 		"emits non-waking change notices for external edits, skips self-actor, and keeps delete_inactive silent",

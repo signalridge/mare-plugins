@@ -936,4 +936,36 @@ describe("session-title", function()
 			ctx.session.add_record = orig_record
 		end
 	)
+
+	it(
+		"clamps fallback_max_bytes to max_title_bytes and notifies on /title rename, cancel, refresh (#114, #108)",
+		function()
+			local small_cfg = support.default_config(plugin)
+			small_cfg.llm = false
+			small_cfg.max_title_bytes = 10
+			expect.eq(small_cfg.fallback_max_bytes, 80)
+			plugin.apply(ctx, small_cfg)
+
+			notices = {}
+			cmd.run("rename My Custom Session Title")
+			expect.eq(notices[#notices].level, "info")
+			expect.truthy(notices[#notices].msg:find("Session title renamed:", 1, true))
+			expect.truthy(#state.name <= 10)
+
+			notices = {}
+			cmd.run("cancel")
+			expect.eq(notices[#notices].level, "info")
+			expect.truthy(notices[#notices].msg:find("cancelled", 1, true))
+
+			local llm_cfg = support.default_config(plugin)
+			plugin.apply(ctx, llm_cfg)
+			input("hello world")
+			drain()
+			notices = {}
+			cmd.run("refresh")
+			drain()
+			expect.eq(notices[#notices].level, "info")
+			expect.truthy(notices[#notices].msg:find("refreshed", 1, true))
+		end
+	)
 end)

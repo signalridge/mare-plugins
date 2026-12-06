@@ -402,6 +402,8 @@ function M.snapshot(board, opts, now)
 		ready = 0,
 		blocked = 0,
 		in_progress = 0,
+		active = 0,
+		stale = 0,
 		completed = 0,
 		cancelled = 0,
 	}
@@ -411,6 +413,13 @@ function M.snapshot(board, opts, now)
 			local v = M.task_view(board, raw, now, blocks_map)
 			counts.total = counts.total + 1
 			counts[v.status] = counts[v.status] + 1
+			if v.status == "in_progress" then
+				if v.lease_stale then
+					counts.stale = counts.stale + 1
+				else
+					counts.active = counts.active + 1
+				end
+			end
 			if v.ready then
 				counts.ready = counts.ready + 1
 			elseif v.blocked then
@@ -450,8 +459,8 @@ local function validate_lease_ms(lease_ms, default_ms, now)
 	if lease_ms == nil then
 		lease_ms = default_ms
 	end
-	if type(lease_ms) ~= "number" or lease_ms % 1 ~= 0 or lease_ms < 1 then
-		return nil, "lease_ms must be a positive integer"
+	if type(lease_ms) ~= "number" or lease_ms % 1 ~= 0 or lease_ms < 1000 then
+		return nil, "lease_ms must be an integer >= 1000"
 	end
 	if lease_ms > MAX_SAFE_INT then
 		return nil, "lease_ms exceeds maximum representable integer"

@@ -9,7 +9,7 @@ return {
 		blue = "#8ba4b0",
 		border = "#7a8382",
 		code_bg = "#131212",
-		del_bg = "#342524",
+		del_bg = "#2b2020",
 		del_word = "#4f3432",
 		dim = "#7b8483",
 		green = "#87a987",

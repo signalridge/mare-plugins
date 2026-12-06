@@ -2581,4 +2581,53 @@ describe("goal", function()
 		local short_out = run_summary_check(short_jp)
 		expect.eq(short_out.display_text, "Goal turn 1: " .. short_jp)
 	end)
+
+	it("rebases user-initiated pause onto latest serialized revision without stale error (#110)", function()
+		local rev = 1
+		local saved = make_goal("rebase pause")
+		local owner = { id = "sess-1", generation = "g1" }
+		local store = {
+			revision = rev,
+			owner = function()
+				return owner
+			end,
+			same = function(a, b)
+				return a.id == b.id and a.generation == b.generation
+			end,
+			get = function()
+				return saved
+			end,
+			commit = function(next_goal)
+				rev = rev + 1
+				saved = next_goal
+				return true, nil, {}
+			end,
+			publish = function() end,
+		}
+		-- Simulate concurrent commit advancing store.revision while serial waits
+		local serial = function(fn)
+			store.revision = store.revision + 1
+			return fn()
+		end
+		local rt_ctx = {
+			agent = ctx.agent,
+			session = ctx.session,
+			context = { invalidate = function() end, section = function() end },
+			policy = {
+				voter = function()
+					return function() end
+				end,
+			},
+			on = function() end,
+			effect = function() end,
+			inject = function() end,
+		}
+		local rt = runtime_factory(rt_ctx, store, serial, policy_mod, {
+			default_max_rounds = 256,
+			blocked_after_consecutive_rounds = 3,
+		})
+		local paused, err = rt.status("paused", true)
+		expect.truthy(paused, tostring(err))
+		expect.eq(paused.status, "paused")
+	end)
 end)

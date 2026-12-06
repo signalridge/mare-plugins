@@ -482,4 +482,22 @@ describe("todo", function()
 		)
 		expect.eq(widget.slot, "below-editor")
 	end)
+
+	it("emits confirmation notifications for /todos expand, collapse, and toggle (#108)", function()
+		plugin.apply(ctx, { allow_parallel_in_progress = false })
+		last_notice = nil
+		cmd.run("expand")
+		expect.eq(last_notice.level, "info")
+		expect.truthy(last_notice.msg:find("expanded", 1, true))
+
+		last_notice = nil
+		cmd.run("collapse")
+		expect.eq(last_notice.level, "info")
+		expect.truthy(last_notice.msg:find("collapsed", 1, true))
+
+		last_notice = nil
+		cmd.run("toggle")
+		expect.eq(last_notice.level, "info")
+		expect.truthy(last_notice.msg:find("expanded", 1, true))
+	end)
 end)

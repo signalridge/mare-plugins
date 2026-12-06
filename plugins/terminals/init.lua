@@ -302,7 +302,7 @@ return {
 		-- Follow optional jobs before registry so jobs_of() stays readable during registry's LIFO dispose.
 		local jobs_of = require("mare_lib").follow(ctx, "jobs")
 		local backends = require("terminal.backends")(ctx, cfg)
-		local registry = require("terminal.registry")(ctx, cfg, backends)
+		local registry = require("terminal.registry")(ctx, cfg, backends, normalize_cfg)
 		local lib = require("mare_lib")
 		local PANEL_MAX_PAYLOAD_BYTES = 512 * 1024
 		local PANEL_MAX_INSPECT_BYTES = 256 * 1024
@@ -589,7 +589,7 @@ return {
 				}
 			end,
 		})
-		local operations = require("terminal.operation")(ctx, cfg, registry, caps)
+		local operations = require("terminal.operation")(ctx, cfg, registry, caps, normalize_cfg)
 		local track = require("terminal.jobs")(ctx, jobs_of)
 		local function has_tool(name)
 			if type(ctx.tools.get) ~= "function" then
@@ -880,16 +880,16 @@ return {
 			"external",
 			function(args, tool)
 				local name = args.name and args.name:match("^%s*(.-)%s*$")
-				assert(not name or (#name > 0 and #name <= 64), "Terminal name must contain 1..64 bytes")
+				Config.ensure(not name or (#name > 0 and #name <= 64), "Terminal name must contain 1..64 bytes")
 				local cwd = resolve_open_cwd(args.cwd, tool.cwd or mare.cwd)
 				local st = mare.fs.stat(cwd)
-				assert(st and st.kind == "dir", "Terminal cwd is not an accessible directory")
+				Config.ensure(st and st.kind == "dir", "Terminal cwd is not an accessible directory")
 				local exec_id = resolve_execution_id(tool)
 				local entry = exec_id ~= nil and take_exec_binding(exec_id) or nil
 				local prior = direct_by_args[args]
 				direct_by_args[args] = nil
 				if exec_id ~= nil then
-					assert(policy_bound and entry ~= nil, "Missing permission launch binding for terminal_open")
+					Config.ensure(policy_bound and entry ~= nil, "Missing permission launch binding for terminal_open")
 				end
 				local backend = backends.get(args.type)
 				local expected_launch
@@ -953,16 +953,16 @@ return {
 			"external",
 			function(args, tool)
 				local r = registry:get(args.session_id)
-				assert(utf8.len(args.text), "Terminal input must be valid UTF-8")
+				Config.ensure(utf8.len(args.text), "Terminal input must be valid UTF-8")
 				local text = args.text .. (args.submit ~= false and "\r" or "")
-				assert(
+				Config.ensure(
 					#text <= 16384 and not text:find("\0", 1, true),
 					"Terminal input must be at most 16384 bytes and contain no NUL"
 				)
 				local ms = integer(args.wait_ms, cfg.timeout_ms, 0, cfg.timeout_ms, "wait_ms")
 				if args.run_in_background then
-					assert(allow_run_in_background, "Background send is disabled by enable_run_in_background")
-					assert(jobs_of(), "Background send requires the jobs service")
+					Config.ensure(allow_run_in_background, "Background send is disabled by enable_run_in_background")
+					Config.ensure(jobs_of(), "Background send requires the jobs service")
 				end
 				if tool.cancel:is_cancelled() then
 					abort_error("Terminal send cancelled before write")
@@ -1072,13 +1072,13 @@ return {
 			"external",
 			function(args, tool)
 				local r = registry:get(args.session_id)
-				assert(not r.closing and not r.eof, "Terminal closing or exited")
-				assert(caps.foreground_signals, "PTY_SIGNAL_UNSUPPORTED: foreground signalling unavailable")
+				Config.ensure(not r.closing and not r.eof, "Terminal closing or exited")
+				Config.ensure(caps.foreground_signals, "PTY_SIGNAL_UNSUPPORTED: foreground signalling unavailable")
 				if tool.cancel:is_cancelled() then
 					abort_error("Terminal signal cancelled before delivery")
 				end
 				local foreground = r.pty:foreground()
-				assert(
+				Config.ensure(
 					args.signal ~= "SIGKILL" or not foreground or foreground.pgid ~= r.shell_pgid,
 					"Refusing SIGKILL on terminal shell; use terminal_close"
 				)
