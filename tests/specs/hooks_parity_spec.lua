@@ -1124,6 +1124,12 @@ describe("hooks parity", function()
 			["/work/.mare/hooks.json"] = mare.json.encode_strict({
 				hooks = { PreToolUse = { { matcher = "read", hooks = { { command = "proj-check" } } } } },
 			}),
+			["/pkg/one/hooks.json"] = mare.json.encode_strict({
+				hooks = { PreToolUse = { { matcher = "edit", hooks = { { command = "pkg-mare-check" } } } } },
+			}),
+			["/pkg/one/hooks/hooks.json"] = mare.json.encode_strict({
+				hooks = { PreToolUse = { { matcher = "write", hooks = { { command = "pkg-claude-check" } } } } },
+			}),
 			["/home/.codex/hooks.json"] = mare.json.encode_strict({
 				hooks = { Stop = { { hooks = { { command = "codex-stop" } } } } },
 			}),
@@ -1138,7 +1144,7 @@ describe("hooks parity", function()
 		}
 		mare.plugins = {
 			dirs = function()
-				return {}
+				return { { name = "one/pkg", dir = "/pkg/one" } }
 			end,
 		}
 		mare.fs = {
@@ -1165,6 +1171,9 @@ describe("hooks parity", function()
 		expect.truthy(by_cmd["user-check"].label:find("^mare PreToolUse"))
 		expect.eq(by_cmd["proj-check"].source.dialect, "mare")
 		expect.truthy(by_cmd["proj-check"].label:find("^mare PreToolUse"))
+		expect.eq(by_cmd["pkg-mare-check"].source.dialect, "mare")
+		expect.truthy(by_cmd["pkg-mare-check"].label:find("^mare PreToolUse"))
+		expect.eq(by_cmd["pkg-claude-check"].source.dialect, "claude-code")
 		expect.eq(by_cmd["codex-stop"].source.dialect, "codex")
 
 		expect.eq(plugin.required, true)

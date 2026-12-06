@@ -130,6 +130,7 @@ button, input, select { font: inherit; color: inherit; }
   color: var(--text);
   font-size: 11px;
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
   transition: background 120ms ease, border-color 120ms ease;
 }
@@ -185,6 +186,7 @@ button, input, select { font: inherit; color: inherit; }
   border-radius: 999px;
   font-size: 11px;
   font-weight: 550;
+  white-space: nowrap;
   border: 1px solid var(--border);
   background: var(--bg-elevated);
   color: var(--text-muted);

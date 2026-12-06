@@ -71,6 +71,7 @@ export async function mountTerminalsPanel(ctx: MarePanelContext) {
   let snapshot: TerminalsSnapshot = { sessions: [], backends: [], max_sessions: 4 };
   let selectedId: string | null = null;
   let inspectOffset = 0;
+  let offsetHistory: number[] = [];
   let inspected: TerminalInspectPage | null = null;
   let inspectSeq = 0;
   let notice: string | null = null;
@@ -128,10 +129,14 @@ export async function mountTerminalsPanel(ctx: MarePanelContext) {
     return `0 of ${page.total_lines} lines${trunc}`;
   };
 
-  const selectTerminal = async (terminalId: string, offset = 0): Promise<void> => {
+  const selectTerminal = async (terminalId: string, offset = 0, preserveHistory = false): Promise<void> => {
     const reqSeq = ++inspectSeq;
+    const nextOffset = Math.max(0, offset);
+    if (!preserveHistory || terminalId !== selectedId || nextOffset === 0) {
+      offsetHistory = [];
+    }
     selectedId = terminalId;
-    inspectOffset = Math.max(0, offset);
+    inspectOffset = nextOffset;
     detailError = null;
     const target = (snapshot.sessions ?? []).find((s) => s.session_id === terminalId) ?? null;
     if (!canInspect || !target || target.retired) {
@@ -319,11 +324,14 @@ export async function mountTerminalsPanel(ctx: MarePanelContext) {
                     type: "button",
                     disabled: !hasOlder,
                     text: "Older",
-                    onClick: () =>
-                      void selectTerminal(
-                        selected.session_id,
-                        Math.min(Math.max(0, activeInspected.total_lines - 1), inspectOffset + PAGE_SIZE),
-                      ),
+                    onClick: () => {
+                      const nextOffset = Math.min(
+                        Math.max(0, activeInspected.total_lines - 1),
+                        Math.max(inspectOffset + 1, activeInspected.line_end),
+                      );
+                      offsetHistory.push(inspectOffset);
+                      void selectTerminal(selected.session_id, nextOffset, true);
+                    },
                   }),
                   el("button", {
                     key: `page-newer:${selected.session_id}`,
@@ -331,7 +339,12 @@ export async function mountTerminalsPanel(ctx: MarePanelContext) {
                     type: "button",
                     disabled: inspectOffset <= 0,
                     text: "Newer",
-                    onClick: () => void selectTerminal(selected.session_id, Math.max(0, inspectOffset - PAGE_SIZE)),
+                    onClick: () => {
+                      const prevOffset = offsetHistory.pop();
+                      const nextOffset =
+                        prevOffset !== undefined ? prevOffset : Math.max(0, inspectOffset - PAGE_SIZE);
+                      void selectTerminal(selected.session_id, nextOffset, true);
+                    },
                   }),
                   el("button", {
                     key: `page-latest:${selected.session_id}`,
@@ -429,6 +442,7 @@ export async function mountTerminalsPanel(ctx: MarePanelContext) {
           inspectSeq += 1;
           selectedId = fallbackId;
           inspectOffset = 0;
+          offsetHistory = [];
           inspected = null;
           detailError = null;
         }

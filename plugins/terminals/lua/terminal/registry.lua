@@ -129,8 +129,11 @@ return function(ctx, cfg, backends)
 			or effective_grace_ms <= 0
 			or not r.backend
 			or (r.backend.shell ~= "bash" and r.backend.shell ~= "powershell")
+			or r.shell_pgid == nil
 			or type(r.pty.try_wait) ~= "function"
 			or type(r.pty.write) ~= "function"
+			or type(r.pty.foreground) ~= "function"
+			or type(r.pty.view) ~= "function"
 		then
 			return
 		end
@@ -138,17 +141,31 @@ return function(ctx, cfg, backends)
 		if not ok_wait or exited ~= nil then
 			return
 		end
-		if type(r.pty.foreground) == "function" then
-			local ok_fg, fg = pcall(r.pty.foreground, r.pty)
-			if ok_fg and fg and r.shell_pgid and fg.pgid ~= r.shell_pgid then
-				return
-			end
+		local ok_fg, fg = pcall(r.pty.foreground, r.pty)
+		if not ok_fg or type(fg) ~= "table" or fg.pgid ~= r.shell_pgid then
+			return
 		end
-		if type(r.pty.view) == "function" then
-			local ok_v, view = pcall(r.pty.view, r.pty, { screen = false })
-			if ok_v and type(view) == "table" and view.alternate_screen then
-				return
-			end
+		local ok_v, view = pcall(r.pty.view, r.pty, { screen = false })
+		if
+			not ok_v
+			or type(view) ~= "table"
+			or view.alternate_screen
+			or type(view.prompt_generation) ~= "number"
+			or view.prompt_generation <= 0
+		then
+			return
+		end
+		if not Config.has_prompt_tail(r.pty, view, cfg.cols) then
+			return
+		end
+		local at_prompt = r.idle_at_prompt == true
+			or (
+				r.last_wait_reason ~= "stdin_read"
+				and type(r.pending_prompt_generation) == "number"
+				and view.prompt_generation > r.pending_prompt_generation
+			)
+		if not at_prompt then
+			return
 		end
 		local exit_cmd = r.backend.shell == "bash" and "\x15exit\r" or "exit\r"
 		local ok_w = pcall(r.pty.write, r.pty, exit_cmd)

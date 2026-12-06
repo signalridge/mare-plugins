@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "plugin": "schedule",
-  "dist_digest": "sha256:5af99d7278307e7bdadf3f6a96bfca8d3f67f8f3044874ee63d8eb4fb1fb5c53",
+  "dist_digest": "sha256:11772842514810e7bf38366f6439bb78d67ab3c056a80c8a105e5c7b2da41972",
   "files": [
     {
       "path": "index.html",
-      "size": 34798,
-      "sha256": "sha256:a3004d9db67a4e896bf0cf7110b486b385416899aea214525dcb214506012b1d"
+      "size": 34844,
+      "sha256": "sha256:5a8589e91a1841c25ea4d4e9658e47cf10e43f085b82ac3e8e3bfa3850f9ceb9"
     }
   ]
 }

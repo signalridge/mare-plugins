@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "plugin": "todo",
-  "dist_digest": "sha256:538fc5592e517f279cfbc7fadd509e4349d72b93d5a301639f33809e427e0f8e",
+  "dist_digest": "sha256:e8cb404a49b916b303fe40118ca8f0de190f023a17c37cdfd9af180170fc4c36",
   "files": [
     {
       "path": "index.html",
-      "size": 29589,
-      "sha256": "sha256:4531f5cefffbf493a8c3f9b1899109b3d106aac28a04b699063e34b10f1c5fd7"
+      "size": 29635,
+      "sha256": "sha256:a9099488b130b58a4dd4728f565edcc12d8f0db60e584c391527e1167885f944"
     }
   ]
 }

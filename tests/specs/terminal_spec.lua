@@ -3528,4 +3528,170 @@ describe("terminal", function()
 		expect.truthy(stop_calls >= 1)
 		expect.truthy(#writes >= 1 and writes[1]:find("exit\r", 1, true))
 	end)
+
+	it("fails closed in prompt_idle_exit during stdin_read / unprompted / missing foreground and normalizes runtime option/changed (#100, #115)", function()
+		local orig_notify = mare.ui and mare.ui.notify
+		local orig_log = mare.log
+		local orig_which = mare.proc and mare.proc.which
+		local orig_spawn = mare.pty and mare.pty.spawn
+		local _restore <close> = setmetatable({}, {
+			__close = function()
+				if mare.ui then
+					mare.ui.notify = orig_notify
+				end
+				mare.log = orig_log
+				if mare.proc then
+					mare.proc.which = orig_which
+				end
+				if mare.pty then
+					mare.pty.spawn = orig_spawn
+				end
+			end,
+		})
+
+		local log_warnings = {}
+		mare.ui = mare.ui or {}
+		mare.ui.notify = function() end
+		mare.log = function(level, msg)
+			if level == "warn" then
+				log_warnings[#log_warnings + 1] = msg
+			end
+		end
+		mare.proc.which = function(n)
+			if n == "bash" then
+				return "/bin/bash"
+			end
+			return nil
+		end
+
+		local pty_state = {}
+		mare.pty.spawn = function()
+			local tx, rx = mare.task.channel()
+			local st = {
+				writes = {},
+				exited = nil,
+				fg = { pgid = 321, input_waiting = false },
+				view = { prompt_generation = 1, tail = "mare> ", screen = "mare> ", alternate_screen = false },
+				closed_tok = mare.task.token(),
+			}
+			pty_state[#pty_state + 1] = st
+			return {
+				write = function(_, data)
+					st.writes[#st.writes + 1] = data
+					if data:find("exit\r", 1, true) then
+						st.exited = { code = 0 }
+						st.closed_tok:cancel()
+						pcall(tx.close, tx)
+					else
+						pcall(tx.send, tx, data)
+					end
+				end,
+				read_text = function()
+					local ok_r, chunk = pcall(rx.recv, rx)
+					if ok_r and chunk then
+						return chunk
+					end
+					return nil
+				end,
+				view = function()
+					return st.view
+				end,
+				page = function()
+					return { text = st.view.tail or "", total_lines = 1, line_begin = 0, line_end = 1, truncated = false }
+				end,
+				foreground = function()
+					return st.fg
+				end,
+				exit_status = function()
+					return st.exited
+				end,
+				try_wait = function()
+					return st.exited and st.exited.code or nil
+				end,
+				stop = function()
+					st.closed_tok:cancel()
+					pcall(tx.close, tx)
+					return { stopped = true, stop_unconfirmed = false }
+				end,
+				kill = function()
+					st.closed_tok:cancel()
+					pcall(tx.close, tx)
+				end,
+				pid = function()
+					return 321
+				end,
+			}
+		end
+
+		local tools, listeners = {}, {}
+		local ctx = {
+			tools = {
+				register = function(_, name, def)
+					tools[name] = def
+				end,
+			},
+			context = { section = function() end },
+			policy = { voter = function() end },
+			provide = function() end,
+			on = function(_, ev, fn)
+				listeners[ev] = fn
+			end,
+			effect = function() end,
+			spawn = function(_, fn)
+				return mare.task.spawn(fn)
+			end,
+		}
+		local cfg = copy_cfg()
+		cfg.poll_interval_ms = 10
+		cfg.handoff_grace_ms = 10
+		cfg.prompt_tail_grace_ms = 10
+		cfg.idle_silence_ms = 20
+		plugin.apply(ctx, cfg)
+
+		-- #100: runtime apply = "next_op" mutation followed by option/changed normalizes cross-field invariants
+		cfg.poll_interval_ms = 1000
+		cfg.buffer_bytes = 1024
+		cfg.read_max_bytes = 2048
+		listeners["option/changed"]({ name = "plugins.terminals.poll_interval_ms", value = 1000 })
+		expect.eq(cfg.handoff_grace_ms, 1000)
+		expect.eq(cfg.prompt_tail_grace_ms, 1000)
+		expect.eq(cfg.read_max_bytes, 1024)
+		expect.truthy(#log_warnings >= 2)
+		cfg.poll_interval_ms = 10
+		cfg.handoff_grace_ms = 10
+		cfg.prompt_tail_grace_ms = 10
+		cfg.buffer_bytes = 4 * 1024 * 1024
+		cfg.read_max_bytes = 256 * 1024
+
+		-- Case 1: foreground() returns nil before close -> fail-closed, no exit\r written
+		local open1 = tools.terminal_open.execute({ cwd = "/tmp" }, { cancel = mare.task.token() })
+		expect.falsy(open1.is_error)
+		pty_state[1].fg = nil
+		tools.terminal_close.execute({ session_id = open1.details.session_id }, { cancel = mare.task.token() })
+		expect.eq(#pty_state[1].writes, 0)
+
+		-- Case 2: stdin_read wait (e.g. bash builtin `read ans`) -> must NOT inject exit\r even when fg.pgid == shell_pgid
+		local open2 = tools.terminal_open.execute({ cwd = "/tmp" }, { cancel = mare.task.token() })
+		expect.falsy(open2.is_error)
+		local sid2 = open2.details.session_id
+		-- Simulate `read ans` blocking in shell_pgid with prompt_generation unchanged (even if tail matches "mare> ")
+		pty_state[2].fg = { pgid = 321, input_waiting = true }
+		local send_res = tools.terminal_send.execute({ session_id = sid2, text = "read ans" }, { cancel = mare.task.token() })
+		expect.falsy(send_res.is_error)
+		expect.eq(send_res.details.wait_reason, "stdin_read")
+		pty_state[2].writes = {}
+		tools.terminal_close.execute({ session_id = sid2 }, { cancel = mare.task.token() })
+		expect.eq(#pty_state[2].writes, 0)
+
+		-- Case 3: submit = false partial input -> must NOT inject exit\r
+		local open3 = tools.terminal_open.execute({ cwd = "/tmp" }, { cancel = mare.task.token() })
+		expect.falsy(open3.is_error)
+		local sid3 = open3.details.session_id
+		pty_state[3].view = { prompt_generation = 1, tail = "mare> partial", screen = "mare> partial", alternate_screen = false }
+		local partial_res = tools.terminal_send.execute({ session_id = sid3, text = "partial", submit = false }, { cancel = mare.task.token() })
+		expect.falsy(partial_res.is_error)
+		pty_state[3].writes = {}
+		tools.terminal_close.execute({ session_id = sid3 }, { cancel = mare.task.token() })
+		expect.eq(#pty_state[3].writes, 0)
+	end)
 end)

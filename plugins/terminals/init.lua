@@ -272,19 +272,30 @@ return {
 			"terminal requires safe PTY text and policy fencing"
 		)
 		local Config = require("terminal.config")
-		local cfg = raw_cfg
-		local ok_norm, warnings = pcall(Config.normalize, cfg)
-		if not ok_norm then
-			cfg = table.copy(raw_cfg)
-			warnings = Config.normalize(cfg)
-		end
-		for _, warning in ipairs(warnings) do
-			mare.log("warn", warning)
-			if mare.mode ~= "child" and mare.ui and type(mare.ui.notify) == "function" then
-				pcall(mare.ui.notify, warning, "warning")
+		local function normalize_cfg(target)
+			local ok_norm, warnings = pcall(Config.normalize, target)
+			if not ok_norm then
+				target = table.copy(target)
+				warnings = Config.normalize(target)
 			end
+			for _, warning in ipairs(warnings) do
+				mare.log("warn", warning)
+				if mare.mode ~= "child" and mare.ui and type(mare.ui.notify) == "function" then
+					pcall(mare.ui.notify, warning, "warning")
+				end
+			end
+			Config.validate(target)
+			return target
 		end
-		Config.validate(cfg)
+		local cfg = normalize_cfg(raw_cfg)
+		if type(ctx.on) == "function" then
+			ctx:on("option/changed", function(ev)
+				local name = type(ev) == "table" and ev.name or nil
+				if type(name) ~= "string" or name == "plugins.terminals" or name:sub(1, 18) == "plugins.terminals." then
+					normalize_cfg(cfg)
+				end
+			end)
+		end
 		-- Freeze for this plugin instance so schema and execute() stay aligned even if a runtime
 		-- write commits a new cfg value while a reload fails (takes effect once reload succeeds).
 		local allow_run_in_background = cfg.enable_run_in_background == true
@@ -640,6 +651,9 @@ return {
 					and (foreground or not caps.foreground)
 				then
 					r.shell_pgid = foreground and foreground.pgid
+					r.idle_at_prompt = true
+					r.last_wait_reason = "prompt"
+					r.pending_prompt_generation = nil
 					return "prompt"
 				end
 				if mare.task.clock() >= deadline then

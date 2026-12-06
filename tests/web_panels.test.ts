@@ -2356,6 +2356,89 @@ describe("@mare-web/panel-sdk and official web panels", () => {
       dom.restore();
     }
   });
+
+  test("terminals panel Older/Newer steps by returned line_end when byte truncation returns < 150 lines and SDK keeps buttons/badges nowrap", async () => {
+    const uiCss = readFileSync(join(REPO_ROOT, "packages/panel-sdk/src/ui.ts"), "utf8");
+    expect(uiCss).toMatch(/\.btn\s*\{[^}]*white-space:\s*nowrap/);
+    expect(uiCss).toMatch(/\.badge\s*\{[^}]*white-space:\s*nowrap/);
+
+    const dom = installMockDom();
+    const controller = new AbortController();
+    const inspectCalls: Array<{ offset: number; count: number }> = [];
+
+    const mockCtx: MarePanelContext = {
+      binding: {
+        scope: "session",
+        plugin: "terminals",
+        panel_id: "sessions",
+        instance_id: "inst-term-trunc-paging",
+        mount_generation: "1",
+      },
+      methods: ["terminals.snapshot", "terminals.inspect"],
+      theme: null,
+      signal: controller.signal,
+      async call<T>(method: string, params?: unknown): Promise<T> {
+        if (method === "terminals.snapshot") {
+          return {
+            backends: ["bash"],
+            max_sessions: 4,
+            sessions: [
+              {
+                session_id: "trunc-sess-1",
+                name: "trunc-session",
+                type: "bash",
+                status: "running",
+                screen: "END",
+              },
+            ],
+          } as T;
+        }
+        const p = (params ?? {}) as { offset?: number; count?: number };
+        const offset = p.offset ?? 0;
+        const count = p.count ?? 150;
+        inspectCalls.push({ offset, count });
+        const total = 500;
+        // Simulate 256 KiB byte truncation returning only 40 lines instead of 150
+        const returned = Math.min(40, Math.max(0, total - offset));
+        return {
+          session_id: "trunc-sess-1",
+          status: "running",
+          text: `OFFSET_${offset}`,
+          total_lines: total,
+          line_begin: offset,
+          line_end: offset + returned,
+          truncated: true,
+        } as T;
+      },
+      onThemeChange: () => () => {},
+      releaseFocus() {},
+    };
+
+    try {
+      const cleanup = await mountTerminalsPanel(mockCtx);
+      try {
+        await new Promise((r) => setTimeout(r, 20));
+        expect(inspectCalls[0]).toEqual({ offset: 0, count: 150 });
+        const olderBtn = dom.walkNodes().find((n) => n.tagName === "button" && n.textContent === "Older");
+        expect(olderBtn).toBeDefined();
+        olderBtn!.click();
+        await new Promise((r) => setTimeout(r, 20));
+        // Must advance to line_end (40), NOT 150
+        expect(inspectCalls[inspectCalls.length - 1]).toEqual({ offset: 40, count: 150 });
+
+        const newerBtn = dom.walkNodes().find((n) => n.tagName === "button" && n.textContent === "Newer");
+        expect(newerBtn).toBeDefined();
+        newerBtn!.click();
+        await new Promise((r) => setTimeout(r, 20));
+        expect(inspectCalls[inspectCalls.length - 1]).toEqual({ offset: 0, count: 150 });
+      } finally {
+        controller.abort();
+        cleanup();
+      }
+    } finally {
+      dom.restore();
+    }
+  });
 });
 
 interface MockNode {

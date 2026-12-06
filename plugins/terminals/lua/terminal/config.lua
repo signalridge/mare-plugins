@@ -255,7 +255,7 @@ function M.has_prompt_tail(pty, view, cols)
 	if type(view) == "table" and type(view.tail) == "string" and view.tail:sub(-6) == "mare> " then
 		return true
 	end
-	if type(cols) == "number" and cols < 8 and pty and type(pty.page) == "function" then
+	if type(cols) == "number" and cols < 9 and pty and type(pty.page) == "function" then
 		local ok_page, page = pcall(pty.page, pty, { offset = 0, count = 8, max_bytes = 256 })
 		if ok_page and type(page) == "table" and type(page.text) == "string" then
 			return page.text:gsub("\r?\n", ""):sub(-6) == "mare> "
@@ -275,7 +275,12 @@ function M.shell(cfg)
 		if cfg.shell_dialect == "pwsh" then
 			args = { "-NoLogo", "-NoProfile" }
 		elseif M.is_bash_executable(path) then
-			args = { "--noprofile", "--norc", "-i" }
+			if type(cfg.cols) == "number" and cfg.cols < 9 then
+				-- TERM=dumb forces GNU Readline horizontal-scroll-mode, truncating PS1 at cols 2..8.
+				args = { "--noprofile", "--norc", "--noediting", "-i" }
+			else
+				args = { "--noprofile", "--norc", "-i" }
+			end
 		else
 			args = { "-i" }
 		end

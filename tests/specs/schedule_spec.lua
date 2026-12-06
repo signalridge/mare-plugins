@@ -452,6 +452,21 @@ describe("schedule /loop scheduler", function()
 		expect.eq(notices[#notices].level, "error")
 		expect.truthy(notices[#notices].text:find("missing prompt", 1, true))
 
+		-- Fractional/unit-attempted intervals must be rejected, while word prompts starting with digits succeed.
+		for _, bad in ipairs({ ".5m", ".5m check", "1.5m check", "-5m check", "10ms check", "5" }) do
+			cmds.loop.run(bad)
+			expect.eq(#scheduler.list(), 0, "expected rejection for: " .. bad)
+			expect.eq(notices[#notices].level, "error", "expected error notice for: " .. bad)
+		end
+
+		for _, prompt_arg in ipairs({ "2fa-check", "2fa-check verify", "3d-model render", "1st-check" }) do
+			cmds.loop.run(prompt_arg)
+			local list = scheduler.list()
+			expect.eq(#list, 1, "expected adaptive loop for: " .. prompt_arg)
+			expect.eq(list[1].prompt, prompt_arg)
+			expect.truthy(control("stop", list[1].id))
+		end
+
 		cmds.loop.run("ping")
 		expect.eq(#scheduler.list(), 1)
 		expect.truthy(control("stop", scheduler.list()[1].id))

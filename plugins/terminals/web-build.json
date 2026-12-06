@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "plugin": "terminals",
-  "dist_digest": "sha256:bd93dca6695cfe9282c7f1d1924bd0b3b340ac798e30f3395b75e99f2bb70aa2",
+  "dist_digest": "sha256:b4f4ee6e581519c12446065dad86115809421c03434cbd453b31ab304004e0b0",
   "files": [
     {
       "path": "index.html",
-      "size": 33317,
-      "sha256": "sha256:4a456dbbc5b7fd61b7ed1f28bbba30f16ec70e8ff99595993ec8a7f224b03591"
+      "size": 33477,
+      "sha256": "sha256:7c4d3fe5c9633607d7dd3a74b76bb62e9992cd5dc039c682c6ead9eac412161b"
     }
   ]
 }

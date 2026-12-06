@@ -301,7 +301,7 @@ local function discover_sources(opts, warnings, is_trusted)
 			for _, pkg in ipairs(pkg_dirs) do
 				if type(pkg) == "table" and type(pkg.dir) == "string" then
 					try_load(pkg.dir .. "/hooks/hooks.json", { dialect = "claude-code", plugin_root = pkg.dir })
-					try_load(pkg.dir .. "/hooks.json", { plugin_root = pkg.dir })
+					try_load(pkg.dir .. "/hooks.json", { plugin_root = pkg.dir, default_dialect = "mare" })
 				end
 			end
 		end

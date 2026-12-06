@@ -16,7 +16,18 @@ if command -v cygpath >/dev/null 2>&1; then
   host_tmp_root="$(cygpath -m "$tmp_root")"
 fi
 disc_home=""
-trap 'if [[ "${KEEP_HOOK_TEST:-0}" == 1 ]]; then printf "hooks parity fixture: %s %s\n" "$tmp_root" "$disc_home"; else rm -rf "$tmp_root" ${disc_home:+"$disc_home"}; fi' EXIT
+xdg_cache_dir=""
+if [[ -z "${XDG_CACHE_HOME:-}" ]]; then
+  if [[ -n "${TMPDIR:-}" && "${TMPDIR%/}" != "/tmp" ]]; then
+    xdg_cache_dir="$(mktemp -d "${TMPDIR%/}/mare-hooks-xdg.XXXXXX")"
+  elif [[ -d /var/tmp && -w /var/tmp ]]; then
+    xdg_cache_dir="$(mktemp -d "/var/tmp/mare-hooks-xdg.XXXXXX")"
+  else
+    xdg_cache_dir="$(mktemp -d "${TMPDIR:-/tmp}/mare-hooks-xdg.XXXXXX")"
+  fi
+  export XDG_CACHE_HOME="$xdg_cache_dir"
+fi
+trap 'if [[ "${KEEP_HOOK_TEST:-0}" == 1 ]]; then printf "hooks parity fixture: %s %s %s\n" "$tmp_root" "$disc_home" "$xdg_cache_dir"; else rm -rf "$tmp_root" ${disc_home:+"$disc_home"} ${xdg_cache_dir:+"$xdg_cache_dir"}; fi' EXIT
 mkdir -p "$tmp_root/package/plugins" "$tmp_root/home/config" "$tmp_root/work/plugin-root"
 cp "$repo_root/mare-plugin.toml" "$tmp_root/package/"
 cp -R "$repo_root/plugins/hooks" "$repo_root/tests/fixtures/hooks-probe" "$tmp_root/package/plugins/"

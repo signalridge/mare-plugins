@@ -222,10 +222,11 @@ return function(ctx, cfg)
 			last_seen_revision = rev
 			last_seen_tasks = snapshot_index(result.tasks)
 		elseif not inside_mutate and rev ~= last_seen_revision then
+			local prev = last_seen_tasks or {}
 			local indexed = snapshot_index(result.tasks)
-			emit_external_diff(last_seen_tasks or {}, indexed, sync_notices)
 			last_seen_revision = rev
 			last_seen_tasks = indexed
+			emit_external_diff(prev, indexed, sync_notices)
 			ctx.bus:emit("schedule/changed", { revision = rev, source = "external" })
 		end
 		return result, rev

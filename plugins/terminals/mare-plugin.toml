@@ -23,7 +23,7 @@ tools = [
     "terminal_signal",
     "terminal_close",
 ]
-hooks = ["app/shutdown", "session/changed", "tool/before", "workspace/changed"]
+hooks = ["app/shutdown", "option/changed", "session/changed", "tool/before", "workspace/changed"]
 services = ["terminals"]
 
 [web]

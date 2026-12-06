@@ -788,6 +788,13 @@ describe("schedule durable domain", function()
 				end,
 				notify = function(_, text, nopts)
 					init_notices[#init_notices + 1] = { text = text, wake = nopts and nopts.wake }
+					if #init_notices == 1 then
+						-- Simulate yielding during notify commit while another request/prepare reads store (#129).
+						mare.task.sleep(1)
+						for _, fn in ipairs(init_listeners["request/prepare"] or {}) do
+							fn({ cancel = mare.task.token() })
+						end
+					end
 					return true
 				end,
 			},
