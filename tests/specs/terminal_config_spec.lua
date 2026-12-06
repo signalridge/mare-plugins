@@ -67,51 +67,57 @@ describe("terminal.config", function()
 		end, "Invalid terminal shell_args")
 	end)
 
-	it("normalizes cross-field limits with warnings, omits bash-only flags for /bin/sh, and strips raw paths (#100, #116)", function()
-		cfg.poll_interval_ms = 1000
-		cfg.rows = 1000
-		cfg.cols = 1000
-		cfg.buffer_bytes = 1024
-		cfg.read_max_bytes = 2048
-		local warnings = Config.normalize(cfg)
-		expect.eq(#warnings, 3)
-		Config.validate(cfg)
-		expect.eq(cfg.rows, 40)
-		expect.eq(cfg.cols, 160)
-		expect.eq(cfg.read_max_bytes, 1024)
-		expect.eq(cfg.handoff_grace_ms, 1000)
+	it(
+		"normalizes cross-field limits with warnings, omits bash-only flags for /bin/sh, and strips raw paths (#100, #116)",
+		function()
+			cfg.poll_interval_ms = 1000
+			cfg.rows = 1000
+			cfg.cols = 1000
+			cfg.buffer_bytes = 1024
+			cfg.read_max_bytes = 2048
+			local warnings = Config.normalize(cfg)
+			expect.eq(#warnings, 3)
+			Config.validate(cfg)
+			expect.eq(cfg.rows, 40)
+			expect.eq(cfg.cols, 160)
+			expect.eq(cfg.read_max_bytes, 1024)
+			expect.eq(cfg.handoff_grace_ms, 1000)
 
-		cfg = support.copy_table(base_cfg)
-		cfg.shell = "/bin/sh"
-		local sh_path, sh_args = Config.shell(cfg)
-		expect.eq(sh_path, "/bin/sh")
-		expect.eq(sh_args, { "-i" })
+			cfg = support.copy_table(base_cfg)
+			cfg.shell = "/bin/sh"
+			local sh_path, sh_args = Config.shell(cfg)
+			expect.eq(sh_path, "/bin/sh")
+			expect.eq(sh_args, { "-i" })
 
-		-- #116: narrow cols < 9 disables Readline line editing for bash under TERM=dumb (non-bash keeps -i)
-		cfg.cols = 5
-		sh_path, sh_args = Config.shell(cfg)
-		expect.eq(sh_path, "/bin/sh")
-		expect.eq(sh_args, { "-i" })
+			-- #116: narrow cols < 9 disables Readline line editing for bash under TERM=dumb (non-bash keeps -i)
+			cfg.cols = 5
+			sh_path, sh_args = Config.shell(cfg)
+			expect.eq(sh_path, "/bin/sh")
+			expect.eq(sh_args, { "-i" })
 
-		cfg.shell = "/bin/bash"
-		for _, narrow in ipairs({ 1, 5, 6, 8 }) do
-			cfg.cols = narrow
-			local bpath, bargs = Config.shell(cfg)
-			expect.eq(bpath, "/bin/bash")
-			expect.eq(bargs, { "--noprofile", "--norc", "--noediting", "-i" })
+			cfg.shell = "/bin/bash"
+			for _, narrow in ipairs({ 1, 5, 6, 8 }) do
+				cfg.cols = narrow
+				local bpath, bargs = Config.shell(cfg)
+				expect.eq(bpath, "/bin/bash")
+				expect.eq(bargs, { "--noprofile", "--norc", "--noediting", "-i" })
+			end
+			cfg.cols = 9
+			local _, normal_args = Config.shell(cfg)
+			expect.eq(normal_args, { "--noprofile", "--norc", "-i" })
+
+			expect.eq(
+				Config.clean_error("/home/u/plugins/terminals:606: count must be an integer"),
+				"count must be an integer"
+			)
+			expect.eq(
+				Config.has_prompt_tail({
+					page = function()
+						return { text = "m\na\nr\ne\n>\n " }
+					end,
+				}, { tail = " " }, 1),
+				true
+			)
 		end
-		cfg.cols = 9
-		local _, normal_args = Config.shell(cfg)
-		expect.eq(normal_args, { "--noprofile", "--norc", "-i" })
-
-		expect.eq(Config.clean_error("/home/u/plugins/terminals:606: count must be an integer"), "count must be an integer")
-		expect.eq(
-			Config.has_prompt_tail({
-				page = function()
-					return { text = "m\na\nr\ne\n>\n " }
-				end,
-			}, { tail = " " }, 1),
-			true
-		)
-	end)
+	)
 end)

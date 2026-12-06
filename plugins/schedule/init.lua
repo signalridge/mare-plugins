@@ -639,7 +639,13 @@ return {
 				nudge()
 			end
 		end)
-		for _, event_name in ipairs({ "agent/settled", "turn/started", "turn/completed", "queue/changed", "plan-mode/changed" }) do
+		for _, event_name in ipairs({
+			"agent/settled",
+			"turn/started",
+			"turn/completed",
+			"queue/changed",
+			"plan-mode/changed",
+		}) do
 			ctx:on(event_name, nudge)
 		end
 		ctx:on("request/prepare", function(ev)

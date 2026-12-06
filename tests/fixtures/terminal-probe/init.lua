@@ -31,8 +31,14 @@ return {
 			off_verdict()
 			assert(ok_call, tostring(unapproved))
 			assert(unapproved.is_error == true and unapproved.refused == true, mare.json.encode(unapproved))
-			assert(tostring(unapproved.content):find("Unknown or expired terminal", 1, true), mare.json.encode(unapproved))
-			assert(not tostring(unapproved.content):find("Tool call denied by the user", 1, true), mare.json.encode(unapproved))
+			assert(
+				tostring(unapproved.content):find("Unknown or expired terminal", 1, true),
+				mare.json.encode(unapproved)
+			)
+			assert(
+				not tostring(unapproved.content):find("Tool call denied by the user", 1, true),
+				mare.json.encode(unapproved)
+			)
 			assert(
 				stale_verdict
 					and stale_verdict.tool == "terminal_send"

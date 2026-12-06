@@ -102,7 +102,9 @@ function M.normalize(cfg)
 		warnings[#warnings + 1] = "terminals: invalid shell_args; falling back to {}"
 		cfg.shell_args = {}
 	end
-	if cfg.shell ~= nil and (type(cfg.shell) ~= "string" or cfg.shell == "" or cfg.shell:find("\0", 1, true) ~= nil) then
+	if
+		cfg.shell ~= nil and (type(cfg.shell) ~= "string" or cfg.shell == "" or cfg.shell:find("\0", 1, true) ~= nil)
+	then
 		warnings[#warnings + 1] = "terminals: invalid shell option; falling back to default shell"
 		cfg.shell = nil
 	end

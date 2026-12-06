@@ -273,7 +273,8 @@ local function discover_sources(opts, warnings, is_trusted)
 		if type(hooks) ~= "table" or mare.json.is_array(hooks) then
 			return
 		end
-		local dialect = meta.dialect or (type(doc.dialect) == "string" and doc.dialect or meta.default_dialect or "codex")
+		local dialect = meta.dialect
+			or (type(doc.dialect) == "string" and doc.dialect or meta.default_dialect or "codex")
 		discovered[#discovered + 1] = {
 			dialect = dialect,
 			hooks = hooks,

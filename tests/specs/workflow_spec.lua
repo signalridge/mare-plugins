@@ -4048,91 +4048,94 @@ describe("workflow", function()
 		end
 	)
 
-	it("rejects invalid workflow tool_name values with a warning (#117) and honors llm:constrain_request when declared_tools is nil (#130)", function()
-		local warnings = {}
-		local bad_cfg = config.normalize({ tool_name = "Bad Name!" }, function(msg)
-			warnings[#warnings + 1] = msg
-		end)
-		expect.eq(bad_cfg.tool_name, "workflow")
-		expect.eq(#warnings, 1)
-		expect.truthy(warnings[1]:find("Bad Name!", 1, true))
+	it(
+		"rejects invalid workflow tool_name values with a warning (#117) and honors llm:constrain_request when declared_tools is nil (#130)",
+		function()
+			local warnings = {}
+			local bad_cfg = config.normalize({ tool_name = "Bad Name!" }, function(msg)
+				warnings[#warnings + 1] = msg
+			end)
+			expect.eq(bad_cfg.tool_name, "workflow")
+			expect.eq(#warnings, 1)
+			expect.truthy(warnings[1]:find("Bad Name!", 1, true))
 
-		local valid_cfg = config.normalize({ tool_name = "my_workflow-2" }, function(msg)
-			warnings[#warnings + 1] = msg
-		end)
-		expect.eq(valid_cfg.tool_name, "my_workflow-2")
-		expect.eq(#warnings, 1)
+			local valid_cfg = config.normalize({ tool_name = "my_workflow-2" }, function(msg)
+				warnings[#warnings + 1] = msg
+			end)
+			expect.eq(valid_cfg.tool_name, "my_workflow-2")
+			expect.eq(#warnings, 1)
 
-		local orig_args = mare.args
-		local _restore <close> = setmetatable({}, {
-			__close = function()
-				mare.args = orig_args
-			end,
-		})
-
-		local constrain_calls, spawned_specs = 0, {}
-		local eng = engine_mod.new({
-			ctx = {
-				tools = {
-					definitions = function()
-						return { { name = "read" }, { name = "bash" }, { name = "write" } }
-					end,
-				},
-				spawn = function(_, fn)
-					return mare.task.spawn(fn)
+			local orig_args = mare.args
+			local _restore <close> = setmetatable({}, {
+				__close = function()
+					mare.args = orig_args
 				end,
-			},
-			get_cfg = function()
-				return config.normalize({ sync_timeout_ms = 2000 })
-			end,
-			svc = {
-				llm = {
-					current = function()
-						return { ref = "test/model" }
-					end,
-					resolve = function()
-						return { ref = "test/model" }
-					end,
-					constrain_request = function(_, req)
-						constrain_calls = constrain_calls + 1
-						return { tools = { { name = "read" } } }
+			})
+
+			local constrain_calls, spawned_specs = 0, {}
+			local eng = engine_mod.new({
+				ctx = {
+					tools = {
+						definitions = function()
+							return { { name = "read" }, { name = "bash" }, { name = "write" } }
+						end,
+					},
+					spawn = function(_, fn)
+						return mare.task.spawn(fn)
 					end,
 				},
-				subagent = {
-					list_types = function()
-						return {
-							data = {
-								{ name = "general" },
-								{ name = "custom-cli", disallowed_tools = { "write" } },
-							},
-						}
-					end,
+				get_cfg = function()
+					return config.normalize({ sync_timeout_ms = 2000 })
+				end,
+				svc = {
+					llm = {
+						current = function()
+							return { ref = "test/model" }
+						end,
+						resolve = function()
+							return { ref = "test/model" }
+						end,
+						constrain_request = function(_, req)
+							constrain_calls = constrain_calls + 1
+							return { tools = { { name = "read" } } }
+						end,
+					},
+					subagent = {
+						list_types = function()
+							return {
+								data = {
+									{ name = "general" },
+									{ name = "custom-cli", disallowed_tools = { "write" } },
+								},
+							}
+						end,
+					},
 				},
-			},
-			runner = function(spec)
-				spawned_specs[#spawned_specs + 1] = spec
-				return { ok = true, text = "ok" }
-			end,
-		})
+				runner = function(spec)
+					spawned_specs[#spawned_specs + 1] = spec
+					return { ok = true, text = "ok" }
+				end,
+			})
 
-		-- Without mare.args.agent and with declared_tools == nil
-		mare.args = {}
-		local res1 = eng.run({
-			meta = { name = "ceiling-no-agent", description = "d" },
-			script = [[ return agent("a") ]],
-		}, {})
-		expect.falsy(res1.is_error, tostring(res1.content))
-		expect.eq(constrain_calls, 1)
-		expect.eq(spawned_specs[1].tools, { "read" })
+			-- Without mare.args.agent and with declared_tools == nil
+			mare.args = {}
+			local res1 = eng.run({
+				meta = { name = "ceiling-no-agent", description = "d" },
+				script = [[ return agent("a") ]],
+			}, {})
+			expect.falsy(res1.is_error, tostring(res1.content))
+			expect.eq(constrain_calls, 1)
+			expect.eq(spawned_specs[1].tools, { "read" })
 
-		-- With mare.args.agent having disallowed_tools and declared_tools == nil
-		mare.args = { agent = "custom-cli" }
-		local res2 = eng.run({
-			meta = { name = "ceiling-with-agent", description = "d" },
-			script = [[ return agent("a") ]],
-		}, {})
-		expect.falsy(res2.is_error, tostring(res2.content))
-		expect.eq(constrain_calls, 2)
-		expect.eq(spawned_specs[2].tools, { "read" })
-	end)
+			-- With mare.args.agent having disallowed_tools and declared_tools == nil
+			mare.args = { agent = "custom-cli" }
+			local res2 = eng.run({
+				meta = { name = "ceiling-with-agent", description = "d" },
+				script = [[ return agent("a") ]],
+			}, {})
+			expect.falsy(res2.is_error, tostring(res2.content))
+			expect.eq(constrain_calls, 2)
+			expect.eq(spawned_specs[2].tools, { "read" })
+		end
+	)
 end)
