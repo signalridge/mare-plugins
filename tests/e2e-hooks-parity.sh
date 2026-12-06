@@ -16,7 +16,18 @@ if command -v cygpath >/dev/null 2>&1; then
   host_tmp_root="$(cygpath -m "$tmp_root")"
 fi
 disc_home=""
-trap 'if [[ "${KEEP_HOOK_TEST:-0}" == 1 ]]; then printf "hooks parity fixture: %s %s\n" "$tmp_root" "$disc_home"; else rm -rf "$tmp_root" ${disc_home:+"$disc_home"}; fi' EXIT
+xdg_cache_dir=""
+if [[ -z "${XDG_CACHE_HOME:-}" ]]; then
+  if [[ -n "${TMPDIR:-}" && "${TMPDIR%/}" != "/tmp" ]]; then
+    xdg_cache_dir="$(mktemp -d "${TMPDIR%/}/mare-hooks-xdg.XXXXXX")"
+  elif [[ -d /var/tmp && -w /var/tmp ]]; then
+    xdg_cache_dir="$(mktemp -d "/var/tmp/mare-hooks-xdg.XXXXXX")"
+  else
+    xdg_cache_dir="$(mktemp -d "${TMPDIR:-/tmp}/mare-hooks-xdg.XXXXXX")"
+  fi
+  export XDG_CACHE_HOME="$xdg_cache_dir"
+fi
+trap 'if [[ "${KEEP_HOOK_TEST:-0}" == 1 ]]; then printf "hooks parity fixture: %s %s %s\n" "$tmp_root" "$disc_home" "$xdg_cache_dir"; else rm -rf "$tmp_root" ${disc_home:+"$disc_home"} ${xdg_cache_dir:+"$xdg_cache_dir"}; fi' EXIT
 mkdir -p "$tmp_root/package/plugins" "$tmp_root/home/config" "$tmp_root/work/plugin-root"
 cp "$repo_root/mare-plugin.toml" "$tmp_root/package/"
 cp -R "$repo_root/plugins/hooks" "$repo_root/tests/fixtures/hooks-probe" "$tmp_root/package/plugins/"
@@ -140,7 +151,7 @@ cat >"$tmp_root/script.json" <<'JSON'
 [{"tool_calls":[{"name":"hooks_probe","arguments":{"value":"actual"}}]},{"text":"done"}]
 JSON
 export MARE_FAUX_SCRIPT="$tmp_root/script.json"
-export PARITY_LOG="$tmp_root/work/parity.jsonl"
+export PARITY_LOG="$tmp_root/work/plugin-root/parity.jsonl"
 export HOOK_MODE="allow"
 
 # 1. PermissionRequest allow + placeholder substitution + SessionEnd + warnings
@@ -225,7 +236,7 @@ def flat(raw):
     text = re.sub(r"[│╭╮╰╯─]+", " ", terminal.plain(raw))
     return " ".join(text.split())
 
-work = pathlib.Path(os.environ["PARITY_LOG"]).parent
+work = pathlib.Path(os.environ["PARITY_LOG"]).parent.parent
 env = {k: v for k, v in os.environ.items() if k != "TERM"}
 env["MARE_NO_TERM_PROBE"] = "1"
 
@@ -1166,7 +1177,7 @@ LUA
 "$mare_bin" -C "$tmp_root/discover-work" trust
 
 # Untrusted project dir skips project .mare hooks
-export PARITY_LOG="$tmp_root/untrusted.jsonl"
+export PARITY_LOG="$tmp_root/untrusted-work/untrusted.jsonl"
 rm -f "$PARITY_LOG"
 "$mare_bin" -C "$tmp_root/untrusted-work" --yolo -p --no-session --json 'untrusted discover check' >"$tmp_root/untrusted-out.jsonl"
 rg -q '"start"' "$PARITY_LOG" # the user layer did run
@@ -1240,7 +1251,7 @@ PY
 cat >"$MARE_HOME/config/hooks.json" <<JSON
 {"hooks":{"SessionStart":[{"matcher":"startup|resume","hooks":[{"type":"command","command":"python3 '$host_tmp_root/work/spill_start.py'"}]}]}}
 JSON
-export PARITY_LOG="$tmp_root/spill-start.jsonl"
+export PARITY_LOG="$tmp_root/discover-work/spill-start.jsonl"
 rm -f "$PARITY_LOG"
 python3 - <<'PY'
 import importlib.util, os, pathlib

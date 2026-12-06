@@ -48,7 +48,15 @@ return {
 	},
 	apply = function(ctx, cfg)
 		local load_config = require("hooks.config")
-		local commands, warnings, ui_warnings = load_config(cfg)
+		local ok_load, commands, warnings, ui_warnings = pcall(load_config, cfg)
+		if not ok_load then
+			error(
+				"hooks configuration failed (requests blocked fail-closed): "
+					.. tostring(commands)
+					.. " — fix hooks config or remove invalid sources and /reload",
+				0
+			)
+		end
 		local seen_warnings = {}
 		local function report_warnings(list, notify_set)
 			for _, warning in ipairs(list) do

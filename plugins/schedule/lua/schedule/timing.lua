@@ -21,12 +21,16 @@ function M.normalize(timing, now)
 	end
 	local value = timing[key]
 	local pattern
-	if timing.kind == "after" or timing.kind == "every" then
-		if not V.integer(value, timing.kind == "every" and 60 or 1, 9007199254740) then
-			return V.fail("invalid_rule", "Seconds must be safe positive integers; every requires at least 60")
+	if timing.kind == "after" then
+		if not V.integer(value, 1, 9007199254740) then
+			return V.fail("invalid_rule", "after_seconds must be a safe positive integer (>= 1)")
 		end
-		pattern = timing.kind == "after" and { kind = "instant", at_ms = now + value * 1000 }
-			or { kind = "interval", anchor_ms = now, every_ms = value * 1000 }
+		pattern = { kind = "instant", at_ms = now + value * 1000 }
+	elseif timing.kind == "every" then
+		if not V.integer(value, 60, 9007199254740) then
+			return V.fail("invalid_rule", "every_seconds must be a safe integer (>= 60)")
+		end
+		pattern = { kind = "interval", anchor_ms = now, every_ms = value * 1000 }
 	elseif timing.kind == "at" then
 		local result
 		if type(value) == "string" then
@@ -51,6 +55,22 @@ function M.normalize(timing, now)
 		)
 		if not ok then
 			return nil, err
+		end
+		if timing.kind == "weekly" then
+			if type(value.weekdays) ~= "table" or not mare.json.is_array(value.weekdays) or #value.weekdays == 0 then
+				return V.fail(
+					"invalid_rule",
+					"weekly.weekdays must be a non-empty array of ISO weekday integers (1..7)"
+				)
+			end
+			for _, day in ipairs(value.weekdays) do
+				if not V.integer(day, 1, 7) then
+					return V.fail(
+						"invalid_rule",
+						"weekly.weekdays must contain only ISO weekday integers (1..7, Monday=1 .. Sunday=7)"
+					)
+				end
+			end
 		end
 		pattern = { kind = "calendar", time = value.time, timezone = value.time_zone, weekdays = value.weekdays }
 	elseif timing.kind == "cron" then

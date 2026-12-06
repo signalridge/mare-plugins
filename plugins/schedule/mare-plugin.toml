@@ -18,6 +18,7 @@ commands = ["/schedule", "/loop"]
 hooks = [
     "agent/input-ready",
     "agent/step-ready",
+    "request/prepare",
     "agent/settled",
     "turn/completed",
     "schedule/changed",

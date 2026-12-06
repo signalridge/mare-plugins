@@ -31,7 +31,7 @@ local function poll_operation(cfg, caps, r, op, token, op_cancel)
 		if
 			view.prompt_generation > op.generation
 			and quiet
-			and view.tail:sub(-6) == "mare> "
+			and Config.has_prompt_tail(r.pty, view, cfg.cols)
 			and (not caps.foreground or (foreground and foreground.pgid == r.shell_pgid))
 		then
 			op.reason = "prompt"
@@ -96,6 +96,11 @@ return function(ctx, cfg, registry, caps)
 			stop_state = "idle",
 		}
 		r.busy, r.operation = true, op
+		if not op.empty then
+			r.idle_at_prompt = false
+			r.last_wait_reason = nil
+			r.pending_prompt_generation = op.generation
+		end
 		local function pty_exit_status()
 			if type(r.pty.exit_status) ~= "function" then
 				return nil
@@ -153,6 +158,22 @@ return function(ctx, cfg, registry, caps)
 			end
 			if r.operation == op then
 				r.busy, r.operation, r.job = false, nil, nil
+			end
+			if op.reason == "prompt" then
+				r.idle_at_prompt = true
+				r.last_wait_reason = "prompt"
+				r.pending_prompt_generation = nil
+			elseif not op.empty then
+				r.idle_at_prompt = false
+				r.last_wait_reason = op.reason
+				r.pending_prompt_generation = op.generation
+			elseif r.idle_at_prompt == false then
+				if r.last_wait_reason ~= "stdin_read" then
+					r.last_wait_reason = op.reason
+				end
+				if r.pending_prompt_generation == nil then
+					r.pending_prompt_generation = op.generation
+				end
 			end
 			op.pending_close = nil
 			op.done = true

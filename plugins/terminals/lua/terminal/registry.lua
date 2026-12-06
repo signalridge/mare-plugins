@@ -120,11 +120,72 @@ return function(ctx, cfg, backends)
 			terminate_operation(r, reason, stop_unconfirmed, sig)
 		end
 	end
+	local function prompt_idle_exit(r, op, effective_grace_ms)
+		if
+			r.busy
+			or op
+			or r.eof
+			or r.closing
+			or effective_grace_ms <= 0
+			or not r.backend
+			or (r.backend.shell ~= "bash" and r.backend.shell ~= "powershell")
+			or r.shell_pgid == nil
+			or type(r.pty.try_wait) ~= "function"
+			or type(r.pty.write) ~= "function"
+			or type(r.pty.foreground) ~= "function"
+			or type(r.pty.view) ~= "function"
+		then
+			return
+		end
+		local ok_wait, exited = pcall(r.pty.try_wait, r.pty)
+		if not ok_wait or exited ~= nil then
+			return
+		end
+		local ok_fg, fg = pcall(r.pty.foreground, r.pty)
+		if not ok_fg or type(fg) ~= "table" or fg.pgid ~= r.shell_pgid then
+			return
+		end
+		local ok_v, view = pcall(r.pty.view, r.pty, { screen = false })
+		if
+			not ok_v
+			or type(view) ~= "table"
+			or view.alternate_screen
+			or type(view.prompt_generation) ~= "number"
+			or view.prompt_generation <= 0
+		then
+			return
+		end
+		if not Config.has_prompt_tail(r.pty, view, cfg.cols) then
+			return
+		end
+		local at_prompt = r.idle_at_prompt == true
+			or (
+				r.last_wait_reason ~= "stdin_read"
+				and type(r.pending_prompt_generation) == "number"
+				and view.prompt_generation > r.pending_prompt_generation
+			)
+		if not at_prompt then
+			return
+		end
+		local exit_cmd = r.backend.shell == "bash" and "\x15exit\r" or "exit\r"
+		local ok_w = pcall(r.pty.write, r.pty, exit_cmd)
+		if ok_w and coroutine.isyieldable() then
+			for _ = 1, 15 do
+				mare.task.sleep(10)
+				local ok_p, code = pcall(r.pty.try_wait, r.pty)
+				if not ok_p or code ~= nil then
+					break
+				end
+			end
+		end
+	end
 	local function close_record(r, grace_ms, settle_on_unconfirmed, plugin_owned)
 		local op = r.operation
+		local effective_grace_ms = grace_ms or cfg.stop_grace_ms
+		prompt_idle_exit(r, op, effective_grace_ms)
 		begin_operation_close(r)
 		r.closing = true
-		local stop_opts = { grace_ms = grace_ms or cfg.stop_grace_ms }
+		local stop_opts = { grace_ms = effective_grace_ms }
 		local ok_stop, stopped_or_err
 		if op and type(op.close_pty) == "function" then
 			ok_stop, stopped_or_err = pcall(op.close_pty, op, stop_opts, nil, plugin_owned)
@@ -276,6 +337,10 @@ return function(ctx, cfg, backends)
 		local _reservation_guard <close> = setmetatable({}, {
 			__close = release_reservation,
 		})
+		local ps1 = "mare> "
+		if launch_spec and backend.shell == "bash" and not Config.is_bash_executable(launch_spec.cmd) then
+			ps1 = "\x1b]133;D;$?\x07mare> "
+		end
 		local options = {
 			emulate = true,
 			cmd = launch_spec and launch_spec.cmd or nil,
@@ -287,7 +352,7 @@ return function(ctx, cfg, backends)
 			scrollback_lines = cfg.scrollback_lines,
 			env = {
 				TERM = "dumb",
-				PS1 = "mare> ",
+				PS1 = ps1,
 				PS2 = "",
 				PROMPT_COMMAND = 'printf "\\033]133;D;%s\\007" "$?"; PS1=\'mare> \'',
 				BASH_ENV = "",

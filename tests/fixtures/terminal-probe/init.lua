@@ -11,7 +11,7 @@ return {
 			})
 		end
 		local function assert_stale_terminal_send(next_id, session_id, on_state)
-			-- 1. Without approval, non-analyzable stale session_id yields `decision == "ask"` (`command == nil`) and permission refusal.
+			-- 1. Stale/unknown session_id fails cleanly in tool/before without triggering an approval prompt or user-denial error.
 			local call_id = next_id()
 			local stale_verdict = nil
 			local off_verdict = ctx.policy:voter("permission/verdict", function(ev)
@@ -32,6 +32,14 @@ return {
 			assert(ok_call, tostring(unapproved))
 			assert(unapproved.is_error == true and unapproved.refused == true, mare.json.encode(unapproved))
 			assert(
+				tostring(unapproved.content):find("Unknown or expired terminal", 1, true),
+				mare.json.encode(unapproved)
+			)
+			assert(
+				not tostring(unapproved.content):find("Tool call denied by the user", 1, true),
+				mare.json.encode(unapproved)
+			)
+			assert(
 				stale_verdict
 					and stale_verdict.tool == "terminal_send"
 					and stale_verdict.decision == "ask"
@@ -39,7 +47,7 @@ return {
 				mare.json.encode(stale_verdict)
 			)
 
-			-- 2. With explicit approval, execution runs and rejects specifically at terminals expiry lookup.
+			-- 2. Even with an approval callback, stale session_id never opens an approval prompt (`asked == 0`).
 			local asked = 0
 			local rejected = execute_probe(
 				next_id(),
@@ -55,10 +63,10 @@ return {
 				end
 			)
 			assert(
-				asked == 1,
-				("expected 1 approval for stale terminal_send, got %d: %s"):format(asked, mare.json.encode(rejected))
+				asked == 0,
+				("expected 0 approvals for stale terminal_send, got %d: %s"):format(asked, mare.json.encode(rejected))
 			)
-			assert(rejected.is_error == true and not rejected.refused, mare.json.encode(rejected))
+			assert(rejected.is_error == true and rejected.refused == true, mare.json.encode(rejected))
 			assert(tostring(rejected.content):find("Unknown or expired terminal", 1, true), mare.json.encode(rejected))
 		end
 		local shell_policy_mode = mare.env("TERMINAL_PROBE_SHELL_POLICY")
@@ -505,7 +513,12 @@ return {
 				assert(#good("terminal_list", {}).sessions == 0, "startup failure left a published terminal")
 				local retry = good("terminal_open", { name = "startup" })
 				good("terminal_close", { session_id = retry.session_id })
-				assert(call_approved("terminal_open", { type = "unknown-backend" }, 1).is_error)
+				local bad_backend = call_approved("terminal_open", { type = "unknown-backend" }, 0)
+				assert(
+					bad_backend.is_error
+						and tostring(bad_backend.content):find("Unknown terminal backend type", 1, true),
+					mare.json.encode(bad_backend)
+				)
 				local opened = good_approved("terminal_open", { name = "interactive", type = "test-backend" }, 1)
 				assert(opened.type == "test-backend")
 				local id = assert(opened.session_id)

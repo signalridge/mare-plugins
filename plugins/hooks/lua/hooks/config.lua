@@ -273,7 +273,8 @@ local function discover_sources(opts, warnings, is_trusted)
 		if type(hooks) ~= "table" or mare.json.is_array(hooks) then
 			return
 		end
-		local dialect = meta.dialect or (type(doc.dialect) == "string" and doc.dialect or "codex")
+		local dialect = meta.dialect
+			or (type(doc.dialect) == "string" and doc.dialect or meta.default_dialect or "codex")
 		discovered[#discovered + 1] = {
 			dialect = dialect,
 			hooks = hooks,
@@ -287,11 +288,11 @@ local function discover_sources(opts, warnings, is_trusted)
 	local workspaces = workspace_roots()
 	if opts.mare then
 		if opts.user and mare.paths and type(mare.paths.config) == "string" then
-			try_load(mare.paths.config .. "/hooks.json", {})
+			try_load(mare.paths.config .. "/hooks.json", { default_dialect = "mare" })
 		end
 		if opts.project then
 			for _, ws in ipairs(workspaces) do
-				try_load(ws .. "/.mare/hooks.json", { project = true })
+				try_load(ws .. "/.mare/hooks.json", { project = true, default_dialect = "mare" })
 			end
 		end
 	end
@@ -301,7 +302,7 @@ local function discover_sources(opts, warnings, is_trusted)
 			for _, pkg in ipairs(pkg_dirs) do
 				if type(pkg) == "table" and type(pkg.dir) == "string" then
 					try_load(pkg.dir .. "/hooks/hooks.json", { dialect = "claude-code", plugin_root = pkg.dir })
-					try_load(pkg.dir .. "/hooks.json", { plugin_root = pkg.dir })
+					try_load(pkg.dir .. "/hooks.json", { plugin_root = pkg.dir, default_dialect = "mare" })
 				end
 			end
 		end
@@ -412,7 +413,10 @@ return function(cfg, opts)
 			notify = true,
 			_discovered_path = true,
 		}, "source")
-		assert(source.dialect == "claude-code" or source.dialect == "codex", "unknown hook dialect")
+		assert(
+			source.dialect == "claude-code" or source.dialect == "codex" or source.dialect == "mare",
+			"unknown hook dialect"
+		)
 		optional_string(source.plugin_root, "plugin_root")
 		optional_boolean(source.requireTrust, "requireTrust")
 		local require_trust = source.requireTrust
@@ -434,18 +438,30 @@ return function(cfg, opts)
 			local ok_read, raw, read_err, read_kind = read_bounded_config(source.path)
 			if not ok_read then
 				if is_too_large_error(raw, read_kind) then
-					error("hook configuration exceeds 1MiB", 0)
+					error("hook configuration exceeds 1MiB: " .. source.path, 0)
 				end
-				error(raw, 0)
+				error("failed to read hook source " .. string.format("%q", source.path) .. ": " .. tostring(raw), 0)
 			end
 			if type(raw) ~= "string" then
 				if is_too_large_error(read_err, read_kind) then
-					error("hook configuration exceeds 1MiB", 0)
+					error("hook configuration exceeds 1MiB: " .. source.path, 0)
 				end
-				error(read_err or ("failed to read hook configuration: " .. source.path), 0)
+				error(
+					"failed to read hook source "
+						.. string.format("%q", source.path)
+						.. ": "
+						.. tostring(read_err or "read failed"),
+					0
+				)
 			end
-			assert(#raw <= MAX_CONFIG_BYTES, "hook configuration exceeds 1MiB")
-			local document = mare.json.decode_lossless(raw)
+			assert(#raw <= MAX_CONFIG_BYTES, "hook configuration exceeds 1MiB: " .. source.path)
+			local ok_dec, document = pcall(mare.json.decode_lossless, raw)
+			if not ok_dec then
+				error(
+					"invalid JSON in hook source " .. string.format("%q", source.path) .. ": " .. tostring(document),
+					0
+				)
+			end
 			hooks = document.hooks or document
 		end
 		if source._discovered_path then

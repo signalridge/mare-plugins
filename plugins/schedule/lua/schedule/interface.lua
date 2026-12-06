@@ -29,6 +29,42 @@ local function format_timestamp(ms, now)
 	return ("%s (%s)"):format(tostring(clock_str), format_relative(ms - now))
 end
 
+local INTERVAL_UNITS = {
+	s = true,
+	sec = true,
+	secs = true,
+	m = true,
+	min = true,
+	mins = true,
+	h = true,
+	hr = true,
+	hrs = true,
+	d = true,
+	day = true,
+	days = true,
+	w = true,
+	wk = true,
+	wks = true,
+	y = true,
+	yr = true,
+	yrs = true,
+	ms = true,
+}
+
+local function looks_like_interval(token)
+	if type(token) ~= "string" then
+		return false
+	end
+	local num, unit = token:match("^([-+]?%d+%.?%d*)([%a]*)$")
+	if not num then
+		num, unit = token:match("^([-+]?%.%d+)([%a]*)$")
+	end
+	if not num then
+		return false
+	end
+	return unit == "" or INTERVAL_UNITS[unit:lower()] == true
+end
+
 return function(ctx, scheduler)
 	local function notify(text, level)
 		mare.ui.notify(text, level or "info")
@@ -58,8 +94,12 @@ return function(ctx, scheduler)
 				notify(#lines > 0 and table.concat(lines, "\n") or "No scheduled prompts")
 				return
 			end
-			local action, id = args:match("^(%a+)%s+(%d+)$")
+			local action, id = args:match("^(%S+)%s+(.+)$")
 			if action == "stop" or action == "pause" or action == "resume" then
+				if not id:match("^%d+$") then
+					notify("Invalid loop ID '" .. id .. "'. Usage: /loop pause|resume|stop <id>", "error")
+					return
+				end
 				local ok, message = scheduler.control(nil, nil, action, id)
 				notify(message, ok and "info" or "error")
 				return
@@ -68,9 +108,18 @@ return function(ctx, scheduler)
 				notify("Usage: /loop [interval] <prompt> | list | pause|resume|stop <id>", "warning")
 				return
 			end
+			if not args:find("%s") and looks_like_interval(args) then
+				local parsed, perr = policy.interval(args)
+				if not parsed then
+					notify(tostring(perr) .. "; missing prompt. Usage: /loop [interval] <prompt>", "error")
+				else
+					notify("Missing prompt. Usage: /loop [interval] <prompt>", "warning")
+				end
+				return
+			end
 			local first, rest = args:match("^(%S+)%s+(.+)$")
 			local interval, prompt = nil, args
-			if first and (first:match("^%d") or first:match("^[-+]%d")) then
+			if first and looks_like_interval(first) then
 				local err
 				interval, err = policy.interval(first)
 				if not interval then

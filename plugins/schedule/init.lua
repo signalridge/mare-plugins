@@ -639,9 +639,21 @@ return {
 				nudge()
 			end
 		end)
-		for _, event_name in ipairs({ "agent/settled", "turn/completed", "queue/changed", "plan-mode/changed" }) do
+		for _, event_name in ipairs({
+			"agent/settled",
+			"turn/started",
+			"turn/completed",
+			"queue/changed",
+			"plan-mode/changed",
+		}) do
 			ctx:on(event_name, nudge)
 		end
+		ctx:on("request/prepare", function(ev)
+			if type(engine.sync_external) == "function" then
+				pcall(engine.sync_external, ev and ev.cancel or nil)
+			end
+			nudge()
+		end)
 		local last_session_id = ctx.session:info().session_id
 		local function maybe_notify_fork(ev)
 			local prev_session_id = last_session_id

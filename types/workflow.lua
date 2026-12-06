@@ -83,13 +83,6 @@ function Workflow:snapshot() end
 ---@return mare.WorkflowRunSnapshot Raises structured error (`workflows.unknown_run`).
 function Workflow:inspect(run_id) end
 
----@class mare.WorkflowPanelConfig
----@field layout? "grid"|"list"
----@field max_height? number Fraction of terminal height (default 0.33)
----@field cell_width? integer Preferred grid cell width in columns (default 30)
----@field bar? "braille"|"block"|"ascii"
----@field collapse_done? boolean Collapse finished members when height is constrained (default true)
-
 ---@class mare.WorkflowConfig
 ---@field tool_enabled? boolean Whether workflow tool & prompt guidance are active (default false)
 ---@field tool_name? string Registered tool name (default "workflow")
@@ -102,7 +95,6 @@ function Workflow:inspect(run_id) end
 ---@field max_items_per_call? integer Max items per parallel/pipeline call (default 4096)
 ---@field sync_timeout_ms? integer Max synchronous Lua slice without host progress in ms (default 5000)
 ---@field provider? string Subagent runner provider ("spawn")
----@field panel? mare.WorkflowPanelConfig
 
 ---@class mare.WorkflowPhaseMeta
 ---@field title string
@@ -118,6 +110,7 @@ function Workflow:inspect(run_id) end
 
 ---@class mare.WorkflowAgentOpts
 ---@field label? string
+---@field type? string Subagent type (e.g. "general", "explore", "plan", or a custom registered type)
 ---@field phase? string
 ---@field provider? string
 ---@field model? string

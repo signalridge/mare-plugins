@@ -30,10 +30,27 @@ local function merge_defaults(raw, defaults)
 	return out
 end
 
-function M.normalize(raw)
+function M.is_valid_tool_name(name)
+	return type(name) == "string" and #name >= 1 and #name <= 64 and name:match("^[a-zA-Z_][a-zA-Z0-9_%-]*$") ~= nil
+end
+
+function M.normalize(raw, warn_fn)
 	local cfg = merge_defaults(raw, M.DEFAULTS)
-	if type(cfg.tool_name) ~= "string" or cfg.tool_name:match("^%s*$") then
+	if not M.is_valid_tool_name(cfg.tool_name) then
+		local invalid = cfg.tool_name
 		cfg.tool_name = M.DEFAULTS.tool_name
+		if invalid ~= nil then
+			local msg = string.format(
+				"workflow: invalid tool_name %q (must match ^[a-zA-Z_][a-zA-Z0-9_-]*$, max 64 chars); falling back to %q",
+				tostring(invalid),
+				cfg.tool_name
+			)
+			if type(warn_fn) == "function" then
+				warn_fn(msg)
+			elseif mare and type(mare.log) == "function" then
+				mare.log("warn", msg)
+			end
+		end
 	end
 	cfg.stop_grace_ms = math.max(1, math.min(600000, math.floor(tonumber(cfg.stop_grace_ms) or 3000)))
 	return cfg

@@ -374,4 +374,77 @@ describe("workflow ui", function()
 		expect.falsy(encoded:find("stack traceback", 1, true))
 		expect.falsy(encoded:find("__WF_FATAL__", 1, true))
 	end)
+
+	it(
+		"advertises /workflow on|off|status (#127), removes panel doc/type drift (#105), and renders non-run errors in render_tool (#103)",
+		function()
+			local orig_notify = mare.ui and mare.ui.notify
+			local orig_read = mare.state and mare.state.read
+			local notices = {}
+			local _restore <close> = setmetatable({}, {
+				__close = function()
+					if mare.ui then
+						mare.ui.notify = orig_notify
+					end
+					if mare.state then
+						mare.state.read = orig_read
+					end
+				end,
+			})
+			mare.ui = mare.ui or {}
+			mare.ui.notify = function(msg, level)
+				notices[#notices + 1] = { msg = msg, level = level }
+			end
+			mare.state = mare.state or {}
+			mare.state.read = function()
+				return {}
+			end
+
+			local cmds = {}
+			local ctx = {
+				tools = { register = function() end, touch = function() end },
+				commands = {
+					register = function(_, name, def)
+						cmds[name] = def
+					end,
+				},
+				context = { section = function() end, invalidate = function() end },
+				ui = { register_entry_renderer = function() end, invalidate = function() end },
+				session = {
+					info = function()
+						return { session_id = "s-wf-ui", session_epoch = "e1" }
+					end,
+					list_records = function()
+						return { data = {} }
+					end,
+				},
+				provide = function() end,
+				on = function() end,
+				effect = function() end,
+				spawn = function() end,
+			}
+			wf_plugin.apply(ctx, support.default_config(wf_plugin))
+			cmds.workflow.run("status")
+			expect.truthy(#notices >= 1)
+			expect.truthy(notices[#notices].msg:find("Usage: /workflow on|off|status", 1, true), notices[#notices].msg)
+
+			-- #105: types/workflow.lua and docs/plugins.md no longer document WorkflowPanelConfig / panel.*
+			local types_wf = assert(mare.fs.read("types/workflow.lua"))
+			local docs_plugins = assert(mare.fs.read("docs/plugins.md"))
+			expect.eq(types_wf:find("WorkflowPanelConfig", 1, true), nil)
+			expect.eq(docs_plugins:find("Progress panel (`panel`)", 1, true), nil)
+
+			-- #103: render_tool renders non-run errors cleanly when invoked
+			local sum = summary.create({ ui = { register_entry_renderer = function() end } }, {})
+			local err_node = mare.json.encode(
+				sum.render_tool(
+					{ meta = { name = "demo-flow" } },
+					{ is_error = true, content = "Invalid arguments: $/meta/phases/0" },
+					false
+				)
+			)
+			expect.truthy(err_node:find("demo-flow", 1, true), err_node)
+			expect.truthy(err_node:find("Invalid arguments", 1, true), err_node)
+		end
+	)
 end)

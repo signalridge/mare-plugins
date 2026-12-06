@@ -707,4 +707,162 @@ describe("schedule durable domain", function()
 		expect.falsy(s2_gone)
 		expect.eq(s2_err and s2_err.code, "schedule_not_found")
 	end)
+
+	it("reports clear validation errors for after_seconds, unknown target.kind, and weekly.weekdays (#120)", function()
+		local r1, e1 = domain.create(nil, nil, {
+			title = "bad-after",
+			prompt = "p",
+			timing = { kind = "after", after_seconds = 0 },
+			target = { kind = "session", session_id = "sess-1" },
+		})
+		expect.falsy(r1)
+		expect.eq(e1.code, "invalid_rule")
+		expect.truthy(e1.message:find("after_seconds", 1, true), e1.message)
+		expect.falsy(e1.message:find("every requires at least 60", 1, true), e1.message)
+
+		local r2, e2 = domain.create(nil, nil, {
+			title = "bad-target",
+			prompt = "p",
+			timing = { kind = "after", after_seconds = 60 },
+			target = { kind = "x" },
+		})
+		expect.falsy(r2)
+		expect.eq(e2.code, "invalid_selector")
+		expect.truthy(e2.message:find("Unknown target kind", 1, true), e2.message)
+
+		local r3, e3 = domain.create(nil, nil, {
+			title = "bad-weekdays",
+			prompt = "p",
+			timing = { kind = "weekly", weekly = { time = "09:00", time_zone = "UTC", weekdays = { "mon" } } },
+			target = { kind = "session", session_id = "sess-1" },
+		})
+		expect.falsy(r3)
+		expect.eq(e3.code, "invalid_rule")
+		expect.truthy(e3.message:find("1..7", 1, true), e3.message)
+		expect.falsy(e3.message:find("expected a JSON number", 1, true), e3.message)
+	end)
+
+	it("formats /schedule not-found errors consistently without exposing internal codes (#124)", function()
+		for _, sub in ipairs({ "view", "history", "run", "pause", "resume", "delete" }) do
+			env.ui_notices = {}
+			local res = env.cmds.schedule.run(sub .. " nonexistent-id")
+			expect.eq(res.status, "rejected")
+			expect.eq(env.ui_notices[#env.ui_notices].msg, "Unknown task")
+			expect.falsy(env.ui_notices[#env.ui_notices].msg:find("schedule_not_found", 1, true))
+		end
+	end)
+
+	it("delivers [SCHEDULE CHANGE] notice on request/prepare before Turn 1 starts (#129)", function()
+		local init_listeners, init_disposed, init_notices = {}, {}, {}
+		local init_session = {
+			session_id = "sess-ext-1",
+			session_epoch = "gen-1",
+			ephemeral = false,
+			readonly = false,
+			unstable = false,
+		}
+		local init_ctx = {
+			session = {
+				info = function()
+					return init_session
+				end,
+				switching = function()
+					return false
+				end,
+				entries = function()
+					return {}
+				end,
+			},
+			agent = {
+				get = function()
+					return { busy = false }
+				end,
+				list_queue = function()
+					return { data = mare.json.array({}) }
+				end,
+				messages = function()
+					return {}
+				end,
+				persist_error = function()
+					return nil
+				end,
+				notify = function(_, text, nopts)
+					init_notices[#init_notices + 1] = { text = text, wake = nopts and nopts.wake }
+					if #init_notices == 1 then
+						-- Simulate yielding during notify commit while another request/prepare reads store (#129).
+						mare.task.sleep(1)
+						for _, fn in ipairs(init_listeners["request/prepare"] or {}) do
+							fn({ cancel = mare.task.token() })
+						end
+					end
+					return true
+				end,
+			},
+			tools = { register = function() end },
+			commands = { register = function() end },
+			on = function(_, name, fn)
+				init_listeners[name] = init_listeners[name] or {}
+				init_listeners[name][#init_listeners[name] + 1] = fn
+			end,
+			effect = function(_, setup)
+				local fn = setup()
+				init_disposed[#init_disposed + 1] = fn
+			end,
+			provide = function() end,
+			spawn = function(_, fn)
+				return mare.task.spawn(fn)
+			end,
+			emit = function() end,
+			log = function() end,
+		}
+		local base_support = assert(load(mare.fs.read("tests/specs/support.lua"), "@tests/specs/support.lua"))()
+		schedule_support.plugin.apply(init_ctx, base_support.default_config(schedule_support.plugin))
+		-- Let startup drive() initialize last_seen_revision.
+		mare.task.yield()
+
+		local snap = mare.state.snapshot({ namespace = "schedule.tasks" })
+		local next_val = snap.snapshot.exists and env.clone(snap.snapshot.value)
+			or { version = 1, tasks = mare.json.array({}) }
+		next_val.tasks[#next_val.tasks + 1] = {
+			revision = 1,
+			record = {
+				id = "ext-turn1-task",
+				title = "External Turn 1 Task",
+				prompt = "Ping",
+				kind = "after",
+				scheduled_at = "2099-01-01T00:00:00.000Z",
+			},
+			timing = { kind = "after", after_seconds = 3600 },
+			pattern = { kind = "instant", at_ms = 4070908800000 },
+			target = { kind = "session", session_id = "sess-ext-1" },
+			involved_session_ids = mare.json.array({ "sess-ext-1" }),
+			status = "active",
+			created_at = "2026-12-01T00:00:00.000Z",
+			updated_at = "2026-12-01T00:00:00.000Z",
+			delivery_history = {
+				records = mare.json.array({}),
+				earlier_records_unavailable = false,
+				earlier_records_pruned = false,
+			},
+		}
+		local saved = mare.state.compare_exchange({
+			namespace = "schedule.tasks",
+			expected_revision = snap.snapshot.revision,
+			value = next_val,
+		})
+		expect.eq(saved.status, "ok")
+
+		expect.eq(#init_notices, 0)
+		for _, fn in ipairs(init_listeners["request/prepare"] or {}) do
+			fn({ cancel = mare.task.token() })
+		end
+		expect.eq(#init_notices, 1)
+		expect.eq(init_notices[1].wake, false)
+		expect.truthy(init_notices[1].text:find("[SCHEDULE CHANGE]", 1, true))
+		expect.truthy(init_notices[1].text:find("External Turn 1 Task", 1, true))
+
+		for _, fn in ipairs(init_disposed) do
+			fn()
+		end
+	end)
 end)
