@@ -1053,24 +1053,57 @@ describe("ask_user_question", function()
 			return 15
 		end
 		local ok, err = pcall(function()
-			local res = run_tool({ base_q(), base_q({ id = "q2", header = "Next", question = "Next?" }) }, {
+			local q1 = base_q({ id = "q1", header = "Database", question = "Which database engine?" })
+			local q2 = base_q({
+				id = "q2",
+				header = "Tiers",
+				question = "Select all cache tiers:",
+				multi_select = true,
+			})
+			local function has_item(items, label)
+				for _, item in ipairs(items) do
+					if item.label == label then
+						return true
+					end
+				end
+				return false
+			end
+			local res = run_tool({ q1, q2 }, {
 				{
 					label = "Alpha",
 					check = function(opts)
 						expect.eq(opts.body, nil)
-						expect.eq(opts.tabs[1].items[1].header, true)
-						-- Compact single-select omits disabled Done row so all trailing actions fit in <= 7 rows
-						expect.truthy(#opts.tabs[1].items <= 7)
-						local found_dismiss = false
-						for _, item in ipairs(opts.tabs[1].items) do
-							if item.label == "Dismiss questions" then
-								found_dismiss = true
-							end
+						-- Both Q1 (single-select) and Q2 (multi-select) fit in <= 7 rows initially without body pollution
+						for t = 1, 2 do
+							expect.eq(opts.tabs[t].items[1].header, true)
+							expect.truthy(#opts.tabs[t].items <= 7)
+							expect.truthy(has_item(opts.tabs[t].items, "Dismiss questions"))
 						end
-						expect.truthy(found_dismiss)
 					end,
 				},
-				{ label = "Beta" },
+				{
+					label = "[ ] Alpha",
+					key = " ",
+					check = function(opts)
+						expect.eq(opts.tab, 2)
+						expect.eq(opts.body, nil)
+						expect.eq(opts.tabs[2].items[1].header, true)
+						expect.truthy(#opts.tabs[2].items <= 7)
+						expect.truthy(has_item(opts.tabs[2].items, "Dismiss questions"))
+					end,
+				},
+				{
+					label = "Done",
+					check = function(opts)
+						-- After toggling an option, Done is enabled, body stays nil, and all rows still fit in <= 7 rows
+						expect.eq(opts.tab, 2)
+						expect.eq(opts.body, nil)
+						expect.eq(opts.tabs[2].items[1].header, true)
+						expect.truthy(#opts.tabs[2].items <= 7)
+						expect.truthy(has_item(opts.tabs[2].items, "Done"))
+						expect.truthy(has_item(opts.tabs[2].items, "Dismiss questions"))
+					end,
+				},
 				{ label = "Submit answers" },
 			})
 			expect.falsy(res.is_error)
@@ -1089,5 +1122,12 @@ describe("ask_user_question", function()
 			},
 		}, false)
 		expect.truthy(node ~= nil)
+
+		local err_rendered = mare.json.encode(tool.render({}, {
+			content = { { type = "text", text = "header must be at most 12 characters" } },
+			is_error = true,
+		}, false))
+		expect.falsy(err_rendered:find("table:", 1, true))
+		expect.truthy(err_rendered:find("header must be at most 12 characters", 1, true))
 	end)
 end)

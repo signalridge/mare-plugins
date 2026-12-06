@@ -113,12 +113,35 @@ local function truncate_content(blocks, budget)
 	return kept
 end
 
+local function is_raw_error_block(block, index, total, raw_err, cleaned_err)
+	if type(block) ~= "table" or block.type ~= "text" or type(block.text) ~= "string" then
+		return false
+	end
+	local txt = block.text
+	if txt == raw_err then
+		return true
+	end
+	if txt ~= "" and (#txt >= 16 or index == total) and raw_err:sub(1, #txt) == txt then
+		return true
+	end
+	if
+		type(cleaned_err) == "string"
+		and cleaned_err ~= ""
+		and txt ~= cleaned_err
+		and clean_error(txt) == cleaned_err
+	then
+		return true
+	end
+	return false
+end
+
 return function(cell, max_output_tokens)
 	local label = cell.status == "running" and ("Script running with cell ID " .. tostring(cell.cell_id or ""))
 		or cell.status == "completed" and "Script completed"
 		or cell.status == "cancelled" and "Script terminated"
 		or "Script failed"
 	local max_bytes = type(max_output_tokens) == "number" and math.max(0, math.floor(max_output_tokens * 4)) or 40000
+	local raw_err = type(cell.error) == "string" and cell.error ~= "" and cell.error or nil
 	local cleaned_err = type(cell.error) == "string" and clean_error(cell.error) or nil
 	local has_error = type(cleaned_err) == "string" and cleaned_err ~= ""
 	local stop_unconfirmed = cell.stop_unconfirmed == true
@@ -146,7 +169,23 @@ return function(cell, max_output_tokens)
 		remaining = math.max(0, remaining - #bounded_err)
 	end
 
-	local kept_blocks = truncate_content(cell.content or {}, remaining)
+	local raw_blocks = type(cell.content) == "table" and cell.content or {}
+	local body_blocks = {}
+	local details_blocks = {}
+	local content_changed = false
+	for i, block in ipairs(raw_blocks) do
+		if raw_err and is_raw_error_block(block, i, #raw_blocks, raw_err, cleaned_err) then
+			content_changed = true
+			if has_error then
+				details_blocks[#details_blocks + 1] = { type = "text", text = cleaned_err }
+			end
+		else
+			body_blocks[#body_blocks + 1] = block
+			details_blocks[#details_blocks + 1] = block
+		end
+	end
+
+	local kept_blocks = truncate_content(body_blocks, remaining)
 	local content = {}
 	if label ~= "" then
 		content[#content + 1] = { type = "text", text = label }
@@ -167,12 +206,15 @@ return function(cell, max_output_tokens)
 		is_error = cell.status == "failed" or cell.status == "cancelled" or has_error
 	end
 	local details = cell
-	if cleaned_err ~= cell.error then
+	if cleaned_err ~= cell.error or content_changed then
 		details = {}
 		for k, v in pairs(cell) do
 			details[k] = v
 		end
-		details.error = cleaned_err ~= "" and cleaned_err or nil
+		details.error = (cleaned_err and cleaned_err ~= "") and cleaned_err or nil
+		if content_changed then
+			details.content = details_blocks
+		end
 	end
 	return { content = content, is_error = is_error, details = details }
 end

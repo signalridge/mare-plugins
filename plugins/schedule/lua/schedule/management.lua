@@ -9,17 +9,19 @@ return function(ctx, domain, engine)
 	end
 	local function invoke(method, args, tctx)
 		if mare.agent_id then
+			local payload = {
+				code = "subagent_session",
+				message = "Delegated agents cannot manage scheduled tasks",
+			}
 			return {
-				content = mare.json.encode({
-					code = "subagent_session",
-					message = "Delegated agents cannot manage scheduled tasks",
-				}),
+				content = mare.json.encode(payload),
+				details = payload,
 				is_error = true,
 			}
 		end
 		local opts = tctx and { cancel = tctx.cancel }
 		local result, err = call_domain(method, args, opts)
-		return { content = mare.json.encode(result or err), is_error = result == nil }
+		return { content = mare.json.encode(result or err), details = result or err, is_error = result == nil }
 	end
 	local function destination(choice)
 		return choice == "current" and { kind = "session", session_id = ctx.session:info().session_id }
@@ -33,11 +35,31 @@ return function(ctx, domain, engine)
 			required = mare.json.array(required or {}),
 		}
 	end
+	local function extract_text(res, fallback)
+		if type(res) ~= "table" then
+			return fallback
+		end
+		if type(res.content) == "string" or type(res.content) == "table" then
+			local txt = require("mare_lib").tool_result_text(res)
+			if txt ~= "" then
+				return txt
+			end
+			return fallback
+		end
+		return res.content ~= nil and tostring(res.content) or fallback
+	end
 	local function decode_result(res)
-		if type(res) ~= "table" or type(res.content) ~= "string" then
+		if type(res) ~= "table" then
 			return nil
 		end
-		local ok, decoded = pcall(mare.json.decode, res.content)
+		if type(res.details) == "table" then
+			return res.details
+		end
+		local text = extract_text(res)
+		if type(text) ~= "string" or text == "" then
+			return nil
+		end
+		local ok, decoded = pcall(mare.json.decode, text)
 		return ok and type(decoded) == "table" and decoded or nil
 	end
 	local function task_summary_text(task)
@@ -160,7 +182,8 @@ return function(ctx, domain, engine)
 	end
 	local function render_json_error(res)
 		local d = decode_result(res)
-		local msg = d and d.message or tostring(res and res.content or "Schedule error")
+		local msg = (d and type(d.message) == "string" and d.message ~= "" and d.message)
+			or extract_text(res, "Schedule error")
 		return ui_text(tostring(msg), "MareError")
 	end
 	local function register(name, description, parameters, method, adapt, read, meta)
@@ -205,7 +228,7 @@ return function(ctx, domain, engine)
 				end
 				local d = decode_result(res)
 				if not d then
-					return ui_text(tostring(res and res.content or "Scheduled task created"))
+					return ui_text(extract_text(res, "Scheduled task created"))
 				end
 				if expanded then
 					local out = {}
@@ -238,7 +261,7 @@ return function(ctx, domain, engine)
 				end
 				local d = decode_result(res)
 				if not d then
-					return ui_text(tostring(res and res.content or "Schedule list"))
+					return ui_text(extract_text(res, "Schedule list"))
 				end
 				local lines = format_list_lines(d)
 				if not expanded then
@@ -269,7 +292,7 @@ return function(ctx, domain, engine)
 				end
 				local d = decode_result(res)
 				if not d then
-					return ui_text(tostring(res and res.content or "Schedule view"))
+					return ui_text(extract_text(res, "Schedule view"))
 				end
 				if expanded then
 					local out = {}
@@ -324,7 +347,7 @@ return function(ctx, domain, engine)
 				end
 				local d = decode_result(res)
 				if not d then
-					return ui_text(tostring(res and res.content or "Schedule updated"))
+					return ui_text(extract_text(res, "Schedule updated"))
 				end
 				if d.deleted then
 					return ui_text(("Deleted scheduled task %s"):format(tostring(d.id or "?")))

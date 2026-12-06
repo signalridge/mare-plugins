@@ -340,7 +340,7 @@ Intercepts oversized tool results via the `tool/result` waterfall, writes comple
   - `extra_exclude` (`string[]`, default `{}`): additional tool names excluded alongside `exclude`.
   - `backend` (`string | nil`, default `nil`): only `nil`, `""`, or `"local"` is supported (and may be combined with `root` or `cleanup_period_days`).
   - `root` (`string | nil`, default `nil`): optional local spill directory override.
-  - `max_inline_tokens` (`integer | nil`, default `nil`, min `48`)
+  - `max_inline_tokens` (`integer | nil`, default `nil`, min `64`)
 
 ### `toolbelt`
 

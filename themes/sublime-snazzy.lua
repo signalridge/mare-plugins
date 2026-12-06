@@ -280,7 +280,7 @@ return {
 				<key>background</key>
 				<string>#FF5C57</string>
 				<key>foreground</key>
-				<string>#003956</string>
+				<string>#FF5C57</string>
 			</dict>
 		</dict>
 	</array>

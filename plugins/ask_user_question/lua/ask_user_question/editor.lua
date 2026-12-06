@@ -92,14 +92,19 @@ function M.build_tab(q, draft, saved_cursor, omit_header)
 			preview = o.preview and mare.ui.Code(o.preview) or nil,
 		}, { kind = "option", index = i })
 	end
-	row({ label = narrow_w and "Other" or "Other — write an answer", detail = draft.custom }, { kind = "other" })
-	row({
-		label = draft.custom and "Edit notes" or "Add notes",
-		detail = narrow_w and nil or "Include details alongside a selected option.",
-	}, { kind = "notes" })
 	local has_answer = next(draft.selected) ~= nil or draft.custom ~= nil
-	if not compact_h or q.multi_select or has_answer then
-		row({ label = "Done", disabled = not has_answer }, { kind = "done" })
+	if compact_h and q.multi_select and has_answer then
+		row({ label = draft.custom and "Edit notes" or "Other / notes", detail = draft.custom }, { kind = "notes" })
+		row({ label = "Done" }, { kind = "done" })
+	else
+		row({ label = narrow_w and "Other" or "Other — write an answer", detail = draft.custom }, { kind = "other" })
+		row({
+			label = draft.custom and "Edit notes" or "Add notes",
+			detail = narrow_w and nil or "Include details alongside a selected option.",
+		}, { kind = "notes" })
+		if not compact_h then
+			row({ label = "Done", disabled = not has_answer }, { kind = "done" })
+		end
 	end
 	row({ label = "Skip this question" }, { kind = "skip" })
 	row({ label = "Dismiss questions" }, { kind = "dismissed" })

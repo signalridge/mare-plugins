@@ -992,8 +992,8 @@ with tempfile.TemporaryDirectory(prefix="mare-spill-e2e-") as temp:
             after_72 = set(n11_root.rglob("*.txt")) if n11_root.exists() else set()
             assert after_72 == before_72, f"notice exceeding budget={tok_fail} must revoke all saved handles"
 
-        # Budget=90 (or schema minimum 48 under fallback-tokens): rich path hint (> budget) falls back to compact read_spill notice (<= budget)
-        tok_compact = 90 if measure_cap == "measure=yes" else 48
+        # Budget=90 (or schema minimum 64 under fallback-tokens): rich path hint (> budget) falls back to compact read_spill notice (<= budget)
+        tok_compact = 90 if measure_cap == "measure=yes" else 64
         n90_root = root / "s90"
         init.write_text(
             f'mare.setup {{ model = "measured-faux/m1" }}\n'

@@ -194,9 +194,12 @@ function M.render(args, result, expanded)
 		return mare.ui.Paragraph("Searching session history…")
 	end
 	if result.is_error or result.cancelled then
+		local err_txt = (type(result.content) == "string" or type(result.content) == "table")
+				and require("mare_lib").tool_result_text(result)
+			or result.content
 		return mare.ui.Paragraph(mare.ui.Line({
 			mare.ui.Span(result.cancelled and "History query cancelled" or "History query failed", "error"),
-			" · " .. safe(result.content),
+			" · " .. safe(err_txt),
 		}))
 	end
 	local value = result.details or {}

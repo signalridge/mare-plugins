@@ -282,14 +282,33 @@ return {
 				return "ExitPlanMode"
 			end,
 			render = function(args, res, expanded)
+				local function res_text(fallback)
+					if type(res) ~= "table" then
+						return fallback
+					end
+					if type(res.content) == "string" or type(res.content) == "table" then
+						local txt = require("mare_lib").tool_result_text(res)
+						return txt ~= "" and txt or fallback
+					end
+					return res.content ~= nil and tostring(res.content) or fallback
+				end
 				if res and res.is_error then
 					return mare.ui.Line({
-						mare.ui.Span(tostring(res.content or "Plan review failed")):hl("MareError"),
+						mare.ui.Span(res_text("Plan review failed")):hl("MareError"),
 					})
 				end
 				local plan = type(args) == "table" and type(args.plan) == "string" and args.plan or ""
 				local heading = plan:match("^%s*#%s+([^\r\n]+)")
 				local d = type(res) == "table" and type(res.details) == "table" and res.details or nil
+				if not d then
+					local raw = res_text("")
+					if raw:sub(1, 1) == "{" then
+						local ok_dec, dec = pcall(mare.json.decode, raw)
+						if ok_dec and type(dec) == "table" then
+							d = dec
+						end
+					end
+				end
 				local label
 				if d and d.approved == true then
 					local action = d.action == "clean" and "approved (fresh session)" or "approved"
@@ -299,7 +318,7 @@ return {
 					label = heading and ("Plan kept in review (" .. heading .. ")" .. fb)
 						or ("Plan kept in review" .. fb)
 				else
-					label = tostring(res and res.content or "Plan reviewed")
+					label = res_text("Plan reviewed")
 				end
 				if expanded and plan ~= "" then
 					return mare.ui.Lines({

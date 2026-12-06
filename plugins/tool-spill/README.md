@@ -23,7 +23,7 @@ mare.plugin("tool-spill", {
   extra_exclude = {},        -- additional excluded tools merged with exclude
   backend = nil,             -- nil, "", or "local"
   root = nil,                -- optional local spill directory override
-  max_inline_tokens = nil,   -- optional integer >= 48
+  max_inline_tokens = nil,   -- optional integer >= 64
 })
 ```
 

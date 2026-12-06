@@ -173,9 +173,31 @@ describe("schedule durable domain", function()
 				"ScheduleEdit(update: " .. t.record.id .. ")"
 			)
 			local list_res = env.tools.schedule_list.execute({}, nil)
+			expect.eq(type(list_res.details), "table")
 			expect.truthy(env.tools.schedule_list.render({}, list_res, false) ~= nil)
 			local view_res = env.tools.schedule_view.execute({ id = t.record.id }, nil)
+			expect.eq(type(view_res.details), "table")
 			expect.truthy(env.tools.schedule_view.render({ id = t.record.id }, view_res, true) ~= nil)
+
+			-- Block-array res.content without details (real Core TUI render path, #122)
+			local list_block = mare.json.encode(env.tools.schedule_list.render({}, {
+				content = { { type = "text", text = list_res.content } },
+			}, false))
+			expect.falsy(list_block:find("table:", 1, true))
+			expect.truthy(list_block:find("Scheduled tasks", 1, true))
+
+			local view_block = mare.json.encode(env.tools.schedule_view.render({ id = t.record.id }, {
+				content = { { type = "text", text = view_res.content } },
+			}, false))
+			expect.falsy(view_block:find("table:", 1, true))
+			expect.truthy(view_block:find("Check", 1, true))
+
+			local err_block = mare.json.encode(env.tools.schedule_list.render({}, {
+				content = { { type = "text", text = '{"code":"not_found","message":"missing task"}' } },
+				is_error = true,
+			}, false))
+			expect.falsy(err_block:find("table:", 1, true))
+			expect.truthy(err_block:find("missing task", 1, true))
 		end
 	)
 

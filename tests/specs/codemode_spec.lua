@@ -516,6 +516,37 @@ describe("codemode", function()
 			})
 			expect.eq(r3.details.error, "Terminal cwd is not an accessible directory")
 
+			-- Real Core cells/execute.lua populates cell.content with the raw error block too (#106)
+			local raw_chain = table.concat({
+				"runtime error: runtime error: runtime error: Terminal cwd is not an accessible directory",
+				"stack traceback:",
+				"\t[C]: in global 'error'",
+				"\t.../crates/mare-plugin/preset/plugins/lua/cells/execute.lua:128: in function <execute.lua:120>",
+				"stack traceback:",
+				"\t[C]: in local 'poll'",
+				"\t__mlua_async_poll:29: in function <__mlua_async_poll:3>",
+			}, "\n")
+			local r4 = present({
+				status = "failed",
+				content = {
+					{ type = "text", text = "before error\n" },
+					{ type = "text", text = raw_chain },
+				},
+				error = raw_chain,
+				is_error = true,
+			}, 256)
+			expect.eq(r4.details.error, "Terminal cwd is not an accessible directory")
+			local all_content = mare.json.encode(r4.content)
+			local all_details = mare.json.encode(r4.details.content)
+			for _, encoded in ipairs({ all_content, all_details }) do
+				expect.truthy(encoded:find("before error", 1, true))
+				expect.truthy(encoded:find("Terminal cwd is not an accessible directory", 1, true))
+				expect.falsy(encoded:find("runtime error:", 1, true))
+				expect.falsy(encoded:find("stack traceback", 1, true))
+				expect.falsy(encoded:find("execute.lua", 1, true))
+				expect.falsy(encoded:find("__mlua_async_poll", 1, true))
+			end
+
 			local commands = {}
 			local reset_called = false
 			plugin.apply({

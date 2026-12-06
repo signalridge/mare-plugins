@@ -594,7 +594,7 @@ return {
 				<key>background</key>
 				<string>#e06c75</string>
 				<key>foreground</key>
-				<string>#fafafa</string>
+				<string>#c43c35</string>
 			</dict>
 		</dict>
 		<dict>

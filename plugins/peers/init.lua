@@ -121,6 +121,15 @@ return {
 			local sess = plugins and type(plugins.session) == "table" and plugins.session or nil
 			return sess and type(sess.name) == "string" and sess.name or nil
 		end
+		local function verify_connected_target(info, target_or_err, expected_name)
+			if type(target_or_err) ~= "table" then
+				return true
+			end
+			if info.name == expected_name or session_name_of(info) == expected_name then
+				return true
+			end
+			return false, ("Target name mismatch: expected %q, got %q"):format(expected_name, tostring(info.name))
+		end
 		local function validate_target_args(args)
 			if type(args.to) ~= "string" or args.to:match("%S") == nil then
 				return false, "`to` must be a non-empty peer name"
@@ -138,7 +147,16 @@ return {
 				if type(args.started_at_ms) ~= "number" or args.started_at_ms % 1 ~= 0 or args.started_at_ms < 0 then
 					return false, "`started_at_ms` must be a non-negative integer"
 				end
-				return true, { pid = args.pid, started_at_ms = args.started_at_ms }, args.to
+				local expected_name = args.to
+				for _, p in ipairs(others()) do
+					if p.pid == args.pid and p.started_at_ms == args.started_at_ms then
+						if p.name == args.to or session_name_of(p) == args.to then
+							expected_name = p.name
+						end
+						break
+					end
+				end
+				return true, { pid = args.pid, started_at_ms = args.started_at_ms }, expected_name
 			end
 			local all_peers = others()
 			for _, p in ipairs(all_peers) do
@@ -199,19 +217,35 @@ return {
 					end
 					return mare.ui.Line({ span })
 				end
+				local function extract_text(fallback)
+					if type(res) ~= "table" then
+						return fallback
+					end
+					if type(res.content) == "string" or type(res.content) == "table" then
+						local txt = require("mare_lib").tool_result_text(res)
+						if txt ~= "" then
+							return txt
+						end
+						return fallback
+					end
+					return res.content ~= nil and tostring(res.content) or fallback
+				end
 				if res and res.is_error then
-					return line(tostring(res.content or "Peer list failed"), "MareError")
+					return line(extract_text("Peer list failed"), "MareError")
 				end
 				local d = type(res) == "table" and type(res.details) == "table" and res.details or nil
-				if not d and type(res) == "table" and type(res.content) == "string" then
-					local ok_dec, dec = pcall(mare.json.decode, res.content)
-					if ok_dec and type(dec) == "table" then
-						d = dec
+				if not d then
+					local raw = extract_text("")
+					if raw ~= "" then
+						local ok_dec, dec = pcall(mare.json.decode, raw)
+						if ok_dec and type(dec) == "table" then
+							d = dec
+						end
 					end
 				end
 				local list = d and type(d.peers) == "table" and d.peers or nil
 				if not list then
-					return line(tostring(res and res.content or "Peers"))
+					return line(extract_text("Peers"))
 				end
 				if #list == 0 then
 					return line("No other live mare sessions.")
@@ -382,10 +416,9 @@ return {
 						return fail("peer_send cancelled before sending; no message was sent.")
 					end
 					local info = client:info() or {}
-					if type(target_or_err) == "table" and info.name ~= expected_name then
-						return fail(
-							("Target name mismatch: expected %q, got %q"):format(expected_name, tostring(info.name))
-						)
+					local ok_name, name_err = verify_connected_target(info, target_or_err, expected_name)
+					if not ok_name then
+						return fail(name_err)
 					end
 					local delivery = args.delivery or "trigger_turn"
 					local receipt, serr = client:send({
@@ -516,10 +549,9 @@ return {
 						return fail("peer_status cancelled before querying.")
 					end
 					local info = client:info() or {}
-					if type(target_or_err) == "table" and info.name ~= expected_name then
-						return fail(
-							("Target name mismatch: expected %q, got %q"):format(expected_name, tostring(info.name))
-						)
+					local ok_name, name_err = verify_connected_target(info, target_or_err, expected_name)
+					if not ok_name then
+						return fail(name_err)
 					end
 					if args.wait_idle then
 						local current_or_next = args.current_or_next ~= false

@@ -60,7 +60,7 @@ return {
 			type = "integer",
 			default = nil,
 			nullable = true,
-			min = 48,
+			min = 64,
 			max = 9007199254740991,
 			unit = "tokens",
 			desc = "Optional inline token ceiling before spilling tool output.",

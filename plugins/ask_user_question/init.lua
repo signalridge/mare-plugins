@@ -36,15 +36,18 @@ return {
 					})
 				end
 				local details = type(result.details) == "table" and result.details or nil
-				if not details and type(result.content) == "string" and result.content:sub(1, 1) == "{" then
-					local ok, dec = pcall(mare.json.decode, result.content)
+				local text = (type(result.content) == "string" or type(result.content) == "table")
+						and require("mare_lib").tool_result_text(result)
+					or (result.content ~= nil and tostring(result.content) or "")
+				if not details and text:sub(1, 1) == "{" then
+					local ok, dec = pcall(mare.json.decode, text)
 					if ok and type(dec) == "table" then
 						details = dec
 					end
 				end
 				if not details then
 					return mare.ui.Line({
-						mare.ui.Span(tostring(result.content or "")):hl(result.is_error and "MareError" or "MareDim"),
+						mare.ui.Span(text):hl(result.is_error and "MareError" or "MareDim"),
 					})
 				end
 				if type(details.error) == "table" and details.error.message then

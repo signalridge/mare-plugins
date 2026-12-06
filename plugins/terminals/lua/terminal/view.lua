@@ -34,8 +34,15 @@ return function(name, args, result, expanded)
 	if not result then
 		return mare.ui.Spinner(name .. " · " .. (args.session_id or args.name or args.type or "opening"))
 	end
+	local function result_text(fallback)
+		if type(result.content) == "string" or type(result.content) == "table" then
+			local txt = require("mare_lib").tool_result_text(result)
+			return txt ~= "" and txt or fallback
+		end
+		return result.content ~= nil and tostring(result.content) or fallback
+	end
 	if result.is_error or result.cancelled then
-		local raw = result.content or "cancelled"
+		local raw = result_text("cancelled")
 		local clean = Config.clean_error(raw)
 		local msg = trim_trailing_newlines(clean)
 		local node = mare.ui.Paragraph(mare.ui.Line({ mare.ui.Span(name .. " failed: ", "error"), msg }))
@@ -43,7 +50,7 @@ return function(name, args, result, expanded)
 	end
 	local d = result.details
 	if type(d) ~= "table" then
-		return mare.ui.Paragraph(tostring(result.content or ""))
+		return mare.ui.Paragraph(result_text(""))
 	end
 	local parts = { name, d.name or d.session_id or "owned terminals" }
 	local state = d.wait_reason or d.status or (d.delivered and "signal delivered") or (d.stopped and "closed")

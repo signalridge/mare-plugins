@@ -80,23 +80,18 @@ function M.ask(qs, cancel, restored, save)
 			return empty("disconnected", "The interactive responder disconnected; no answers were submitted.")
 		end
 		local compact = editor.is_compact()
-		local active_q = qs[position]
-		local move_q_to_body = compact and active_q ~= nil and active_q.multi_select == true
 		local built_tabs = {}
 		---@type {name: string, items: mare.SelectItem[], selected?: integer}[]
 		local select_tabs = {}
 		for i, q in ipairs(qs) do
-			local built =
-				editor.build_tab(q, drafts[i], cursors[i], compact and q.multi_select == true and i == position)
+			local built = editor.build_tab(q, drafts[i], cursors[i])
 			built_tabs[i] = built
 			select_tabs[i] = { name = built.name, items = built.items, selected = built.selected }
 		end
 		local review_tab, missing, skipped = build_review_tab(qs, drafts)
 		select_tabs[#qs + 1] = review_tab
 		local body = nil
-		if move_q_to_body then
-			body = active_q.question
-		elseif not compact then
+		if not compact then
 			body = #qs > 1 and "Switch tabs with ←/→, Tab, or [ / ]; submit on Review."
 				or "Switch to Review with Tab or → to review or submit."
 		end

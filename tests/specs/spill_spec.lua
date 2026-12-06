@@ -35,7 +35,7 @@ describe("spill", function()
 		local schema = plugin.config_schema.max_inline_tokens
 		expect.eq(schema.type, "integer")
 		expect.eq(schema.nullable, true)
-		expect.eq(schema.min, 48)
+		expect.eq(schema.min, 64)
 		expect.eq(schema.max, 9007199254740991)
 	end)
 
@@ -1119,6 +1119,42 @@ describe("spill", function()
 			expect.eq(kept_custom.content, big)
 			local spilled_other = handlers["tool/result"]({ content = big }, { name = "grep" }, { session_id = "s1" })
 			expect.truthy(spilled_other.truncated)
+
+			-- Schema minimum (64 tokens) safely accommodates 40-char tool names (#107)
+			local min_ctx, min_handlers = make_ctx(storage, llm)
+			plugin.apply(min_ctx, {
+				max_bytes = 51200,
+				max_lines = 2000,
+				max_inline_tokens = 64,
+				cleanup_period_days = 30,
+				exclude = {},
+			})
+			local long_tool_out = min_handlers["tool/result"](
+				{ content = string.rep("Z", 1200) },
+				{ name = "mcp__playwright_browser__browser_snapsho" },
+				{ session_id = string.rep("a", 64), tool_call_id = "c-long", max_bytes = 51200, max_lines = 2000 }
+			)
+			expect.falsy(long_tool_out.is_error)
+			expect.truthy(long_tool_out.truncated)
+			expect.truthy(long_tool_out.details and long_tool_out.details.spill and long_tool_out.details.spill.handle)
+
+			-- explicit_budget_failure sanitizes details.spill_error (#106)
+			local tiny_ctx, tiny_handlers = make_ctx(storage, llm)
+			plugin.apply(tiny_ctx, {
+				max_bytes = 51200,
+				max_lines = 2000,
+				max_inline_tokens = 12,
+				cleanup_period_days = 30,
+				exclude = {},
+			})
+			local tiny_err = tiny_handlers["tool/result"](
+				{ content = string.rep("Z", 1200) },
+				{ name = "mcp__playwright_browser__browser_snapsho" },
+				{ session_id = string.rep("a", 64), tool_call_id = "c-tiny", max_bytes = 51200, max_lines = 2000 }
+			)
+			expect.eq(tiny_err.is_error, true)
+			expect.truthy(tiny_err.details and tiny_err.details.spill_error)
+			expect.falsy(tiny_err.details.spill_error:find("%.lua:%d+:"))
 		end
 	)
 end)

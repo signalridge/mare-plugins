@@ -3407,6 +3407,33 @@ describe("plan-mode", function()
 			expect.truthy(selected_opts.body:find("Build Feature", 1, true))
 			expect.truthy(selected_opts.items[1].preview ~= nil)
 			expect.truthy(tools.exit_plan_mode.render({ plan = long_plan }, res, false) ~= nil)
+
+			-- Block-array res.content error/fallback render (#122)
+			local err_render = mare.json.encode(tools.exit_plan_mode.render({ plan = long_plan }, {
+				content = { { type = "text", text = "Plan review cancelled" } },
+				is_error = true,
+			}, false))
+			expect.falsy(err_render:find("table:", 1, true))
+			expect.truthy(err_render:find("Plan review cancelled", 1, true))
+
+			-- Ultra-short 40x10 terminal omits body so bottom key-hint bar remains visible (#128)
+			local orig_w, orig_h = mare.ui.width, mare.ui.height
+			mare.ui.width = function()
+				return 40
+			end
+			mare.ui.height = function()
+				return 10
+			end
+			local ok_tiny, err_tiny = pcall(function()
+				selected_opts = nil
+				tools.exit_plan_mode.execute(
+					{ plan = long_plan },
+					{ cancel = mare.task.token(), tool_call_id = "c-p2b" }
+				)
+				expect.eq(selected_opts and selected_opts.body, nil)
+			end)
+			mare.ui.width, mare.ui.height = orig_w, orig_h
+			assert(ok_tiny, err_tiny)
 		end
 	)
 end)

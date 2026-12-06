@@ -934,7 +934,10 @@ function M.create(ctx, svc)
 		end
 		if result.is_error == true then
 			local label = type(args) == "table" and type(args.meta) == "table" and args.meta.name or "workflow"
-			local err_txt = type(result.content) == "string" and result.content or "workflow error"
+			local raw_err = (type(result.content) == "string" or type(result.content) == "table")
+					and require("mare_lib").tool_result_text(result)
+				or ""
+			local err_txt = raw_err ~= "" and raw_err or "workflow error"
 			local first_line = err_txt:match("^([^\r\n]+)") or err_txt
 			local head = mare.ui.Line({
 				mare.ui.Span(("✗ %s — %s"):format(tostring(label), first_line)):hl("MareToolError"),
