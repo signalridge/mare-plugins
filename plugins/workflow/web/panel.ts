@@ -14,7 +14,6 @@ import {
 interface WorkflowPhase {
   title: string;
   detail?: string;
-  provider?: string;
   model?: string;
   total: number;
   running: number;
@@ -31,7 +30,6 @@ interface WorkflowAgent {
   label: string;
   phase?: string;
   status: string;
-  provider?: string;
   model?: string;
   duration_ms?: number | null;
   tool_calls: number;

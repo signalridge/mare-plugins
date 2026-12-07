@@ -10,7 +10,6 @@ local ALLOWED_AGENT_OPTS = {
 	label = true,
 	type = true,
 	phase = true,
-	provider = true,
 	model = true,
 	effort = true,
 	schema = true,
@@ -26,7 +25,7 @@ local AGENT_OPT_ALIASES = {
 	name = "label",
 }
 
-local ALLOWED_AGENT_OPTS_LIST = "cwd, effort, label, model, phase, provider, schema, system, tools, type"
+local ALLOWED_AGENT_OPTS_LIST = "cwd, effort, label, model, phase, schema, system, tools, type"
 
 local EFFORT_ENUM = {
 	off = true,
@@ -1325,7 +1324,7 @@ function M.new(deps)
 			if norm_err or not norm_opts then
 				return false, norm_err
 			end
-			for _, sk in ipairs({ "label", "type", "phase", "provider", "model", "effort", "system", "cwd" }) do
+			for _, sk in ipairs({ "label", "type", "phase", "model", "effort", "system", "cwd" }) do
 				if norm_opts[sk] ~= nil and type(norm_opts[sk]) ~= "string" then
 					return false, ("agent() opts.%s must be a string"):format(sk)
 				end
@@ -1358,16 +1357,6 @@ function M.new(deps)
 		end
 		if total_agents >= (cfg.max_total_agents or 1000) then
 			return false, ("max_total_agents limit exceeded (%d)"):format(cfg.max_total_agents or 1000)
-		end
-		local phase = (norm_opts and norm_opts.phase) or current_phase
-		local pmeta = phase and phase_meta and phase_meta[phase] or nil
-		local resolved_provider = (norm_opts and norm_opts.provider)
-			or normalize_optional_string(pmeta and pmeta.provider)
-			or cfg.provider
-			or "spawn"
-		if not custom_runner and resolved_provider ~= "spawn" then
-			return false,
-				('unsupported workflow provider %q (only "spawn" is supported)'):format(tostring(resolved_provider))
 		end
 		return true, nil, norm_opts
 	end
@@ -1945,15 +1934,10 @@ function M.new(deps)
 					or nil
 				local effort = agent_opts.effort or normalize_optional_string(type_def and type_def.effort) or nil
 				local system = agent_opts.system or normalize_optional_string(type_def and type_def.system) or nil
-				local provider = agent_opts.provider
-					or normalize_optional_string(pmeta and pmeta.provider)
-					or cfg.provider
-					or "spawn"
 				local member = {
 					seq = seq,
 					label = label,
 					phase = phase,
-					provider = provider,
 					model = model,
 					effort = effort,
 					prompt = prompt,
@@ -2016,7 +2000,6 @@ function M.new(deps)
 						label = label,
 						phase = phase,
 						model = model,
-						provider = provider,
 						started_at_ms = member.started_at_ms,
 					})
 					events.emit(ctx, "workflow/agent-started", {
@@ -2229,7 +2212,6 @@ function M.new(deps)
 				}
 				local runner_fn = custom_runner or default_spawn_runner
 				local r_ok, r_res = pcall(runner_fn, spawn_spec, {
-					provider = provider,
 					timeout_ms = cfg.child_timeout_ms,
 					stop_grace_ms = eff_stop_grace_ms,
 					get_stop_deadline = function()

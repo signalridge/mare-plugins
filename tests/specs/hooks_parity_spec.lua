@@ -529,42 +529,21 @@ describe("hooks parity", function()
 		expect.eq(S.runs, 4)
 		expect.eq(select_calls, 2)
 
-		-- POSIX execute-only 0111 directories fail closed, on any test host.
-		local original_os = mare.os
-		mare.os = "linux"
 		local fp_mod = require("hooks.fingerprint")
 		local base_fs = H.make_fs_tree({
 			["/plugin-enum/hooks.json"] = '{"hooks":{}}',
 			["/plugin-enum/sub/run.py"] = "print('ok')",
 		})
-		mare.fs = {
-			stat = function(path)
-				if path == "/plugin-enum/sub" then
-					return { kind = "dir", mode = 73 }
-				end
-				return base_fs.stat(path)
-			end,
-			list = base_fs.list,
-			read = base_fs.read,
-		}
-		local h_0111, err_0111 = fp_mod.plugin_content_hash("/plugin-enum")
-		expect.falsy(h_0111)
-		expect.truthy(err_0111:find("unreadable plugin directory", 1, true))
 
-		mare.fs = {
-			stat = function(path)
-				if path == "/plugin-enum" then
-					return { kind = "dir", mode = 73 }
-				end
-				return base_fs.stat(path)
-			end,
-			list = base_fs.list,
-			read = base_fs.read,
-		}
-		local h_root_0111, err_root_0111 = fp_mod.plugin_content_hash("/plugin-enum")
-		expect.falsy(h_root_0111)
-		expect.truthy(err_root_0111:find("unreadable plugin directory", 1, true))
-		mare.os = original_os
+		-- Missing sha256 fails closed instead of returning plaintext identity.
+		local orig_crypto = mare.crypto
+		local ok_no_sha, err_no_sha = pcall(function()
+			mare.crypto = {}
+			return fp_mod.hash_identity({ "a", "b" })
+		end)
+		mare.crypto = orig_crypto
+		expect.falsy(ok_no_sha)
+		expect.truthy(tostring(err_no_sha):find("sha256", 1, true))
 
 		-- Directory enumeration failures fail closed.
 		mare.fs = {

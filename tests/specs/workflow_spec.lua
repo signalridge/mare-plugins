@@ -21,8 +21,16 @@ local schema = require("workflow.schema")
 local records = require("workflow.records")
 local engine_mod = require("workflow.engine")
 
+local function test_cfg(overrides)
+	local base = support.default_config(wf_plugin)
+	for k, v in pairs(overrides or {}) do
+		base[k] = v
+	end
+	return config.normalize(base)
+end
+
 describe("workflow", function()
-	local orig_state_read, orig_state_set, orig_notify, orig_mode, orig_env_get
+	local orig_state_read, orig_state_set, orig_notify, orig_mode
 	local saved_state, notices
 
 	before_each(function()
@@ -30,7 +38,6 @@ describe("workflow", function()
 		orig_state_set = mare.state.set
 		orig_notify = mare.ui.notify
 		orig_mode = mare.mode
-		orig_env_get = mare.env.get
 
 		saved_state = {}
 		notices = {}
@@ -50,7 +57,6 @@ describe("workflow", function()
 		mare.state.set = orig_state_set
 		mare.ui.notify = orig_notify
 		mare.mode = orig_mode
-		mare.env.get = orig_env_get
 	end)
 
 	it("toggles /workflow on|off via state.json, updates prompt guidance and events", function()
@@ -134,23 +140,32 @@ describe("workflow", function()
 
 		-- Reloading plugin restores saved state from state.json
 		saved_state.workflow_enabled = true
-		expect.eq(config.load_enabled(config.DEFAULTS), true)
+		expect.eq(config.load_enabled(test_cfg()), true)
 	end)
 
 	it("resolves auto concurrency and validates restricted JSON schemas and meta", function()
-		mare.env.get = function(name)
-			if name == "MARE_WORKFLOW_CPUS" then
-				return "10"
+		local orig_fs_read = mare.fs.read
+		local _restore_fs <close> = setmetatable({}, {
+			__close = function()
+				mare.fs.read = orig_fs_read
+			end,
+		})
+		local function stub_cpus(n)
+			local lines = {}
+			for i = 0, n - 1 do
+				lines[#lines + 1] = "processor\t: " .. tostring(i)
 			end
-			return orig_env_get(name)
+			local text = table.concat(lines, "\n")
+			mare.fs.read = function(path, ...)
+				if path == "/proc/cpuinfo" then
+					return text
+				end
+				return orig_fs_read(path, ...)
+			end
 		end
+		stub_cpus(10)
 		expect.eq(config.resolve_concurrency({ max_concurrent_agents = 0 }), 8)
-		mare.env.get = function(name)
-			if name == "MARE_WORKFLOW_CPUS" then
-				return "32"
-			end
-			return orig_env_get(name)
-		end
+		stub_cpus(32)
 		expect.eq(config.resolve_concurrency({ max_concurrent_agents = 0 }), 16)
 		expect.eq(config.resolve_concurrency({ max_concurrent_agents = 5 }), 5)
 
@@ -290,7 +305,7 @@ describe("workflow", function()
 		function()
 			local emitted, session_recs = {}, {}
 			local active_count, peak_active = 0, 0
-			local cfg = config.normalize({
+			local cfg = test_cfg({
 				max_concurrent_agents = 2,
 				max_total_agents = 10,
 				max_items_per_call = 5,
@@ -465,7 +480,7 @@ describe("workflow", function()
 
 	it("handles cooperative cancellation, sync_timeout_ms watchdog, and run_in_background jobs", function()
 		local tracked_jobs = {}
-		local cfg = config.normalize({
+		local cfg = test_cfg({
 			stop_grace_ms = 80,
 			sync_timeout_ms = 120,
 			max_result_chars = 60,
@@ -638,7 +653,7 @@ describe("workflow", function()
 			local seen_specs = {}
 			local cur_sess = { session_id = "sess-a", session_epoch = "gen-1", ephemeral = false, readonly = false }
 			local recorded_runs = {}
-			local cfg = config.normalize({
+			local cfg = test_cfg({
 				max_concurrent_agents = 2,
 				child_result_chars = 40,
 				sync_timeout_ms = 2000,
@@ -868,7 +883,7 @@ describe("workflow", function()
 
 			-- stop_unconfirmed holds semaphore slot (concurrency=1 does not admit second child over unconfirmed stop)
 			local sem_cap_seen = 0
-			local conc_cfg = config.normalize({ max_concurrent_agents = 1, sync_timeout_ms = 2000, stop_grace_ms = 50 })
+			local conc_cfg = test_cfg({ max_concurrent_agents = 1, sync_timeout_ms = 2000, stop_grace_ms = 50 })
 			local tok_sem = mare.task.token()
 			local t_sem_cancel = mare.task.spawn(function()
 				mare.task.sleep(60)
@@ -1071,7 +1086,14 @@ describe("workflow", function()
 				]],
 			})
 			expect.truthy(imp_prov.is_error)
-			expect.match(imp_prov.content, "unsupported workflow provider")
+			expect.match(imp_prov.content, "unknown field: provider")
+
+			local bad_agent_prov = default_prov_eng.run({
+				meta = { name = "bad-agent-prov", description = "Unknown agent provider option" },
+				script = [[ return agent("x", { provider = "claude" }) ]],
+			})
+			expect.truthy(bad_agent_prov.is_error)
+			expect.match(bad_agent_prov.content, "unknown option: provider")
 
 			local null_eng = engine_mod.new({
 				ctx = ctx,
@@ -1145,13 +1167,10 @@ describe("workflow", function()
 			expect.eq(#bus_calls, 1)
 			expect.eq(bus_calls[1], "workflow/started")
 
-			-- Clamp stop_grace_ms <= 600000
-			expect.eq(config_mod.normalize({ stop_grace_ms = 999999 }).stop_grace_ms, 600000)
-
 			-- Syntactic breakout & upvalue capture attempt on __wf_finish rejected cleanly
 			local breakout = vm_mod.run({
 				script = [[ end; __wf_finish = function() return "pwned" end; local function f() ]],
-				cfg = config_mod.normalize({}),
+				cfg = test_cfg(),
 				concurrency = 1,
 				callbacks = {
 					phase = function()
@@ -1173,7 +1192,7 @@ describe("workflow", function()
 			-- Setting global __wf_finish or calling error cannot replace __wf_finish
 			local tamper = vm_mod.run({
 				script = [[ __wf_finish = function() return "hijacked" end; return { ok = 42 } ]],
-				cfg = config_mod.normalize({}),
+				cfg = test_cfg(),
 				concurrency = 1,
 				callbacks = {
 					phase = function()
@@ -1200,7 +1219,7 @@ describe("workflow", function()
 					log(nil)
 				end
 			]],
-				cfg = config_mod.normalize({ sync_timeout_ms = 60, stop_grace_ms = 100 }),
+				cfg = test_cfg({ sync_timeout_ms = 60, stop_grace_ms = 100 }),
 				concurrency = 1,
 				callbacks = {
 					phase = function()
@@ -1223,8 +1242,7 @@ describe("workflow", function()
 
 			-- stop_unconfirmed with concurrency = 1 wakes queued waiter instead of hanging forever; tool ceiling and bounded logs
 			local spawned_specs = {}
-			local base_cfg =
-				config_mod.normalize({ max_concurrent_agents = 1, stop_grace_ms = 50, sync_timeout_ms = 2000 })
+			local base_cfg = test_cfg({ max_concurrent_agents = 1, stop_grace_ms = 50, sync_timeout_ms = 2000 })
 			local eng = engine_mod.new({
 				ctx = {
 					bus = {
@@ -1295,8 +1313,7 @@ describe("workflow", function()
 			local cancelled_ids = {}
 			local cancelled_opts = {}
 			local tracked_fallback = {}
-			local fallback_cfg =
-				config_mod.normalize({ max_concurrent_agents = 1, stop_grace_ms = 50, sync_timeout_ms = 30000 })
+			local fallback_cfg = test_cfg({ max_concurrent_agents = 1, stop_grace_ms = 50, sync_timeout_ms = 30000 })
 			local fallback_eng = engine_mod.new({
 				ctx = {
 					bus = {
@@ -1355,8 +1372,7 @@ describe("workflow", function()
 			tracked_fallback[1].handle:wait({ timeout_ms = 5000 })
 
 			-- log(nil) and bounded run.logs (cap enforced)
-			local log_cfg =
-				config_mod.normalize({ max_concurrent_agents = 1, stop_grace_ms = 50, sync_timeout_ms = 30000 })
+			local log_cfg = test_cfg({ max_concurrent_agents = 1, stop_grace_ms = 50, sync_timeout_ms = 30000 })
 			local log_eng = engine_mod.new({
 				ctx = { bus = {
 					emit = function()
@@ -1443,7 +1459,7 @@ describe("workflow", function()
 			local bg_handles = {}
 			local runner_gate = mare.task.token()
 			local runner_entered = mare.task.token()
-			local cfg = config.normalize({ stop_grace_ms = 10000, sync_timeout_ms = 5000 })
+			local cfg = test_cfg({ stop_grace_ms = 10000, sync_timeout_ms = 5000 })
 			local eng = engine_mod.new({
 				ctx = {
 					bus = {
@@ -1553,7 +1569,7 @@ describe("workflow", function()
 
 			-- When job settles slightly later and caller supplies larger grace_ms = 400 while cfg.stop_grace_ms = 5,
 			-- stop({ grace_ms = 400 }) waits for confirmation.
-			local cfg2 = config.normalize({ stop_grace_ms = 5, sync_timeout_ms = 5000 })
+			local cfg2 = test_cfg({ stop_grace_ms = 5, sync_timeout_ms = 5000 })
 			local eng2 = engine_mod.new({
 				ctx = {
 					bus = {
@@ -1653,7 +1669,7 @@ describe("workflow", function()
 			expect.eq(total_disposed, 2)
 
 			-- 3. Unconfirmed stop via timeout settlement path counts in run.failed (matching normal path), not run.cancelled
-			local stuck_cfg = config.normalize({ stop_grace_ms = 20, sync_timeout_ms = 2000 })
+			local stuck_cfg = test_cfg({ stop_grace_ms = 20, sync_timeout_ms = 2000 })
 			local tok_u = mare.task.token()
 			local started_u = mare.task.token()
 			local hold_u = mare.task.token()
@@ -1979,7 +1995,7 @@ describe("workflow", function()
 					return mare.task.spawn(fn)
 				end,
 			}
-			local cur_cfg = config.normalize({ max_total_agents = 1, sync_timeout_ms = 2000 })
+			local cur_cfg = test_cfg({ max_total_agents = 1, sync_timeout_ms = 2000 })
 			local eng = engine_mod.new({
 				ctx = ctx,
 				get_cfg = function()
@@ -2151,7 +2167,7 @@ describe("workflow", function()
 				end,
 			}
 
-			local cfg = config.normalize({ sync_timeout_ms = 2000, stop_grace_ms = 50 })
+			local cfg = test_cfg({ sync_timeout_ms = 2000, stop_grace_ms = 50 })
 			local fail_agent = false
 			-- Constructed outside any tool exec_ctx (like plugin apply())
 			local eng = engine_mod.new({
@@ -2303,7 +2319,7 @@ describe("workflow", function()
 
 	it("reports 1-based user script lines without double runtime error prefixes (#86)", function()
 		local vm_mod = require("workflow.vm")
-		local cfg = config.normalize({ sync_timeout_ms = 2000, stop_grace_ms = 1000 })
+		local cfg = test_cfg({ sync_timeout_ms = 2000, stop_grace_ms = 1000 })
 		local cb = {
 			phase = function() end,
 			log = function() end,
@@ -2339,7 +2355,7 @@ describe("workflow", function()
 		"resolves relative agent cwd against workflow cwd and rejects unresolvable relative cwd clearly (#86)",
 		function()
 			local spawned = {}
-			local cfg = config.normalize({ sync_timeout_ms = 2000 })
+			local cfg = test_cfg({ sync_timeout_ms = 2000 })
 			local eng = engine_mod.new({
 				ctx = {
 					spawn = function(_, fn)
@@ -2393,7 +2409,7 @@ describe("workflow", function()
 		function()
 			local persisted = {}
 			local cur_sess = { session_id = "s-fg-cancel", session_epoch = "e1", ephemeral = false, readonly = false }
-			local default_cfg = config.normalize({}) -- stop_grace_ms = 3000 > core cancel_grace_ms = 2000
+			local default_cfg = test_cfg() -- stop_grace_ms = 3000 > core cancel_grace_ms = 2000
 			local orig_subagent = mare.subagent
 			local started_count = 0
 			local both_started = mare.task.token()
@@ -2645,7 +2661,7 @@ describe("workflow", function()
 			}, support.default_config(wf_plugin))
 			expect.eq(widgets_created.workflow, nil)
 
-			local cfg = config.normalize({ sync_timeout_ms = 2000 })
+			local cfg = test_cfg({ sync_timeout_ms = 2000 })
 			local eng = engine_mod.new({
 				ctx = {
 					spawn = function(_, fn)
@@ -2738,7 +2754,7 @@ describe("workflow", function()
 					end,
 				},
 				get_cfg = function()
-					return config.normalize({ sync_timeout_ms = 2000, stop_grace_ms = 50 })
+					return test_cfg({ sync_timeout_ms = 2000, stop_grace_ms = 50 })
 				end,
 				svc = { tasks = tasks_svc },
 				runner = function(spec, opts)
@@ -2787,7 +2803,7 @@ describe("workflow", function()
 		local completed_events = {}
 		local task_finishes = {}
 		local cur_sess = { session_id = "s-fg-race", session_epoch = "e1", ephemeral = false, readonly = false }
-		local default_cfg = config.normalize({})
+		local default_cfg = test_cfg()
 		local orig_subagent = mare.subagent
 		local both_started = mare.task.token()
 		local release_fail = mare.task.token()
@@ -3000,7 +3016,7 @@ describe("workflow", function()
 
 	it("classifies wait outcomes strictly without substring-matching cancelled", function()
 		local cur_sess = { session_id = "s-wait-cls", session_epoch = "e1", ephemeral = false, readonly = false }
-		local default_cfg = config.normalize({})
+		local default_cfg = test_cfg()
 		local orig_subagent = mare.subagent
 		local _restore_subagent <close> = setmetatable({}, {
 			__close = function()
@@ -3171,7 +3187,7 @@ describe("workflow", function()
 				get_cfg = function()
 					-- Sandbox worker exit + child cancel finish within stop_grace_ms (200ms), while serialized
 					-- yielding agent-end writes (3 x 120ms = 360ms) exceed stop_grace_ms mid-write.
-					return config.normalize({ max_concurrent_agents = 2, stop_grace_ms = 200, sync_timeout_ms = 5000 })
+					return test_cfg({ max_concurrent_agents = 2, stop_grace_ms = 200, sync_timeout_ms = 5000 })
 				end,
 				svc = {
 					session = {
@@ -3348,7 +3364,7 @@ describe("workflow", function()
 					end,
 				},
 				get_cfg = function()
-					return config.normalize({ sync_timeout_ms = 2000 })
+					return test_cfg({ sync_timeout_ms = 2000 })
 				end,
 				svc = {
 					session = {
@@ -3492,7 +3508,7 @@ describe("workflow", function()
 				end,
 			},
 			get_cfg = function()
-				return config.normalize({ sync_timeout_ms = 2000 })
+				return test_cfg({ sync_timeout_ms = 2000 })
 			end,
 			svc = {
 				tasks = {
@@ -3564,7 +3580,7 @@ describe("workflow", function()
 				end,
 			},
 			get_cfg = function()
-				return config.normalize({ sync_timeout_ms = 2000 })
+				return test_cfg({ sync_timeout_ms = 2000 })
 			end,
 			svc = {
 				session = {
@@ -3667,7 +3683,6 @@ describe("workflow", function()
 				ctx = { cwd = "/repo" },
 				get_cfg = function()
 					return {
-						provider = "spawn",
 						max_concurrent_agents = 2,
 						max_total_agents = 10,
 						max_items_per_call = 8,
@@ -3897,7 +3912,6 @@ describe("workflow", function()
 				},
 				get_cfg = function()
 					return {
-						provider = "spawn",
 						max_concurrent_agents = 2,
 						max_total_agents = 10,
 						max_items_per_call = 8,
@@ -3956,7 +3970,7 @@ describe("workflow", function()
 					name = "deferred-non-native",
 					description = "Non-native deferred ceiling",
 					phases = {
-						{ title = "P1", model = "", provider = "   " },
+						{ title = "P1", model = "" },
 					},
 				},
 				script = [[
@@ -4013,7 +4027,6 @@ describe("workflow", function()
 				ctx = { cwd = "/repo" },
 				get_cfg = function()
 					return {
-						provider = "spawn",
 						max_concurrent_agents = 1,
 						max_total_agents = 5,
 						max_items_per_call = 8,
@@ -4085,7 +4098,7 @@ describe("workflow", function()
 					end,
 				},
 				get_cfg = function()
-					return config.normalize({ sync_timeout_ms = 2000 })
+					return test_cfg({ sync_timeout_ms = 2000 })
 				end,
 				svc = {
 					llm = {

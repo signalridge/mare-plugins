@@ -160,15 +160,7 @@ try:
     assert output.returncode == 2 and "refresh_interval_ms" in output.stderr, output
     assert capture.read_text(encoding="utf-8") == ""
 
-    config.write_text(original.replace("mare.setup { ",
-        'mare.setup { plugins = { ["time-context"] = { nonfatal_clock_read_errors = "yes" } }, ', 1), encoding="utf-8")
-    capture.write_text("", encoding="utf-8")
-    output = subprocess.run([binary, "-C", work, "--strict-config", "-p", "--yolo", "invalid nonfatal flag must refuse"],
-                            check=False, capture_output=True, text=True, timeout=15, encoding="utf-8")
-    assert output.returncode == 2 and "nonfatal_clock_read_errors" in output.stderr, output
-    assert capture.read_text(encoding="utf-8") == ""
-
-    # Default (nonfatal_clock_read_errors = false): out-of-range sample error must fail before provider.
+    # Out-of-range sample error must fail before provider.
     config.write_text(original, encoding="utf-8")
     capture.write_text("", encoding="utf-8")
     Path(script).write_text(json.dumps([{"text": "unreachable"}]), encoding="utf-8")
@@ -177,50 +169,6 @@ try:
                             check=False, capture_output=True, text=True, timeout=15, encoding="utf-8")
     assert output.returncode != 0 and "four-digit positive year" in output.stderr, output
     assert capture.read_text(encoding="utf-8") == ""
-
-    # Opt-in nonfatal_clock_read_errors = true: deduplicated unavailable notice, recovery, and re-failure in RPC.
-    config.write_text(original.replace("mare.setup { ",
-        'mare.setup { plugins = { ["time-context"] = { nonfatal_clock_read_errors = true } }, ', 1), encoding="utf-8")
-    capture.write_text("", encoding="utf-8")
-    Path(script).write_text(json.dumps([
-        {"tool_calls": [{"name": "time_probe", "arguments": {}}]},
-        {"text": "unavailable turn finished"},
-        {"text": "recovered turn finished"},
-        {"text": "failed again turn finished"},
-    ]), encoding="utf-8")
-    nonfatal_client = Client.__new__(Client)
-    nonfatal_client.process = subprocess.Popen(
-        [binary, "-C", work, "--rpc", "--yolo", "--session-id", "time-clock-nonfatal"],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        env=dict(os.environ, TZ="Asia/Tokyo", TIME_SAMPLE_SERIES=json.dumps([
-            999999999999999, 999999999999999, second, 999999999999999,
-        ])),
-        encoding="utf-8",
-    )
-    nonfatal_client.ident = 0
-    nonfatal_client.events = []
-    nonfatal_client.call("initialize", {"protocol_version": "3.0"})
-    try:
-        nonfatal_client.prompt("turn 1: clock unavailable across tool loop")
-        nonfatal_client.prompt("turn 2: clock recovered")
-        nonfatal_client.prompt("turn 3: clock unavailable after recovery")
-    finally:
-        nonfatal_client.close()
-    requests = sent()
-    assert len(requests) == 4, requests
-    disclosures_by_req = [
-        [m["context_disclosure"] for m in req["messages"] if m.get("context_disclosure", {}).get("namespace") == "time-context"]
-        for req in requests
-    ]
-    assert len(disclosures_by_req[0]) == 1 and disclosures_by_req[0][0]["state"]["status"] == "unavailable"
-    assert len(disclosures_by_req[1]) == 1, "consecutive failure in same turn must deduplicate"
-    unavailable_msg = next(m for m in requests[0]["messages"] if m.get("context_disclosure", {}).get("namespace") == "time-context")
-    unavailable_text = "\n".join(part["text"] for part in unavailable_msg["content"] if part.get("type") == "text")
-    assert 'status="unavailable"' in unavailable_text, unavailable_text
-    assert "failed to read current time" in unavailable_text, unavailable_text
-    assert "four-digit positive year" not in unavailable_text, unavailable_text
-    assert len(disclosures_by_req[2]) == 2 and disclosures_by_req[2][-1]["state"]["reason"] == "recovered"
-    assert len(disclosures_by_req[3]) == 3 and disclosures_by_req[3][-1]["state"]["status"] == "unavailable"
 finally:
     config.write_text(original, encoding="utf-8")
-print("time-context real headless configured timezone, every-step interval=0, nonfatal clock errors and invalid-config admission passed")
+print("time-context real headless configured timezone, every-step interval=0, fatal clock error and invalid-config admission passed")

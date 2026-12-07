@@ -378,14 +378,20 @@ function M.bucket_width(width)
 	return math.floor((w + RENDER_WIDTH_BUCKET_CELLS - 1) / RENDER_WIDTH_BUCKET_CELLS) * RENDER_WIDTH_BUCKET_CELLS
 end
 
-function M.layout_config(cfg, source)
+local DEFAULT_NODE_SPACING = 80
+local DEFAULT_RANK_SPACING = 80
+local DEFAULT_NODE_PADDING_X = 40
+local DEFAULT_NODE_PADDING_Y = 20
+local DEFAULT_RENDER_SCALE = 1
+
+function M.layout_config(source)
 	local est = source and M.estimate_diagram_size(source) or { complexity = 0 }
 	local spacing_factor = est.complexity > 30 and 1.2 or 1.0
 	return {
-		node_spacing = math.floor((cfg.node_spacing or 80) * spacing_factor + 0.5),
-		rank_spacing = math.floor((cfg.rank_spacing or 80) * spacing_factor + 0.5),
-		node_padding_x = cfg.node_padding_x or 40,
-		node_padding_y = cfg.node_padding_y or 20,
+		node_spacing = math.floor(DEFAULT_NODE_SPACING * spacing_factor + 0.5),
+		rank_spacing = math.floor(DEFAULT_RANK_SPACING * spacing_factor + 0.5),
+		node_padding_x = DEFAULT_NODE_PADDING_X,
+		node_padding_y = DEFAULT_NODE_PADDING_Y,
 	}
 end
 
@@ -454,19 +460,16 @@ function M.new(cfg, request)
 	local height = request.height or (mare.ui.height and mare.ui.height()) or cfg.max_rows
 	local bucketed = M.bucket_width(math.min(width, cfg.max_cols))
 	local cell = caps.cell_px or { 8, 16 }
-	local preferred_aspect = (cfg.preferred_aspect_ratio and cfg.preferred_aspect_ratio > 0)
-			and cfg.preferred_aspect_ratio
-		or M.inline_aspect_goal(width, height, cell)
-	local aspect_per_mille = M.normalize_aspect_ratio(preferred_aspect)
+	local aspect_per_mille = M.normalize_aspect_ratio(M.inline_aspect_goal(width, height, cell))
 	local avail_w_px = bucketed * cell[1]
 	local target_h_px = aspect_per_mille and math.floor(avail_w_px / (aspect_per_mille / 1000))
 		or (cfg.max_rows * cell[2])
 	local zoom_factor = (request.zoom_percent and request.zoom_percent > 100) and (request.zoom_percent / 100) or 1
 	local pixels = math.max(avail_w_px, target_h_px, cfg.max_rows * cell[2]) * zoom_factor
-	local layout = M.layout_config(cfg, request.source)
+	local layout = M.layout_config(request.source)
 	return M.validate({
 		size_px = math.floor(math.max(64, math.min(cfg.max_pixels, pixels))),
-		scale = cfg.scale,
+		scale = DEFAULT_RENDER_SCALE,
 		theme = dark and "dark" or "default",
 		background = background,
 		aspect_per_mille = aspect_per_mille,

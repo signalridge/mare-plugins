@@ -396,10 +396,7 @@ return function(ctx, cfg)
 			return nil
 		end
 		if request.phase == "open" then
-			if
-				not nontrivial_open_source(request.source, est)
-				or not mare.task.sleep(cfg.preview_debounce_ms, request.cancel)
-			then
+			if not nontrivial_open_source(request.source, est) or not mare.task.sleep(150, request.cancel) then
 				return nil
 			end
 		end

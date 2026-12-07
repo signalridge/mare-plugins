@@ -1946,6 +1946,27 @@ describe("hooks", function()
 		local fresh_ok, fresh_err = st_mod.new().is_enabled(cached_cmd)
 		expect.eq(fresh_ok, false)
 		expect.truthy(fresh_err)
+
+		-- Missing mare.state.read / mare.state.update must fail closed, never returning success.
+		mare.state = {
+			read = function()
+				return {}
+			end,
+		}
+		local st_no_update = st_mod.new()
+		local no_up_ok, no_up_err = st_no_update.set_enabled(cached_cmd, true)
+		expect.eq(no_up_ok, nil)
+		expect.truthy(no_up_err)
+		local no_up_trust, no_up_trust_err = st_no_update.trust(trust_cmd, true)
+		expect.eq(no_up_trust, false)
+		expect.truthy(no_up_trust_err)
+
+		mare.state = nil
+		local st_no_state = st_mod.new()
+		local no_rd_ok, no_rd_err = st_no_state.is_enabled(cmd)
+		expect.eq(no_rd_ok, false)
+		expect.truthy(no_rd_err)
+		expect.eq(st_no_state.is_trusted(trust_cmd), false)
 	end)
 
 	it("omits internal Lua file:line prefix on non-zero exit and notes sandbox on exit 127 (#88)", function()
@@ -1987,6 +2008,21 @@ describe("hooks", function()
 		expect.falsy(msg:find("run%.lua:%d+:", 1, false), "unexpected Lua file:line prefix: " .. msg)
 		expect.truthy(msg:find("hook failed with exit code 127", 1, true))
 		expect.truthy(msg:lower():find("sandbox", 1, true), "exit 127 should mention sandbox visibility: " .. msg)
+
+		-- Raw invalid UTF-8 bytes in stderr must not crash utf8.offset truncation.
+		mare.proc.run = function()
+			return { code = 1, stdout = "", stderr = "\xff\xfe raw-non-utf8 \x80 stderr", dropped = 0 }
+		end
+		local ok_raw, err_raw = pcall(run_mod, {
+			id = "h-raw-stderr",
+			event = "PreToolUse",
+			command = "/bin/false",
+			source = { dialect = "claude-code" },
+			timeout = 1000,
+			stderr_limit = 12,
+		}, { cwd = "/repo" }, {})
+		expect.falsy(ok_raw)
+		expect.truthy(tostring(err_raw):find("hook failed with exit code 1:", 1, true))
 	end)
 
 	it("declares task in inject so background spill sweep on setup works under strict injection", function()

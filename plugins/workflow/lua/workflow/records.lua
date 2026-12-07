@@ -374,7 +374,6 @@ function M.reconstruct(session)
 			label = r.label or ("agent-" .. tostring(r.seq)),
 			phase = r.phase,
 			model = r.model,
-			provider = r.provider,
 			started_at_ms = r.started_at_ms,
 			status = "interrupted",
 			ok = false,

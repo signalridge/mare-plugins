@@ -4,7 +4,7 @@ local M = {}
 
 local function read_persisted()
 	if not (mare.state and type(mare.state.read) == "function") then
-		return {}
+		return nil, "hook state unavailable"
 	end
 	local ok, st, err = pcall(mare.state.read)
 	if not ok then
@@ -21,7 +21,7 @@ end
 
 local function update_persisted(fn)
 	if not (mare.state and type(mare.state.update) == "function") then
-		return true
+		return false, "hook state unavailable"
 	end
 	local ok, err = pcall(mare.state.update, function(st)
 		if st.hooks ~= nil and type(st.hooks) ~= "table" then

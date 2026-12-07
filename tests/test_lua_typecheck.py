@@ -195,6 +195,25 @@ class LuaTypecheckTests(unittest.TestCase):
             res = self.run_checker("--root", str(root), "--require-types", env=env)
             self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
 
+    def test_resolve_types_dir_supports_mare_dir_repo_preset_layout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            mare_repo = root / "mare-src"
+            preset_types = mare_repo / "crates" / "mare-plugin" / "preset" / "types"
+            _write_minimal_mare_types(preset_types)
+            orig_mare_types = __import__("os").environ.pop("MARE_TYPES_DIR", None)
+            orig_mare_dir = __import__("os").environ.get("MARE_DIR")
+            try:
+                __import__("os").environ["MARE_DIR"] = str(mare_repo)
+                self.assertEqual(lua_typecheck.resolve_types_dir(None, root=root), preset_types.resolve())
+            finally:
+                if orig_mare_types is not None:
+                    __import__("os").environ["MARE_TYPES_DIR"] = orig_mare_types
+                if orig_mare_dir is not None:
+                    __import__("os").environ["MARE_DIR"] = orig_mare_dir
+                else:
+                    __import__("os").environ.pop("MARE_DIR", None)
+
     def test_uri_to_path_handles_windows_and_posix_file_uris(self) -> None:
         win_workspace = pathlib.PureWindowsPath("C:/work/plugin_demo")
         win_file = pathlib.PureWindowsPath(

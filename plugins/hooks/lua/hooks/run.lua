@@ -29,6 +29,20 @@ local function escape_ps_single_quoted(s)
 	return s
 end
 
+local function truncate_utf8_safe(text, max_chars)
+	if max_chars <= 0 or text == "" then
+		return ""
+	end
+	if utf8.len(text) then
+		local cut = utf8.offset(text, max_chars + 1)
+		return cut and text:sub(1, cut - 1) or text
+	end
+	if mare.text and type(mare.text.cut) == "function" then
+		return mare.text.cut(text, max_chars, { unit = "chars" })
+	end
+	return text:sub(1, max_chars)
+end
+
 local function read_spill_file(path)
 	if not (path and mare.fs and type(mare.fs.read) == "function") then
 		return nil
@@ -164,8 +178,9 @@ return function(cmd, payload, env, operation)
 	else
 		discard_spill()
 	end
-	local stderr = result.stderr:gsub("%s+", " "):match("^%s*(.-)%s*$")
-	stderr = stderr:sub(1, (utf8.offset(stderr, cmd.stderr_limit + 1) or (#stderr + 1)) - 1)
+	local stderr = (result.stderr or ""):gsub("%s+", " "):match("^%s*(.-)%s*$")
+	local stderr_limit = math.max(0, math.floor(tonumber(cmd.stderr_limit) or 500))
+	stderr = truncate_utf8_safe(stderr, stderr_limit)
 	if result.code == 2 then
 		return {
 			decision = "deny",

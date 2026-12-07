@@ -344,14 +344,14 @@ function M.validate_meta(meta)
 				return false, ("meta.phases[%d] must be an object"):format(i - 1)
 			end
 			for pk in pairs(p) do
-				if pk ~= "title" and pk ~= "detail" and pk ~= "provider" and pk ~= "model" then
+				if pk ~= "title" and pk ~= "detail" and pk ~= "model" then
 					return false, ("meta.phases[%d] unknown field: %s"):format(i - 1, tostring(pk))
 				end
 			end
 			if type(p.title) ~= "string" or not p.title:find("%S") then
 				return false, ("meta.phases[%d].title must be a non-empty string"):format(i - 1)
 			end
-			for _, opt_k in ipairs({ "detail", "provider", "model" }) do
+			for _, opt_k in ipairs({ "detail", "model" }) do
 				if p[opt_k] ~= nil and type(p[opt_k]) ~= "string" then
 					return false, ("meta.phases[%d].%s must be a string"):format(i - 1, opt_k)
 				end

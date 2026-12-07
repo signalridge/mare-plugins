@@ -445,7 +445,6 @@ function M.create(ctx, svc)
 				entry = {
 					title = key,
 					detail = optional_string(meta_phase and meta_phase.detail),
-					provider = optional_string(meta_phase and meta_phase.provider),
 					model = optional_string(meta_phase and meta_phase.model),
 					total = 0,
 					running = 0,
@@ -460,7 +459,6 @@ function M.create(ctx, svc)
 				phase_order[#phase_order + 1] = entry
 			elseif meta_phase then
 				entry.detail = entry.detail or optional_string(meta_phase.detail)
-				entry.provider = entry.provider or optional_string(meta_phase.provider)
 				entry.model = entry.model or optional_string(meta_phase.model)
 			end
 			return entry
@@ -528,7 +526,6 @@ function M.create(ctx, svc)
 					label = sanitize_utf8(tostring(a.label or ("agent-" .. tostring(a.seq or (#agents_out + 1))))),
 					phase = optional_string(a.phase),
 					status = st,
-					provider = optional_string(a.provider),
 					model = optional_string(a.model),
 					duration_ms = finite_num(a.duration_ms),
 					started_at_ms = finite_num(a.started_at_ms),
@@ -751,9 +748,6 @@ function M.create(ctx, svc)
 				if type(p.title) == "string" and #p.title > 128 then
 					p.title = clip_utf8_bytes(p.title, 128)
 				end
-				if type(p.provider) == "string" and #p.provider > 64 then
-					p.provider = clip_utf8_bytes(p.provider, 64)
-				end
 				if type(p.model) == "string" and #p.model > 64 then
 					p.model = clip_utf8_bytes(p.model, 64)
 				end
@@ -932,7 +926,14 @@ function M.create(ctx, svc)
 				mare.ui.Span(("◐ %s · background job %s"):format(label, jid)):hl("MareAccent"),
 			})
 		end
-		if result.is_error == true then
+		if
+			result.is_error == true
+			or result.refused == true
+			or result.cancelled == true
+			or result.result_status == "denied"
+			or result._mare_result_status == "denied"
+			or (details and details.denied == true)
+		then
 			local label = type(args) == "table" and type(args.meta) == "table" and args.meta.name or "workflow"
 			local raw_err = (type(result.content) == "string" or type(result.content) == "table")
 					and require("mare_lib").tool_result_text(result)

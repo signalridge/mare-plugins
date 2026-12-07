@@ -129,7 +129,7 @@ describe("workflow ui", function()
 		expect.match(done_tool_compact, "1 agent")
 
 		-- engine tracks run BEFORE writer.run_start records so live scrollback finds by_id immediately
-		local cfg = config.normalize({})
+		local cfg = config.normalize(support.default_config(wf_plugin))
 		local engine_mod = require("workflow.engine")
 		local saw_live_during_record = nil
 		local live_sum = summary.create({
@@ -236,7 +236,6 @@ describe("workflow ui", function()
 
 	it("does not expose panel config options or register an above-editor workflow widget (#81, #86)", function()
 		expect.eq(wf_plugin.config_schema.panel, nil)
-		expect.eq(config.normalize({ panel = { layout = "list" } }).panel, nil)
 
 		local widgets = {}
 		local spawn_calls = 0
@@ -355,7 +354,7 @@ describe("workflow ui", function()
 	end)
 
 	it("strips legacy stack tracebacks from run.error in summary cards (#75)", function()
-		local cfg = config.normalize()
+		local cfg = config.normalize(support.default_config(wf_plugin))
 		local node = summary.render_run({
 			run_id = "wf-tb-card",
 			name = "tb-card",
@@ -434,7 +433,7 @@ describe("workflow ui", function()
 			expect.eq(types_wf:find("WorkflowPanelConfig", 1, true), nil)
 			expect.eq(docs_plugins:find("Progress panel (`panel`)", 1, true), nil)
 
-			-- #103: render_tool renders non-run errors cleanly when invoked
+			-- #103: render_tool renders non-run errors (including schema-invalid / refused / denied) cleanly
 			local sum = summary.create({ ui = { register_entry_renderer = function() end } }, {})
 			local err_node = mare.json.encode(
 				sum.render_tool(
@@ -445,6 +444,21 @@ describe("workflow ui", function()
 			)
 			expect.truthy(err_node:find("demo-flow", 1, true), err_node)
 			expect.truthy(err_node:find("Invalid arguments", 1, true), err_node)
+
+			local denied_compact = mare.json.encode(sum.render_tool({ meta = { name = "demo-flow" } }, {
+				refused = true,
+				details = { denied = true },
+				content = 'Invalid arguments: $/meta/phases/0: "x" is not of type "object"',
+			}, false))
+			expect.truthy(denied_compact:find("demo-flow", 1, true), denied_compact)
+			expect.truthy(denied_compact:find("Invalid arguments:", 1, true), denied_compact)
+
+			local denied_status = mare.json.encode(sum.render_tool({ meta = { name = "demo-flow" } }, {
+				result_status = "denied",
+				content = { { type = "text", text = "Invalid arguments: $/meta/phases/0" } },
+			}, true))
+			expect.truthy(denied_status:find("demo-flow", 1, true), denied_status)
+			expect.truthy(denied_status:find("Invalid arguments:", 1, true), denied_status)
 		end
 	)
 end)

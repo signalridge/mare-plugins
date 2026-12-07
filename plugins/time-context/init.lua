@@ -20,12 +20,6 @@ return {
 			apply = "reload",
 			desc = "Optional IANA or Intl timezone override for host time disclosures.",
 		},
-		nonfatal_clock_read_errors = {
-			type = "boolean",
-			default = false,
-			apply = "reload",
-			desc = "Warn instead of failing activation when host clock sampling fails.",
-		},
 	},
 	apply = function(ctx, config)
 		local policy = require("time_context.policy")
@@ -83,17 +77,7 @@ return {
 		if opts.timezone then
 			opts.timezone = canonical(opts.timezone, false)
 		end
-		local function warn(message)
-			mare.log("warn", message)
-		end
-		local sampled, sample_err = mare.time.query({ action = "sample" }) -- resolve the host zone during activation; never seed a disclosure
-		if not sampled then
-			if opts.nonfatal_clock_read_errors then
-				warn("time-context activation host sample unavailable: " .. tostring(sample_err))
-			else
-				fail(sample_err)
-			end
-		end
+		query({ action = "sample" }) -- resolve the host zone during activation; never seed a disclosure
 		ctx.agent:step_participant("time-context", function(previous, step)
 			local client = policy.zones(step.messages, function(zone)
 				canonical(zone, true)
@@ -101,37 +85,8 @@ return {
 			local zone = client.kind == "resolved" and client.zones[1] or opts.timezone
 			local zone_key = client.kind .. ":" .. table.concat(client.zones, ",") .. ":" .. (opts.timezone or "")
 			local cwd = mare.fs.cwd
-			local function unavailable(err_msg)
-				warn("time-context host sample unavailable: " .. tostring(err_msg))
-				if
-					previous
-					and previous.status == "unavailable"
-					and previous.turn_id == step.turn_id
-					and previous.cwd == cwd
-					and previous.zone_key == zone_key
-				then
-					return nil
-				end
-				local state = {
-					status = "unavailable",
-					cwd = cwd,
-					client = client,
-					zone_key = zone_key,
-					configured_zone = opts.timezone,
-					turn_id = step.turn_id,
-					step = step.step,
-					reason = "clock-unavailable",
-				}
-				return {
-					state = state,
-					disclosures = { { source = "agent.time-context", text = policy.render(state) } },
-				}
-			end
 			local host, host_err = mare.time.query({ action = "sample" })
 			if not host then
-				if opts.nonfatal_clock_read_errors then
-					return unavailable(host_err)
-				end
 				error(host_err)
 			end
 			if type(host.timezone) ~= "string" then
@@ -139,22 +94,8 @@ return {
 			end
 			local request_date, request_timestamp = host.local_date, host.timestamp
 			if zone then
-				local ok_date, formatted_date = pcall(format, host.instant_ms, zone, "%Y-%m-%d")
-				if not ok_date then
-					if opts.nonfatal_clock_read_errors then
-						return unavailable(formatted_date)
-					end
-					error(formatted_date)
-				end
-				local ok_ts, formatted_ts = pcall(format, host.instant_ms, zone, "%Y-%m-%dT%H:%M:%S%:z")
-				if not ok_ts then
-					if opts.nonfatal_clock_read_errors then
-						return unavailable(formatted_ts)
-					end
-					error(formatted_ts)
-				end
-				request_date = formatted_date
-				request_timestamp = formatted_ts
+				request_date = format(host.instant_ms, zone, "%Y-%m-%d")
+				request_timestamp = format(host.instant_ms, zone, "%Y-%m-%dT%H:%M:%S%:z")
 			end
 			local current = {
 				host = host,
