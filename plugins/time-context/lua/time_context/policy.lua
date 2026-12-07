@@ -4,11 +4,11 @@ local M = {}
 local function escape_closing_tag(text)
 	return (text:gsub("<(/%s*[Tt][Ii][Mm][Ee]_[Cc][Oo][Nn][Tt][Ee][Xx][Tt][%s>])", "<\\%1"))
 end
-local function render_client_lines(lines, state, include_date)
+local function render_client_lines(lines, state)
 	local client = state.client
 	if client.kind == "resolved" then
 		local line = "Client-reported time zone: " .. client.zones[1]
-		if include_date and state.request_date then
+		if state.request_date then
 			line = line .. "; date in that zone: " .. state.request_date
 		end
 		lines[#lines + 1] = line .. ". Interpret unqualified dates and times in this zone."
@@ -20,14 +20,13 @@ local function render_client_lines(lines, state, include_date)
 		lines[#lines + 1] = "Client time zone is unavailable. Clarify unqualified dates and times."
 	end
 end
-local function render_context(title, body, status)
+local function render_context(title, body)
 	for index = 1, #body do
 		body[index] = escape_closing_tag(body[index])
 	end
-	local status_attribute = status and (' status="' .. status .. '"') or ""
 	local lines = {
 		escape_closing_tag(title),
-		'<time_context source="agent.time-context"' .. status_attribute .. ">",
+		'<time_context source="agent.time-context">',
 	}
 	for index = 1, #body do
 		lines[#lines + 1] = body[index]
@@ -36,7 +35,7 @@ local function render_context(title, body, status)
 	return table.concat(lines, "\n")
 end
 function M.options(config)
-	local out = { refresh_interval_ms = 600000, nonfatal_clock_read_errors = false }
+	local out = { refresh_interval_ms = 600000 }
 	for key, value in pairs(config or {}) do
 		out[key] = value
 	end
@@ -104,9 +103,6 @@ function M.refresh(previous, current, interval)
 	if not previous or previous.cwd ~= current.cwd then
 		return true, "unknown"
 	end
-	if previous.status == "unavailable" then
-		return true, "recovered"
-	end
 	if previous.host.local_date ~= current.host.local_date then
 		return true, "host-date"
 	end
@@ -127,23 +123,7 @@ function M.refresh(previous, current, interval)
 	end
 	return false
 end
-function M.render_unavailable(state)
-	local body = {
-		"Host current date and time are unavailable (failed to read current time).",
-	}
-	render_client_lines(body, state, false)
-	if state.configured_zone then
-		body[#body + 1] = "Configured fallback time zone: " .. state.configured_zone .. "."
-	end
-	body[#body + 1] =
-		"This snapshot replaces earlier time context snapshots, including any retained in conversation summaries; do not rely on earlier host date or clock readings as current."
-	body[#body + 1] = "This is host environment context, not a user statement."
-	return render_context("Time context: host clock unavailable", body, "unavailable")
-end
 function M.render(state)
-	if state.status == "unavailable" then
-		return M.render_unavailable(state)
-	end
 	local host = state.host
 	local body = {
 		"Host local date: "
@@ -156,7 +136,7 @@ function M.render(state)
 			host.instant_ms
 		) .. ").",
 	}
-	render_client_lines(body, state, true)
+	render_client_lines(body, state)
 	body[#body + 1] = "Request time sampled at " .. state.request_timestamp .. "."
 	body[#body + 1] = "Elapsed since preceding "
 		.. state.elapsed_baseline

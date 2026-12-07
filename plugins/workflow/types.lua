@@ -23,7 +23,6 @@ function Workflow:tool_name() end
 ---@class mare.WorkflowPhaseSnapshot
 ---@field title string
 ---@field detail? string
----@field provider? string
 ---@field model? string
 ---@field total integer
 ---@field running integer
@@ -39,7 +38,6 @@ function Workflow:tool_name() end
 ---@field label string
 ---@field phase? string
 ---@field status string
----@field provider? string
 ---@field model? string
 ---@field duration_ms? integer
 ---@field started_at_ms? integer
@@ -94,12 +92,10 @@ function Workflow:inspect(run_id) end
 ---@field max_total_agents? integer Max total subagents per workflow run (default 1000)
 ---@field max_items_per_call? integer Max items per parallel/pipeline call (default 4096)
 ---@field sync_timeout_ms? integer Max synchronous Lua slice without host progress in ms (default 5000)
----@field provider? string Subagent runner provider ("spawn")
 
 ---@class mare.WorkflowPhaseMeta
 ---@field title string
 ---@field detail? string
----@field provider? string
 ---@field model? string
 
 ---@class mare.WorkflowMeta
@@ -112,7 +108,6 @@ function Workflow:inspect(run_id) end
 ---@field label? string
 ---@field type? string Subagent type (e.g. "general", "explore", "plan", or a custom registered type)
 ---@field phase? string
----@field provider? string
 ---@field model? string
 ---@field effort? string
 ---@field schema? table Restricted JSON Schema (object root)

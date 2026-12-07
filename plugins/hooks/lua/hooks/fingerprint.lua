@@ -10,17 +10,6 @@ local function is_ignored_name(name)
 	return IGNORED_NAMES[name] == true or name:sub(-4) == ".pyc" or name:sub(-9) == ".egg-info"
 end
 
-local function is_unreadable_dir_mode(mode)
-	if mare.os == "windows" or type(mode) ~= "number" then
-		return false
-	end
-	local perm = mode % 512
-	local has_owner_read = math.floor(perm / 256) % 2 == 1
-	local has_group_read = math.floor(perm / 32) % 2 == 1
-	local has_other_read = math.floor(perm / 4) % 2 == 1
-	return not (has_owner_read or has_group_read or has_other_read)
-end
-
 function M.hash_identity(parts)
 	local encoded = {}
 	for i, part in ipairs(parts) do
@@ -28,10 +17,10 @@ function M.hash_identity(parts)
 		encoded[i] = tostring(#s) .. ":" .. s
 	end
 	local text = table.concat(encoded, "|")
-	if mare.crypto and type(mare.crypto.sha256) == "function" then
-		return mare.crypto.sha256(text)
+	if not (mare.crypto and type(mare.crypto.sha256) == "function") then
+		error("mare.crypto.sha256 is required for hook fingerprinting", 2)
 	end
-	return text
+	return mare.crypto.sha256(text)
 end
 
 function M.plugin_content_hash(root)
@@ -54,21 +43,16 @@ function M.plugin_content_hash(root)
 	if normalized == "" then
 		normalized = "/"
 	end
-	local ok_root, root_st = pcall(mare.fs.stat, normalized)
+	local ok_root, root_st, root_err = pcall(mare.fs.stat, normalized)
 	if not ok_root or type(root_st) ~= "table" or root_st.kind ~= "dir" then
-		return nil, "plugin root is not a directory: " .. root
-	end
-	if is_unreadable_dir_mode(root_st.mode) then
-		return nil, "unreadable plugin directory: " .. normalized
+		local detail = (not ok_root and root_st) or (type(root_st) ~= "table" and root_err)
+		return nil,
+			"plugin root is not a directory: " .. root .. (detail ~= nil and (" (" .. tostring(detail) .. ")") or "")
 	end
 	local records = {}
-	local seen = 0
-	local stack = { { rel = "", full = normalized, depth = 0 } }
+	local stack = { { rel = "", full = normalized } }
 	while #stack > 0 do
 		local item = table.remove(stack)
-		if item.depth > 32 then
-			return nil, "plugin directory depth limit exceeded: " .. item.full
-		end
 		local ok_list, entries, list_err = pcall(mare.fs.list, item.full, { strict = true, no_follow = true })
 		if not ok_list or type(entries) ~= "table" then
 			local detail = (not ok_list and entries) or (type(entries) ~= "table" and (list_err or entries))
@@ -99,25 +83,22 @@ function M.plugin_content_hash(root)
 		for i = #sorted, 1, -1 do
 			local entry = sorted[i]
 			local name = entry.name
-			seen = seen + 1
-			if seen > 4096 then
-				return nil, "plugin entry count limit exceeded: " .. normalized
-			end
 			local child_rel = item.rel == "" and name or (item.rel .. "/" .. name)
 			local child_full = (item.full == "/" and "" or item.full) .. "/" .. name
 			if entry.kind ~= nil and entry.kind ~= "dir" and entry.kind ~= "file" then
 				return nil, "unsupported plugin entry type: " .. child_full
 			end
-			local ok_st, st = pcall(mare.fs.stat, child_full)
+			local ok_st, st, st_err = pcall(mare.fs.stat, child_full)
 			if not ok_st or type(st) ~= "table" then
-				return nil, "failed to stat plugin entry: " .. child_full
+				local detail = (not ok_st and st) or st_err
+				return nil,
+					"failed to stat plugin entry: "
+						.. child_full
+						.. (detail ~= nil and (" (" .. tostring(detail) .. ")") or "")
 			end
 			if st.kind == "dir" then
-				if is_unreadable_dir_mode(st.mode) then
-					return nil, "unreadable plugin directory: " .. child_full
-				end
 				records[#records + 1] = "D:" .. tostring(#child_rel) .. ":" .. child_rel
-				stack[#stack + 1] = { rel = child_rel, full = child_full, depth = item.depth + 1 }
+				stack[#stack + 1] = { rel = child_rel, full = child_full }
 			elseif st.kind == "file" then
 				local ok_rd, content, rd_err = pcall(mare.fs.read, child_full, { no_follow = true })
 				if not ok_rd or type(content) ~= "string" then

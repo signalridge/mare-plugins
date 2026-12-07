@@ -146,7 +146,6 @@ local __wf_allowed_agent_opts = {
 	label = true,
 	type = true,
 	phase = true,
-	provider = true,
 	model = true,
 	effort = true,
 	system = true,
@@ -162,7 +161,7 @@ local __wf_agent_opt_aliases = {
 	name = "label",
 }
 
-local __wf_allowed_agent_opts_list = "cwd, effort, label, model, phase, provider, schema, system, tools, type"
+local __wf_allowed_agent_opts_list = "cwd, effort, label, model, phase, schema, system, tools, type"
 
 local __wf_effort_enum = {
 	off = true,
@@ -262,7 +261,7 @@ local function __wf_validate_agent_args(prompt, opts)
 		end
 		norm[canonical] = v
 	end
-	for _, sk in ipairs({ "label", "type", "phase", "provider", "model", "effort", "system", "cwd" }) do
+	for _, sk in ipairs({ "label", "type", "phase", "model", "effort", "system", "cwd" }) do
 		if norm[sk] ~= nil and type(norm[sk]) ~= "string" then
 			__wf_fatal(("agent() opts.%s must be a string"):format(sk))
 		end

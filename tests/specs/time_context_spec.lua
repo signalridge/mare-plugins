@@ -98,11 +98,8 @@ describe("time-context", function()
 		expect.eq(plugin.config_schema.refresh_interval_ms.default, 600000)
 		expect.eq(plugin.config_schema.timezone.type, "string")
 		expect.eq(plugin.config_schema.timezone.nullable, true)
+		expect.eq(plugin.config_schema.nonfatal_clock_read_errors, nil)
 		expect.eq(policy.options({ refresh_interval_ms = 600000 }).refresh_interval_ms, 600000)
-
-		expect.eq(plugin.config_schema.nonfatal_clock_read_errors.type, "boolean")
-		expect.eq(plugin.config_schema.nonfatal_clock_read_errors.default, false)
-		expect.eq(policy.options({ nonfatal_clock_read_errors = true }).nonfatal_clock_read_errors, true)
 	end)
 
 	it("handles interval, midnight, zone, rollback, cwd, fallback, and client-source contracts", function()
@@ -288,10 +285,7 @@ describe("time-context", function()
 		expect.match(escaped_text, "</time_context>$")
 	end)
 
-	it("enforces strict clock errors by default and handles opt-in nonfatal clock errors", function()
-		mare.log = function(level, msg)
-			logs[#logs + 1] = { level = level, msg = msg }
-		end
+	it("enforces strict clock errors on activation and step", function()
 		local ctx_with_log = {
 			agent = agent,
 		}
@@ -301,87 +295,11 @@ describe("time-context", function()
 		end)
 
 		sample_err = nil
-		plugin.apply(ctx_with_log, { nonfatal_clock_read_errors = false })
+		plugin.apply(ctx_with_log, {})
 		sample_err = "SECRET_RAW_CLOCK_ERR"
 		expect.error(function()
 			prepare(nil, { messages = {}, step = 1, turn_id = "strict-step" })
 		end)
-
-		-- Opt-in nonfatal clock errors: tolerant activation, generic notice, per-turn dedup, compaction re-emit, recovery, re-fail.
-		logs = {}
-		plugin.apply(ctx_with_log, { nonfatal_clock_read_errors = true, timezone = "US/Eastern" })
-		expect.eq(#logs, 1)
-		expect.eq(logs[1].level, "warn")
-
-		local unavail_1 = prepare(nil, {
-			messages = { { role = "user", turn_id = "nf-1", input_context = { timezone = "Asia/Tokyo" } } },
-			step = 1,
-			turn_id = "nf-1",
-		})
-		expect.truthy(unavail_1)
-		expect.eq(unavail_1.state.status, "unavailable")
-
-		local unavail_text = unavail_1.disclosures[1].text
-		expect.truthy(unavail_text:find('status="unavailable"', 1, true))
-		expect.truthy(unavail_text:find("failed to read current time", 1, true))
-		expect.falsy(unavail_text:find("SECRET_RAW_CLOCK_ERR", 1, true))
-		expect.truthy(unavail_text:find("Client-reported time zone: Asia/Tokyo.", 1, true))
-		expect.truthy(unavail_text:find("Configured fallback time zone: America/New_York.", 1, true))
-
-		expect.eq(
-			prepare(unavail_1.state, {
-				messages = { { role = "user", turn_id = "nf-1", input_context = { timezone = "Asia/Tokyo" } } },
-				step = 2,
-				turn_id = "nf-1",
-			}),
-			nil
-		)
-
-		local unavail_new_turn = prepare(unavail_1.state, {
-			messages = { { role = "user", turn_id = "nf-2", input_context = { timezone = "Asia/Tokyo" } } },
-			step = 1,
-			turn_id = "nf-2",
-		})
-		expect.truthy(unavail_new_turn)
-		expect.eq(unavail_new_turn.state.status, "unavailable")
-
-		local unavail_compacted = prepare(nil, {
-			messages = { { role = "user", turn_id = "nf-1", input_context = { timezone = "Asia/Tokyo" } } },
-			step = 2,
-			turn_id = "nf-1",
-		})
-		expect.truthy(unavail_compacted)
-		expect.eq(unavail_compacted.state.status, "unavailable")
-
-		expect.error(function()
-			prepare(unavail_1.state, {
-				messages = { { role = "user", turn_id = "nf-bad", input_context = { timezone = "bad" } } },
-				step = 1,
-				turn_id = "nf-bad",
-			})
-		end)
-
-		sample_err = nil
-		local recovered = prepare(unavail_new_turn.state, {
-			messages = { { role = "user", turn_id = "nf-2", input_context = { timezone = "Asia/Tokyo" } } },
-			step = 2,
-			turn_id = "nf-2",
-		})
-		expect.truthy(recovered)
-		expect.eq(recovered.state.status, nil)
-		expect.eq(recovered.state.reason, "recovered")
-		expect.eq(recovered.state.elapsed_ms, nil)
-		expect.eq(recovered.state.elapsed_baseline, "model-visible message")
-
-		sample_err = "SECRET_RAW_CLOCK_ERR_2"
-		local re_unavail = prepare(recovered.state, {
-			messages = { { role = "user", turn_id = "nf-2", input_context = { timezone = "Asia/Tokyo" } } },
-			step = 3,
-			turn_id = "nf-2",
-		})
-		expect.truthy(re_unavail)
-		expect.eq(re_unavail.state.status, "unavailable")
-		expect.falsy(re_unavail.disclosures[1].text:find("SECRET_RAW_CLOCK_ERR_2", 1, true))
 	end)
 
 	it("deduplicates timezone validation per step while preserving invalid-zone failure", function()

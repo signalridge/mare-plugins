@@ -205,12 +205,6 @@ return {
 			apply = "next_op",
 			desc = "Watchdog timeout for synchronous script slices without host progress.",
 		},
-		provider = {
-			type = "string",
-			default = "spawn",
-			apply = "next_op",
-			desc = "Subagent runner backend (default: spawn).",
-		},
 	},
 	apply = function(ctx, raw_cfg)
 		local config = require("workflow.config")
@@ -293,7 +287,7 @@ return {
 		local registered_tool_name = cfg.tool_name
 		ctx.tools:register(registered_tool_name, {
 			snippet = "Run a deterministic Lua multi-agent orchestration script",
-			description = 'Execute a Lua orchestration script that fans out work to child subagents via agent(prompt, opts), pipeline(items, ...), parallel(fns), phase(title), log(msg), and args. Allowed agent() opts: label, type (default: "general"; e.g. "general", "explore", "plan"), phase, provider, model, effort, tools, system, cwd, schema. End the script with `return <json-value>`.',
+			description = 'Execute a Lua orchestration script that fans out work to child subagents via agent(prompt, opts), pipeline(items, ...), parallel(fns), phase(title), log(msg), and args. Allowed agent() opts: label, type (default: "general"; e.g. "general", "explore", "plan"), phase, model, effort, tools, system, cwd, schema. End the script with `return <json-value>`.',
 			allow_nested = false,
 			side_effect = "external",
 			idempotent = false,
@@ -333,7 +327,6 @@ return {
 									properties = {
 										title = { type = "string" },
 										detail = { type = "string" },
-										provider = { type = "string" },
 										model = { type = "string" },
 									},
 								},

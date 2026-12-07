@@ -78,9 +78,14 @@ def resolve_types_dir(explicit: Path | None, root: Path = ROOT) -> Path | None:
         raw = os.environ.get(env_name, "").strip()
         if not raw:
             continue
-        candidate = Path(raw) / "types" if env_name == "MARE_DIR" else Path(raw)
-        if (candidate / "mare.lua").is_file():
-            return candidate.resolve()
+        candidates = (
+            (Path(raw) / "types", Path(raw) / "crates" / "mare-plugin" / "preset" / "types")
+            if env_name == "MARE_DIR"
+            else (Path(raw),)
+        )
+        for candidate in candidates:
+            if (candidate / "mare.lua").is_file():
+                return candidate.resolve()
 
     mare_bin = os.environ.get("MARE_BIN", "").strip()
     if mare_bin:

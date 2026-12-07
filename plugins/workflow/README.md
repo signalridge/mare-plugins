@@ -19,7 +19,7 @@ The plugin registers `workflow` (or a custom `tool_name`) unconditionally at sta
   - `name` (required, `string`): lowercase kebab-case identifier (1 to 64 chars matching `^[a-z][a-z0-9-]*$`, with no consecutive `--` and no trailing `-`).
   - `description` (required, `string`): one-line run summary.
   - `when_to_use` (optional, `string`)
-  - `phases` (optional, array of `{ title, detail?, provider?, model? }`)
+  - `phases` (optional, array of `{ title, detail?, model? }`)
 - `args` (optional, JSON object): exposed as the `args` global inside `script`.
 - `run_in_background` (optional, `boolean`): requires the optional `jobs` service; starts the workflow asynchronously and returns a job ID for `job_output` and `job_kill`.
 
@@ -29,7 +29,7 @@ Subagents cannot start nested workflows (depth limit 1, enforced via `mare.mode 
 
 Scripts run inside a bounded Lua sandbox (`max_instructions = 100000000`, `max_pending_calls = 1024`) with `setTimeout`, `clearTimeout`, and `sleep` hidden from user code. A watchdog cancels synchronous slices that make no host progress for `sync_timeout_ms` (default `5000` ms).
 
-- `agent(prompt, opts?)`: spawns a child subagent under the concurrency semaphore and returns its text output (truncated to `child_result_chars`) or validated structured JSON object, or `nil` on subagent failure. Allowed `opts`: `label` (alias `name`), `type` (default `"general"`, aliases `subagent_type` / `agent_type`, e.g. `"general"`, `"explore"`, `"plan"`, or any registered type), `phase`, `provider` (only `"spawn"` is supported by default), `model`, `effort` (`"off"`, `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"`), `system`, `cwd`, `tools` (dense string array), and `schema` (alias `output_schema`; restricted JSON Schema with `type = "object"` root supporting `type`, `properties`, `required`, `additionalProperties`, `items`, `enum`, `const`, `oneOf`). Phase `model` takes precedence over the type's default `model`, and empty/whitespace `model`/`effort`/`system` values fall back to defaults.
+- `agent(prompt, opts?)`: spawns a child subagent under the concurrency semaphore and returns its text output (truncated to `child_result_chars`) or validated structured JSON object, or `nil` on subagent failure. Allowed `opts`: `label` (alias `name`), `type` (default `"general"`, aliases `subagent_type` / `agent_type`, e.g. `"general"`, `"explore"`, `"plan"`, or any registered type), `phase`, `model`, `effort` (`"off"`, `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"`), `system`, `cwd`, `tools` (dense string array), and `schema` (alias `output_schema`; restricted JSON Schema with `type = "object"` root supporting `type`, `properties`, `required`, `additionalProperties`, `items`, `enum`, `const`, `oneOf`). Phase `model` takes precedence over the type's default `model`, and empty/whitespace `model`/`effort`/`system` values fall back to defaults.
 - `parallel(fns)`: runs a dense array of functions concurrently (up to `max_items_per_call`). Returns a packed array with `results.n` and `results.errors` so individual agent failures do not abort sibling work. `results.errors` is a sparse table keyed by 1-based item index; convert it to a dense array (or string-keyed object) before returning it in JSON.
 - `pipeline(items, stage1, stage2, ...)`: passes each item through stage functions `fn(val, item, index)` concurrently. Stops an item early if a stage returns `nil` from a failed `agent()` call and records per-item failures in the sparse `results.errors` table.
 - `phase(title)`: switches the active phase for subsequent agents.
@@ -69,16 +69,15 @@ mare.plugin("workflow", {
   child_result_chars = 12000,
   child_timeout_ms = 7200000,
   stop_grace_ms = 3000, -- 1..600000 ms
-  max_concurrent_agents = 0, -- 0 = auto: min(16, max(1, cpus - 2)); override via MARE_WORKFLOW_CPUS
+  max_concurrent_agents = 0, -- 0 = auto: min(16, max(1, cpus - 2))
   max_total_agents = 1000,
   max_items_per_call = 4096,
   sync_timeout_ms = 5000,
-  provider = "spawn",
 })
 ```
 
 Options reference:
 
-- Activation and naming: `tool_enabled` (`false`), `tool_name` (`"workflow"`), `provider` (`"spawn"`).
+- Activation and naming: `tool_enabled` (`false`), `tool_name` (`"workflow"`).
 - Execution bounds: `max_result_chars` (`50000`, `1..500000`), `child_result_chars` (`12000`, `1..200000`), `child_timeout_ms` (`7200000`), `stop_grace_ms` (`3000`, `1..600000`), `max_concurrent_agents` (`0` = auto), `max_total_agents` (`1000`), `max_items_per_call` (`4096`), `sync_timeout_ms` (`5000`).
 - Inspector Web Panel (`[web]`): `panel_id = "runs"`, `slot = "inspector"`, `scope = "session"` (serves `dist/index.html` with `web-build.json`, powered by `workflows:snapshot()` and `workflows:inspect(run_id)`).

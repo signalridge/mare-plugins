@@ -532,6 +532,8 @@ describe("session-title", function()
 		expect.falsy(cleaned:find("\194\133", 1, true))
 		expect.falsy(cleaned:find("\194\173", 1, true))
 		expect.falsy(cleaned:find("\x1b", 1, true))
+		local zwj_emoji = "\240\159\145\168\226\128\141\240\159\145\169\226\128\141\240\159\145\167"
+		expect.eq(text_mod.normalize(zwj_emoji, 64), zwj_emoji)
 
 		expect.eq(text_mod.fallback("one two three four", 2, 100), "one two")
 		expect.eq(

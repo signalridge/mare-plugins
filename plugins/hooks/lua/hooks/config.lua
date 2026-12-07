@@ -79,15 +79,39 @@ local function shell_escape_token(val, quote)
 	end
 end
 
+local PS_SINGLE_QUOTES = {
+	"'",
+	"\u{2018}",
+	"\u{2019}",
+	"\u{201A}",
+	"\u{201B}",
+}
+
+local function escape_ps_single_quotes(val)
+	for _, q in ipairs(PS_SINGLE_QUOTES) do
+		val = val:gsub(q, q .. q)
+	end
+	return val
+end
+
+local function is_ps_single_quote_at(s, pos)
+	for _, q in ipairs(PS_SINGLE_QUOTES) do
+		if s:sub(pos, pos + #q - 1) == q then
+			return q
+		end
+	end
+	return nil
+end
+
 local function powershell_escape_token(val, quote)
 	if quote == "'" then
-		return (val:gsub("'", "''"))
+		return escape_ps_single_quotes(val)
 	elseif quote == '"' then
 		return (val:gsub('([`"$])', "`%1"))
 	elseif val:match("^[A-Za-z0-9_./:@%%+=%-\\]+$") then
 		return val
 	else
-		return "'" .. val:gsub("'", "''") .. "'"
+		return "'" .. escape_ps_single_quotes(val) .. "'"
 	end
 end
 
@@ -122,14 +146,15 @@ local function substitute_claude_vars(command, source, shell_mode)
 				out[#out + 1] = c
 				i = i + 1
 			end
-		elseif c == "'" and quote ~= '"' then
+		elseif (c == "'" or (shell_mode == "powershell" and is_ps_single_quote_at(command, i))) and quote ~= '"' then
+			local q = shell_mode == "powershell" and (is_ps_single_quote_at(command, i) or "'") or "'"
 			if quote == "'" then
 				quote = nil
 			else
 				quote = "'"
 			end
-			out[#out + 1] = c
-			i = i + 1
+			out[#out + 1] = q
+			i = i + #q
 		elseif c == '"' and quote ~= "'" then
 			if quote == '"' then
 				quote = nil
@@ -349,8 +374,6 @@ return function(cfg, opts)
 		stderrSummaryMaxChars = true,
 		requireTrust = true,
 	}, "hooks configuration")
-	optional_boolean(cfg.enabled, "enabled")
-	optional_boolean(cfg.requireTrust, "requireTrust")
 	if cfg.enabled == false then
 		return {}, {}, {}
 	end
@@ -364,18 +387,6 @@ return function(cfg, opts)
 		return count == 1 and base or (base .. "#" .. tostring(count))
 	end
 	local default_timeout = cfg.defaultTimeoutMs or 600000
-	local stderr_limit = cfg.stderrSummaryMaxChars or 500
-	assert(
-		type(default_timeout) == "number"
-			and default_timeout > 0
-			and default_timeout < math.huge
-			and default_timeout % 1 == 0,
-		"defaultTimeoutMs must be a positive integer"
-	)
-	assert(
-		type(stderr_limit) == "number" and stderr_limit > 0 and stderr_limit % 1 == 0,
-		"stderrSummaryMaxChars must be a positive integer"
-	)
 	local live_mt = {
 		__index = function(_, key)
 			if key == "timeout" then

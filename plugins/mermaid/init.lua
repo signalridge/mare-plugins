@@ -1,7 +1,5 @@
 -- Generic fenced-code presentations and actual guarded renderer execution stay separate.
 -- Independent implementation; installed mmdc is an external MIT-licensed dependency.
----@type any
-local scale_choices = { 1, 2 }
 
 return {
 	name = "mermaid",
@@ -43,15 +41,6 @@ return {
 			desc = "Render live previews for open streaming mermaid blocks.",
 			apply = "live",
 		},
-		preview_debounce_ms = {
-			type = "integer",
-			default = 150,
-			min = 0,
-			max = 2000,
-			unit = "ms",
-			desc = "Debounce interval in milliseconds for streaming previews.",
-			apply = "live",
-		},
 		max_rows = {
 			type = "integer",
 			default = 20,
@@ -88,59 +77,6 @@ return {
 			desc = "Maximum rendered image dimension in pixels.",
 			apply = "next_op",
 		},
-		scale = {
-			type = "enum",
-			choices = scale_choices,
-			default = 1,
-			desc = "Render scale factor (1 or 2).",
-			apply = "next_op",
-		},
-		preferred_aspect_ratio = {
-			type = "union",
-			default = 0,
-			variants = {
-				{ type = "number", min = 0, max = 0 },
-				{ type = "number", min = 0.1, max = 10.0 },
-			},
-			desc = "Preferred aspect ratio (0 for auto, or 0.1..10.0).",
-			apply = "live",
-		},
-		node_spacing = {
-			type = "integer",
-			default = 80,
-			min = 10,
-			max = 400,
-			unit = "px",
-			desc = "Horizontal spacing between nodes.",
-			apply = "next_op",
-		},
-		rank_spacing = {
-			type = "integer",
-			default = 80,
-			min = 10,
-			max = 400,
-			unit = "px",
-			desc = "Vertical spacing between ranks.",
-			apply = "next_op",
-		},
-		node_padding_x = {
-			type = "integer",
-			default = 40,
-			min = 4,
-			max = 200,
-			unit = "px",
-			desc = "Horizontal node padding.",
-			apply = "next_op",
-		},
-		node_padding_y = {
-			type = "integer",
-			default = 20,
-			min = 4,
-			max = 200,
-			unit = "px",
-			desc = "Vertical node padding.",
-			apply = "next_op",
-		},
 		max_nodes = {
 			type = "integer",
 			default = 100,
@@ -172,14 +108,6 @@ return {
 			assert(not cfg[key]:find("%z"), "invalid " .. key)
 		end
 		assert(cfg.command ~= "" and cfg.node ~= "", "renderer commands must be nonempty")
-		if
-			not (
-				cfg.preferred_aspect_ratio == 0
-				or (cfg.preferred_aspect_ratio >= 0.1 and cfg.preferred_aspect_ratio <= 10.0)
-			)
-		then
-			error("invalid preferred_aspect_ratio", 0)
-		end
 		local mare_lib = require("mare_lib")
 		local caps_ok, caps = false, nil
 		if ctx.tools and mare_lib.callable(ctx.tools.capabilities) then

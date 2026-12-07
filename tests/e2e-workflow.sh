@@ -148,7 +148,7 @@ cat >"$tmp_root/faux-fatal.json" <<'JSON'
         "name": "workflow",
         "arguments": {
           "meta": { "name": "e2e-fatal", "description": "Verify no raw traceback on fatal failure" },
-          "script": "return agent('bad provider', { provider = 'unsupported-provider' })"
+          "script": "return agent('bad opt', { unknown_opt = 'unsupported' })"
         }
       }
     ]
@@ -177,7 +177,7 @@ if isinstance(raw_content, list):
     content = "\n".join(b.get("text", "") for b in raw_content if isinstance(b, dict))
 else:
     content = str(raw_content)
-assert "unsupported workflow provider" in content, content
+assert "agent() unknown option: unknown_opt" in content, content
 assert "stack traceback:" not in content, content
 assert "__WF_FATAL__" not in content, content
 PY

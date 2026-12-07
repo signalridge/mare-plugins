@@ -1,44 +1,19 @@
 local M = {}
 
-M.DEFAULTS = {
-	tool_enabled = false,
-	enabled = false,
-	tool_name = "workflow",
-	max_result_chars = 50000,
-	child_result_chars = 12000,
-	child_timeout_ms = 7200000,
-	stop_grace_ms = 3000,
-	max_concurrent_agents = 0,
-	max_total_agents = 1000,
-	max_items_per_call = 4096,
-	sync_timeout_ms = 5000,
-	provider = "spawn",
-}
-
-local function merge_defaults(raw, defaults)
-	local out = {}
-	raw = type(raw) == "table" and raw or {}
-	for k, v in pairs(defaults) do
-		if type(v) == "table" then
-			out[k] = merge_defaults(raw[k], v)
-		elseif raw[k] ~= nil then
-			out[k] = raw[k]
-		else
-			out[k] = v
-		end
-	end
-	return out
-end
-
 function M.is_valid_tool_name(name)
 	return type(name) == "string" and #name >= 1 and #name <= 64 and name:match("^[a-zA-Z_][a-zA-Z0-9_%-]*$") ~= nil
 end
 
 function M.normalize(raw, warn_fn)
-	local cfg = merge_defaults(raw, M.DEFAULTS)
+	local cfg = {}
+	if type(raw) == "table" then
+		for k, v in pairs(raw) do
+			cfg[k] = v
+		end
+	end
 	if not M.is_valid_tool_name(cfg.tool_name) then
 		local invalid = cfg.tool_name
-		cfg.tool_name = M.DEFAULTS.tool_name
+		cfg.tool_name = "workflow"
 		if invalid ~= nil then
 			local msg = string.format(
 				"workflow: invalid tool_name %q (must match ^[a-zA-Z_][a-zA-Z0-9_-]*$, max 64 chars); falling back to %q",
@@ -52,15 +27,10 @@ function M.normalize(raw, warn_fn)
 			end
 		end
 	end
-	cfg.stop_grace_ms = math.max(1, math.min(600000, math.floor(tonumber(cfg.stop_grace_ms) or 3000)))
 	return cfg
 end
 
 function M.detect_cpus()
-	local env_cpus = mare and mare.env and mare.env.get and tonumber(mare.env.get("MARE_WORKFLOW_CPUS"))
-	if env_cpus and env_cpus >= 1 then
-		return math.floor(env_cpus)
-	end
 	if mare and mare.fs and mare.fs.read then
 		local ok, cpuinfo = pcall(mare.fs.read, "/proc/cpuinfo")
 		if ok and type(cpuinfo) == "string" and cpuinfo ~= "" then

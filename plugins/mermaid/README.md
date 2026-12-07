@@ -24,17 +24,10 @@ mare.plugins.add {
         timeout_ms = 15000,
         automatic = true,
         streaming_preview = true,
-        preview_debounce_ms = 150,
         max_rows = 20,
         expanded_max_rows = 40,
         max_cols = 120,
         max_pixels = 2048,
-        scale = 1,
-        preferred_aspect_ratio = 0,
-        node_spacing = 80,
-        rank_spacing = 80,
-        node_padding_x = 40,
-        node_padding_y = 20,
         max_nodes = 100,
         max_edges = 200,
         max_heap_mb = 512,
@@ -44,7 +37,7 @@ mare.plugins.add {
 }
 ```
 
-`renderer_script` names an optional `src/cli.js` entrypoint run with `node` to bypass platform command wrappers. On Windows the adapter also checks `PATH` for the standard npm CLI entrypoint (Windows execution has not been validated in the Linux test suite). Validation constraints: `scale` must be `1` or `2`, `preferred_aspect_ratio` must be `0` (auto) or `0.1..10.0`, and `backend` accepts only `""` or `"local"`. Mermaid source and rendering profile travel on stdin; process arguments use fixed adapter flags or trusted settings.
+`renderer_script` names an optional `src/cli.js` entrypoint run with `node` to bypass platform command wrappers. On Windows the adapter also checks `PATH` for the standard npm CLI entrypoint (Windows execution has not been validated in the Linux test suite). Validation constraints: `backend` accepts only `""` or `"local"`. Mermaid source and rendering profile travel on stdin; process arguments use fixed adapter flags or trusted settings.
 
 ## Viewer and commands
 

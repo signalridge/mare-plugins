@@ -159,7 +159,7 @@ Deterministic Lua multi-agent workflow orchestration running inside a bounded `m
 - **Category**: `agent` (`provide = { "workflows" }`)
 - **Injects**: `tools`, `task`, `bus` (follows optional `session`, `context`, `jobs`, `commands`, `ui`, `subagent`, `tasks`)
 - **Tool**: `workflow` (or custom `tool_name`; registered unconditionally at startup so its name is reserved while disabled, with `/workflow on|off` or `tool_enabled = true` toggling availability; depth limit 1 rejects calls from child subagents)
-  - Required: `script` (`string`, Lua ending with `return <json-value>`), `meta` (`{ name, description, when_to_use?, phases? }`, where `name` is lowercase kebab-case 1..64 chars matching `^[a-z][a-z0-9-]*$` with no consecutive `--` and no trailing `-`, and `phases` entries take `{ title, detail?, provider?, model? }`).
+  - Required: `script` (`string`, Lua ending with `return <json-value>`), `meta` (`{ name, description, when_to_use?, phases? }`, where `name` is lowercase kebab-case 1..64 chars matching `^[a-z][a-z0-9-]*$` with no consecutive `--` and no trailing `-`, and `phases` entries take `{ title, detail?, model? }`).
   - Optional: `args` (JSON object exposed as `args`), `run_in_background` (`boolean`, requires optional `jobs` service).
   - Script globals: `agent(prompt, opts?)`, `parallel(fns)`, `pipeline(items, stage1, ...)`, `phase(title)`, `log(msg)`, `args`, `json`. `setTimeout`, `clearTimeout`, and `sleep` are hidden from scripts.
 - **Command**: `/workflow [on|off|status]` (persists `workflow_enabled` in `state.json`)
@@ -167,8 +167,8 @@ Deterministic Lua multi-agent workflow orchestration running inside a bounded `m
 - **Web Panel (`[web]`)**: `panel_id = "runs"`, `slot = "inspector"`, `scope = "session"` (`dist/index.html`, `web-build.json`)
 - **Bus events**: emits `workflow/changed`, `workflow/started`, `workflow/phase`, `workflow/log`, `workflow/agent-started`, `workflow/agent-completed`, and `workflow/completed` on `ctx.bus` with bus listener isolation.
 - **Options**:
-  - Activation and naming: `tool_enabled` (`boolean`, default `false`), `tool_name` (`string`, default `"workflow"`), `provider` (`string`, default `"spawn"`).
-  - Execution limits: `max_result_chars` (`50000`), `child_result_chars` (`12000`), `child_timeout_ms` (`7200000` ms), `stop_grace_ms` (`3000` ms, `1..600000`), `max_concurrent_agents` (`0` = auto `min(16, max(1, cpus - 2))`, override via `MARE_WORKFLOW_CPUS`), `max_total_agents` (`1000`), `max_items_per_call` (`4096`), `sync_timeout_ms` (`5000` ms).
+  - Activation and naming: `tool_enabled` (`boolean`, default `false`), `tool_name` (`string`, default `"workflow"`).
+  - Execution limits: `max_result_chars` (`50000`), `child_result_chars` (`12000`), `child_timeout_ms` (`7200000` ms), `stop_grace_ms` (`3000` ms, `1..600000`), `max_concurrent_agents` (`0` = auto `min(16, max(1, cpus - 2))`), `max_total_agents` (`1000`), `max_items_per_call` (`4096`), `sync_timeout_ms` (`5000` ms).
 
 ---
 
@@ -247,9 +247,8 @@ Durable host time, date, and timezone disclosures injected when a model step is 
 - **Category**: `agent`
 - **Injects**: `agent`
 - **Options**:
-  - `refresh_interval_ms` (`integer`, default `600000` ms, min `0`): elapsed-time threshold that triggers a periodic refresh. Earlier disclosures still occur on the first sample, working directory change, host or request date rollover, host or client timezone change, clock rollback, or recovery after an unavailable clock read.
+  - `refresh_interval_ms` (`integer`, default `600000` ms, min `0`): elapsed-time threshold that triggers a periodic refresh. Earlier disclosures still occur on the first sample, working directory change, host or request date rollover, host or client timezone change, or clock rollback.
   - `timezone` (`string | nil`, default `nil`): optional IANA or Intl fallback timezone used to format request date/time when user messages do not supply a resolved client timezone.
-  - `nonfatal_clock_read_errors` (`boolean`, default `false`): warn and emit an unavailable-clock disclosure instead of failing activation or the step when host clock sampling fails.
 - **Timezone precedence**: Host local date and timezone are always sampled via `mare.time.query`. If user messages in the turn carry a single canonical `input_context.timezone` (from `agent:prompt`, `agent:steer`, `agent:enqueue`, or `/retry`), that client timezone formats the request date/time; if mixed or absent, the configured `timezone` fallback is used when set.
 
 ---
@@ -410,11 +409,8 @@ Automatically renders completed and streaming `mermaid` / `mmd` Markdown blocks,
     - `renderer_script` (`string`, default `""`): optional absolute/relative path to `src/cli.js` executed via `node`.
     - `backend` (`string`, default `""`): spill backend (only `""` or `"local"` is supported).
   - Rendering and layout:
-    - `automatic` (`boolean`, default `true`), `streaming_preview` (`boolean`, default `true`), `preview_debounce_ms` (`integer`, default `150` ms, `0..2000`).
+    - `automatic` (`boolean`, default `true`), `streaming_preview` (`boolean`, default `true`).
     - `max_rows` (`integer`, default `20`, `1..200`), `expanded_max_rows` (`integer`, default `200`, `1..296`), `max_cols` (`integer`, default `120`, `4..512`), `max_pixels` (`integer`, default `2048` px, `64..2048`).
-    - `scale` (`1 | 2`, default `1`).
-    - `preferred_aspect_ratio` (`number`, default `0`; must be `0` for auto or `0.1..10.0`).
-    - `node_spacing` (`integer`, default `80` px, `10..400`), `rank_spacing` (`integer`, default `80` px, `10..400`), `node_padding_x` (`integer`, default `40` px, `4..200`), `node_padding_y` (`integer`, default `20` px, `4..200`).
   - Limits and safety:
     - `timeout_ms` (`integer`, default `15000` ms, `100..110000`), `max_nodes` (`integer`, default `100`, `1..10000`), `max_edges` (`integer`, default `200`, `1..20000`), `max_heap_mb` (`integer`, default `512` MB, `128..4096`).
 - **Requirements**: `node`, `@mermaid-js/mermaid-cli` (`mmdc >= 12`), `ctx.ui:artifact_image`, and `tools:capabilities().result_pipeline == 1` (warns and skips registering the tool, command, and presenters if the required core capabilities are absent).
