@@ -1,5 +1,10 @@
 local function str(max)
-	return { type = "string", description = "Nonempty text, maximum " .. max .. " characters." }
+	return {
+		type = "string",
+		minLength = 1,
+		maxLength = max,
+		description = "Nonempty text, maximum " .. max .. " characters.",
+	}
 end
 return {
 	type = "object",
@@ -8,6 +13,8 @@ return {
 	properties = {
 		questions = {
 			type = "array",
+			minItems = 1,
+			maxItems = 4,
 			items = {
 				type = "object",
 				additionalProperties = false,
@@ -19,6 +26,8 @@ return {
 					multi_select = { type = "boolean" },
 					options = {
 						type = "array",
+						minItems = 2,
+						maxItems = 4,
 						items = {
 							type = "object",
 							additionalProperties = false,

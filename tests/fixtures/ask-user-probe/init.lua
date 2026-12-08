@@ -162,7 +162,20 @@ return {
 				})
 				assert(#r.details.answers == 4 and #r.details.answers[4].selected == 0)
 				four[5] = { id = "q5", header = "Q5", question = "Choose?", options = q.options }
-				assert(tool.execute({ questions = four }).is_error)
+				local compiled = assert(mare.schema.compile(tool.parameters))
+				assert(not pcall(compiled.validate, compiled, { questions = four }))
+				local bad_semantic = {
+					{
+						id = "q_other",
+						header = "Other",
+						question = "Choose?",
+						options = {
+							{ label = "Other", description = "reserved" },
+							{ label = "Valid", description = "ok" },
+						},
+					},
+				}
+				assert(tool.execute({ questions = bad_semantic }).is_error)
 
 				mare.ui.can_respond, mare.ui.select, mare.ui.input = table.unpack(original)
 			end)
