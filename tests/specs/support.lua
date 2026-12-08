@@ -225,6 +225,19 @@ function M.shallow_copy(value)
 	return out
 end
 
+function M.mock_ns(base, overrides)
+	return setmetatable(overrides or {}, { __index = base })
+end
+
+function M.mock_env(lookup, base, overrides)
+	return setmetatable(overrides or {}, {
+		__call = function(_, name)
+			return lookup(name)
+		end,
+		__index = base,
+	})
+end
+
 function M.default_config(plugin)
 	if type(plugin.config) == "table" then
 		return M.copy_table(plugin.config)

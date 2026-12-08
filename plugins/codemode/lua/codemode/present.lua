@@ -51,13 +51,7 @@ local function cut_bytes(text, limit)
 	if limit <= 0 or text == "" then
 		return ""
 	end
-	if mare and mare.text and type(mare.text.cut) == "function" then
-		return mare.text.cut(text, limit, { unit = "bytes" })
-	end
-	if #text <= limit then
-		return text
-	end
-	return text:sub(1, limit)
+	return mare.text.cut(text, limit, { unit = "bytes" })
 end
 
 local function bound_error(err, error_cap)

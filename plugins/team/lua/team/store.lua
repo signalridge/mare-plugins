@@ -3,7 +3,7 @@ local board_mod = require("team.board")
 local M = {}
 
 local function now_ms()
-	return mare and mare.task and mare.task.now and math.floor(mare.task.now()) or 0
+	return math.floor(mare.task.now())
 end
 
 local function is_cancelled(cancel)
@@ -17,7 +17,7 @@ local function emit_event(ctx, name, payload)
 	local bus = ctx.bus
 	if type(bus) == "table" and type(bus.emit) == "function" then
 		local ok, err = pcall(bus.emit, bus, name, payload)
-		if not ok and mare and type(mare.log) == "function" then
+		if not ok then
 			pcall(mare.log, "warn", ("team event %s failed: %s"):format(tostring(name), tostring(err)))
 		end
 	elseif type(ctx.emit) == "function" then
@@ -31,7 +31,7 @@ end
 
 local function serialize_board(board)
 	local cloned = board_mod.clone_board(board)
-	local order = mare and mare.json and mare.json.array and mare.json.array({}) or {}
+	local order = mare.json.array({})
 	for i, id in ipairs(cloned.order) do
 		order[i] = id
 	end
@@ -128,7 +128,7 @@ function M.create(ctx, cfg, svc, on_change)
 	end
 
 	local host_tx, host_rx
-	if type(ctx.spawn) == "function" and mare and mare.task and type(mare.task.channel) == "function" then
+	if type(ctx.spawn) == "function" then
 		host_tx, host_rx = mare.task.channel()
 		ctx:spawn(function()
 			while true do
@@ -206,9 +206,6 @@ function M.create(ctx, cfg, svc, on_change)
 	end
 
 	local function ensure_parent_dir(path)
-		if not (mare and mare.fs and mare.fs.mkdir) then
-			return true
-		end
 		local dir = path:match("^(.+)/[^/]+$")
 		if not dir then
 			return true
@@ -221,9 +218,6 @@ function M.create(ctx, cfg, svc, on_change)
 	end
 
 	local function with_file_lock(path, cancel, fn)
-		if not (mare and mare.lock and type(mare.lock.file) == "function") then
-			return fn()
-		end
 		local ok_dir, derr = ensure_parent_dir(path)
 		if not ok_dir then
 			return nil, "failed to prepare team directory: " .. tostring(derr), "persist_failed"
@@ -280,11 +274,11 @@ function M.create(ctx, cfg, svc, on_change)
 		if cfg.shared_file == false then
 			return nil, nil
 		end
-		local state_dir = mare and mare.paths and mare.paths.state
+		local state_dir = mare.paths.state
 		if type(state_dir) ~= "string" or state_dir == "" then
 			return nil, nil
 		end
-		if mare and mare.mode == "child" then
+		if mare.mode == "child" then
 			local sid = (type(cfg.session_id) == "string" and cfg.session_id ~= "") and cfg.session_id
 				or resolve_parent_session_id(info)
 			if sid then
@@ -300,7 +294,7 @@ function M.create(ctx, cfg, svc, on_change)
 	end
 
 	local function read_disk_locked(path, session_id)
-		if not (path and mare and mare.fs and mare.fs.read) then
+		if not path then
 			return nil, nil, nil
 		end
 		local ok_r, raw, r_err, r_kind = pcall(mare.fs.read, path)
@@ -337,14 +331,11 @@ function M.create(ctx, cfg, svc, on_change)
 	end
 
 	local function write_disk_locked(path, session_id, board, ops, flushed_seq)
-		if not (mare and mare.fs and mare.fs.write) then
-			return false, "mare.fs.write unavailable"
-		end
 		local ok_dir, derr = ensure_parent_dir(path)
 		if not ok_dir then
 			return false, derr
 		end
-		local ops_arr = mare and mare.json and mare.json.array and mare.json.array({}) or {}
+		local ops_arr = mare.json.array({})
 		for i, op in ipairs(ops or {}) do
 			ops_arr[i] = op
 		end
@@ -367,7 +358,7 @@ function M.create(ctx, cfg, svc, on_change)
 
 	local function can_record_session(info)
 		local sess = svc.session
-		if mare and mare.mode == "child" then
+		if mare.mode == "child" then
 			return false
 		end
 		if not sess or not require("mare_lib").callable(sess.add_record) or info.ephemeral or info.readonly then
@@ -593,16 +584,8 @@ function M.create(ctx, cfg, svc, on_change)
 									existing_ops,
 									doc_flushed or S.journal_flushed_seq
 								)
-							elseif mare and mare.fs and type(mare.fs.remove) == "function" then
-								pcall(mare.fs.remove, mirror_path)
 							else
-								write_disk_locked(
-									mirror_path,
-									mirror_sid,
-									prev_board,
-									existing_ops,
-									doc_flushed or S.journal_flushed_seq
-								)
+								pcall(mare.fs.remove, mirror_path)
 							end
 						end
 						return nil, p_err, p_code
@@ -650,11 +633,11 @@ function M.create(ctx, cfg, svc, on_change)
 		if not mirror_path then
 			return "none"
 		end
-		local st = mare and mare.fs and type(mare.fs.stat) == "function" and mare.fs.stat(mirror_path) or nil
+		local st = mare.fs.stat(mirror_path)
 		if not st then
 			return "missing:" .. mirror_path
 		end
-		local id = mare and mare.fs and type(mare.fs.identity) == "function" and mare.fs.identity(mirror_path) or nil
+		local id = mare.fs.identity(mirror_path)
 		return table.concat({
 			tostring(id or ""),
 			tostring(st.size or ""),
@@ -670,25 +653,21 @@ function M.create(ctx, cfg, svc, on_change)
 			if not mirror_path then
 				return true, "none"
 			end
-			if mare and mare.fs and type(mare.fs.exists) == "function" and not mare.fs.exists(mirror_path) then
+			if not mare.fs.exists(mirror_path) then
 				return true, "missing:" .. mirror_path
 			end
 			return with_file_lock(mirror_path, nil, function()
 				local doc, r_err = read_disk_locked(mirror_path, mirror_sid)
 				if not doc then
 					if r_err then
-						if mare and type(mare.log) == "function" then
-							pcall(mare.log, "warn", "team mirror read failed: " .. tostring(r_err))
-						end
+						pcall(mare.log, "warn", "team mirror read failed: " .. tostring(r_err))
 						return nil, r_err
 					end
 					return true, disk_stamp_for(mirror_path)
 				end
 				local next_board, _, a_err = apply_disk_doc_to(board_mod.clone_board(S.board), doc)
 				if not next_board then
-					if mare and type(mare.log) == "function" then
-						pcall(mare.log, "warn", "team mirror replay failed: " .. tostring(a_err))
-					end
+					pcall(mare.log, "warn", "team mirror replay failed: " .. tostring(a_err))
 					return nil, a_err
 				end
 				S.board = next_board
@@ -734,7 +713,7 @@ function M.create(ctx, cfg, svc, on_change)
 			local candidate_board = board_mod.new_board()
 			local candidate_flushed_seq = 0
 			local stage1_err = nil
-			if not (mare and mare.mode == "child") and sess and require("mare_lib").callable(sess.list_records) then
+			if mare.mode ~= "child" and sess and require("mare_lib").callable(sess.list_records) then
 				local list_opts = owner_token and { owner = owner_token } or nil
 				local ok_r, recs, j_err = pcall(require("mare_lib").all_records, sess, "team/task", list_opts)
 				if not ok_r or type(recs) ~= "table" then
@@ -772,14 +751,7 @@ function M.create(ctx, cfg, svc, on_change)
 				elseif info.readonly then
 					local stage2_board = candidate_board
 					local stage2_err = nil
-					if
-						not (
-							mare
-							and mare.fs
-							and type(mare.fs.exists) == "function"
-							and not mare.fs.exists(mirror_path)
-						)
-					then
+					if mare.fs.exists(mirror_path) then
 						local doc, r_err = read_disk_locked(mirror_path, mirror_sid)
 						if doc then
 							local next_board, _, a_err = apply_disk_doc_to(board_mod.clone_board(candidate_board), doc)
@@ -806,11 +778,7 @@ function M.create(ctx, cfg, svc, on_change)
 						S.journal_flushed_seq = candidate_flushed_seq
 					end
 				else
-					local no_mirror_on_disk = mare
-						and mare.fs
-						and type(mare.fs.exists) == "function"
-						and not mare.fs.exists(mirror_path)
-					if no_mirror_on_disk and (candidate_board.journal_seq or 0) == 0 then
+					if not mare.fs.exists(mirror_path) and (candidate_board.journal_seq or 0) == 0 then
 						S.board = candidate_board
 						S.journal_flushed_seq = candidate_flushed_seq
 					else
@@ -836,7 +804,7 @@ function M.create(ctx, cfg, svc, on_change)
 							reconciled = true
 							stage2_board = working or candidate_board
 							if
-								not (mare and mare.mode == "child")
+								mare.mode ~= "child"
 								and (
 									(
 										(stage2_board.journal_seq or 0) > 0
@@ -870,7 +838,7 @@ function M.create(ctx, cfg, svc, on_change)
 						else
 							S.board = stage2_board
 							S.journal_flushed_seq = stage2_flushed
-							if not lock_ok and lerr and mare and type(mare.log) == "function" then
+							if not lock_ok and lerr then
 								pcall(mare.log, "warn", "team mirror seed on restore failed: " .. tostring(lerr))
 							end
 						end
@@ -881,7 +849,7 @@ function M.create(ctx, cfg, svc, on_change)
 			S._has_owner = true
 			S.owner_session_id = info.session_id
 			S.owner_session_epoch = info.session_epoch
-			if S.fault and mare and type(mare.log) == "function" then
+			if S.fault then
 				pcall(mare.log, "warn", S.fault)
 			end
 		end)
@@ -1003,7 +971,7 @@ function M.create(ctx, cfg, svc, on_change)
 			return r
 		end)
 		if not rec then
-			if err ~= "noop" and mare and type(mare.log) == "function" then
+			if err ~= "noop" then
 				pcall(mare.log, "warn", "team release_owners failed: " .. tostring(err))
 			end
 			return 0

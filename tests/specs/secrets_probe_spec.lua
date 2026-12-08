@@ -15,18 +15,21 @@ describe("secrets-probe", function()
 		orig_env = mare.env
 		capture_path = mare.paths.state .. "/secrets-probe-capture.jsonl"
 		assert(mare.fs.write(capture_path, ""))
-		mare.env = function(name)
-			if name == "SECRETS_CAPTURE" then
-				return capture_path
-			elseif name == "SECRETS_MODE" then
-				return "tui-progress"
-			elseif name == "SECRETS_TUI_ABORT" then
-				return "1"
-			elseif name == "SECRETS_VALUE" then
-				return "FAKE_registered_secret_83ef"
-			end
-			return orig_env(name)
-		end
+		mare.env = setmetatable({}, {
+			__call = function(_, name)
+				if name == "SECRETS_CAPTURE" then
+					return capture_path
+				elseif name == "SECRETS_MODE" then
+					return "tui-progress"
+				elseif name == "SECRETS_TUI_ABORT" then
+					return "1"
+				elseif name == "SECRETS_VALUE" then
+					return "FAKE_registered_secret_83ef"
+				end
+				return orig_env(name)
+			end,
+			__index = orig_env,
+		})
 
 		tools, listeners = {}, {}
 		probe.apply({

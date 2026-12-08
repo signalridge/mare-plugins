@@ -21,20 +21,10 @@ return function(ctx, rt)
 	end)
 
 	local function show_long_view(title, lines, plain_fallback, level)
-		if
-			mare
-			and mare.mode ~= "rpc"
-			and mare.mode ~= "acp"
-			and mare.ui
-			and type(mare.ui.connected) == "function"
-			and mare.ui.connected()
-			and type(mare.ui.overlay) == "function"
-			and type(mare.ui.Lines) == "function"
-			and type(mare.ui.Paragraph) == "function"
-		then
+		if mare.mode ~= "rpc" and mare.mode ~= "acp" and mare.ui.connected() then
 			local nodes = {}
 			for _, line in ipairs(lines) do
-				if line == "" and type(mare.ui.Gap) == "function" then
+				if line == "" then
 					nodes[#nodes + 1] = mare.ui.Gap(1)
 				else
 					nodes[#nodes + 1] = mare.ui.Paragraph(line)

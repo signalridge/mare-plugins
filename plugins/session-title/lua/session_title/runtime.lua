@@ -2,11 +2,7 @@ local RECORD_KIND = "session-title/state"
 local warned_missing_api = false
 
 local function fail_title(code, msg)
-	local text = tostring(msg or "session title error")
-	if mare and type(mare.error) == "function" then
-		error(mare.error("session_title." .. code, text), 0)
-	end
-	error(text, 0)
+	error(mare.error("session_title." .. code, tostring(msg or "session title error")), 0)
 end
 
 local function error_message(err)

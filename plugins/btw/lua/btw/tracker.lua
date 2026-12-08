@@ -1,23 +1,14 @@
 -- Tracks active side-conversation turns and status from public conversation/* events.
 return function(ctx, cfg, on_change)
 	local function project(value)
-		if mare.projection and type(mare.projection.project) == "function" then
-			return mare.projection.project(value)
-		end
-		return value
+		return mare.projection.project(value)
 	end
 
 	local function trim_tail(text, max_bytes)
 		if max_bytes <= 0 then
 			return ""
 		end
-		if mare.text and type(mare.text.cut) == "function" then
-			return mare.text.cut(text, max_bytes, { keep = "tail", unit = "bytes" })
-		end
-		if #text <= max_bytes then
-			return text
-		end
-		return text:sub(#text - max_bytes + 1)
+		return mare.text.cut(text, max_bytes, { keep = "tail", unit = "bytes" })
 	end
 
 	local function extract_prompt(ev)
@@ -729,7 +720,7 @@ return function(ctx, cfg, on_change)
 	end
 
 	local function json_array(t)
-		return (mare and mare.json and mare.json.array) and mare.json.array(t) or t
+		return mare.json.array(t)
 	end
 
 	function M.transcript()

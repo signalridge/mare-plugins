@@ -65,9 +65,7 @@ return function(ctx)
 				or raw_err
 				or "session records unavailable"
 			local failure = "Goal history unavailable: " .. tostring(detail)
-			if mare and type(mare.log) == "function" then
-				pcall(mare.log, "warn", failure)
-			end
+			pcall(mare.log, "warn", failure)
 			if not same_session then
 				M.value, M.revision = nil, 0
 				folded = { revision = 0, value = nil, seen = {}, rounds = {} }
@@ -80,9 +78,7 @@ return function(ctx)
 		local candidate, err = journal.fold_all(recs)
 		if not candidate then
 			local failure = "Invalid latest goal journal: " .. tostring(err)
-			if mare and type(mare.log) == "function" then
-				pcall(mare.log, "warn", failure)
-			end
+			pcall(mare.log, "warn", failure)
 			if not same_session then
 				M.value, M.revision = nil, 0
 				folded = { revision = 0, value = nil, seen = {}, rounds = {} }

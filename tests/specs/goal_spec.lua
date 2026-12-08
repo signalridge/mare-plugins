@@ -66,7 +66,7 @@ describe("goal", function()
 		orig_task_now = mare.task.now
 		orig_task_clock = mare.task.clock
 		orig_crypto = mare.crypto
-		orig_random_hex = orig_crypto and orig_crypto.random_hex or nil
+		orig_random_hex = mare.crypto.random_hex
 		orig_exec = mare.exec
 		orig_exec_current = orig_exec and orig_exec.current or nil
 		orig_input_ns = mare.input
@@ -79,9 +79,6 @@ describe("goal", function()
 		end
 		mare.task.clock = function()
 			return 1000
-		end
-		if not mare.crypto then
-			mare.crypto = {}
 		end
 		if not mare.input then
 			mare.input = {
@@ -516,12 +513,11 @@ describe("goal", function()
 				end,
 				register_activity = function() end,
 			}
-			if not mare.exec then
-				mare.exec = {}
-			end
-			mare.exec.current = function()
-				return true
-			end
+			mare.exec = setmetatable({
+				current = function()
+					return true
+				end,
+			}, { __index = orig_exec })
 
 			local notified, select_called = {}, false
 			mare.ui.notify = function(msg, level)
@@ -2189,12 +2185,11 @@ describe("goal", function()
 				steer = function() end,
 				register_activity = function() end,
 			}
-			if not mare.exec then
-				mare.exec = {}
-			end
-			mare.exec.current = function()
-				return true
-			end
+			mare.exec = setmetatable({
+				current = function()
+					return true
+				end,
+			}, { __index = orig_exec })
 			local tools, sections, provided = {}, {}, nil
 			ctx.tools = {
 				register = function(_, name, spec)

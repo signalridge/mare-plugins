@@ -16,12 +16,8 @@ end
 
 -- Logs a warning and notifies the UI without failing if notifications are unavailable.
 function M.warn(msg)
-	if mare and mare.log then
-		mare.log("warn", msg)
-	end
-	if mare and mare.ui and mare.ui.notify then
-		pcall(mare.ui.notify, msg, "warning")
-	end
+	mare.log("warn", msg)
+	pcall(mare.ui.notify, msg, "warning")
 end
 
 -- Probes `service:capabilities()[field] == expected`; warns and returns false when missing.

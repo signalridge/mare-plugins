@@ -217,10 +217,8 @@ return {
 			{ "session", "context", "jobs", "commands", "ui", "subagent", "tasks", "permissions", "llm" }
 		)
 		local function warn_config(msg)
-			if mare and type(mare.log) == "function" then
-				mare.log("warn", msg)
-			end
-			if mare and mare.mode ~= "child" and mare.ui and type(mare.ui.notify) == "function" then
+			mare.log("warn", msg)
+			if mare.mode ~= "child" then
 				pcall(mare.ui.notify, msg, "warning")
 			end
 		end
@@ -265,7 +263,7 @@ return {
 			if ctx.tools and type(ctx.tools.touch) == "function" then
 				pcall(ctx.tools.touch, ctx.tools)
 			end
-			if notify_msg and mare and mare.ui and type(mare.ui.notify) == "function" then
+			if notify_msg then
 				pcall(mare.ui.notify, notify_msg, "info")
 			end
 		end
@@ -274,9 +272,7 @@ return {
 			local target = next_val == true
 			local ok, err = config.save_enabled(target)
 			if not ok then
-				if mare and mare.ui and type(mare.ui.notify) == "function" then
-					pcall(mare.ui.notify, "Failed to save workflow state: " .. tostring(err), "error")
-				end
+				pcall(mare.ui.notify, "Failed to save workflow state: " .. tostring(err), "error")
 				return false, err
 			end
 			enabled = target
@@ -381,13 +377,9 @@ return {
 							enabled and "on" or "off",
 							#runs
 						)
-						if mare and mare.ui and type(mare.ui.notify) == "function" then
-							pcall(mare.ui.notify, msg, "info")
-						end
+						pcall(mare.ui.notify, msg, "info")
 					else
-						if mare and mare.ui and type(mare.ui.notify) == "function" then
-							pcall(mare.ui.notify, "Usage: /workflow on|off|status", "warning")
-						end
+						pcall(mare.ui.notify, "Usage: /workflow on|off|status", "warning")
 					end
 				end,
 			})

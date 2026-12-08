@@ -450,7 +450,7 @@ describe("hooks", function()
 			S.config.sources[1].path = "/tmp/policy.claude.json"
 			S.config.sources[1].hooks = nil
 			local orig_fs = mare.fs
-			mare.fs = {
+			mare.fs = setmetatable({
 				read = function(p)
 					if p == "/tmp/policy.claude.json" then
 						return mare.json.encode_strict({
@@ -462,7 +462,7 @@ describe("hooks", function()
 				realpath = function(p)
 					return p
 				end,
-			}
+			}, { __index = orig_fs })
 			plugin.apply(ctx, S.config)
 			mare.fs = orig_fs
 			expect.eq(#S.diagnostics, 1)
@@ -1116,12 +1116,13 @@ describe("hooks", function()
 					},
 				}),
 			}
-			mare.workspace = {
+			local orig_fs = mare.fs
+			mare.workspace = setmetatable({
 				dirs = function()
 					return { "/proj" }
 				end,
-			}
-			mare.fs = {
+			}, { __index = mare.workspace })
+			mare.fs = setmetatable({
 				exists = function(p)
 					return files[p] ~= nil
 				end,
@@ -1131,7 +1132,7 @@ describe("hooks", function()
 				read = function(p)
 					return assert(files[p])
 				end,
-			}
+			}, { __index = orig_fs })
 			mare.trusted = false
 			S.skip_proc_assert = true
 			S.config = { discover = { mare = true, user = false, project = true } }

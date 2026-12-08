@@ -343,6 +343,7 @@ describe("schedule durable delivery", function()
 			local s = assert(load(mare.fs.read("tests/specs/support.lua"), "@tests/specs/support.lua"))()
 			s.preload_modules("schedule", {
 				"schedule.value",
+				"schedule.payload_budget",
 				"schedule.codec",
 				"schedule.store",
 				"schedule.timing",

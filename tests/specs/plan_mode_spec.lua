@@ -907,7 +907,6 @@ describe("plan-mode", function()
 				return gate_sandbox_current
 			end,
 		}
-		mare.ui = mare.ui or {}
 		mare.ui.notify = function(msg)
 			gate_notices[#gate_notices + 1] = msg
 		end

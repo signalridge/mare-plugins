@@ -2,11 +2,7 @@
 local spill = require("hooks.spill")
 
 local function can_spill_to_file()
-	return mare.proc
-		and type(mare.proc.spill_write) == "function"
-		and mare.paths
-		and type(mare.paths.state) == "string"
-		and mare.paths.state ~= ""
+	return type(mare.paths.state) == "string" and mare.paths.state ~= ""
 end
 
 local MAX_SPILL_READ_BYTES = 4 * 1024 * 1024
@@ -37,14 +33,11 @@ local function truncate_utf8_safe(text, max_chars)
 		local cut = utf8.offset(text, max_chars + 1)
 		return cut and text:sub(1, cut - 1) or text
 	end
-	if mare.text and type(mare.text.cut) == "function" then
-		return mare.text.cut(text, max_chars, { unit = "chars" })
-	end
-	return text:sub(1, max_chars)
+	return mare.text.cut(text, max_chars, { unit = "chars" })
 end
 
 local function read_spill_file(path)
-	if not (path and mare.fs and type(mare.fs.read) == "function") then
+	if not path then
 		return nil
 	end
 	local ok, text, err = pcall(mare.fs.read, path, { max_bytes = MAX_SPILL_READ_BYTES })

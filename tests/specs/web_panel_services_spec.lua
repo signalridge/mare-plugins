@@ -13,9 +13,12 @@ local wf_plugin = support.load_plugin("workflow", {
 	"workflow.records",
 	"workflow.vm",
 	"workflow.summary",
+	"workflow.policy",
+	"workflow.runner",
 	"workflow.engine",
 })
-local team_plugin = support.load_plugin("team", { "team.board", "team.store", "team.view" })
+local team_plugin =
+	support.load_plugin("team", { "team.journal", "team.board", "team.store", "team.view", "team.snapshot" })
 local terminals_plugin = support.load_plugin("terminals", {
 	"terminal.config",
 	"terminal.buffer",
@@ -23,10 +26,12 @@ local terminals_plugin = support.load_plugin("terminals", {
 	"terminal.registry",
 	"terminal.operation",
 	"terminal.jobs",
+	"terminal.panel_service",
 	"terminal.view",
 })
 local schedule_plugin = support.load_plugin("schedule", {
 	"schedule.codec",
+	"schedule.payload_budget",
 	"schedule.value",
 	"schedule.timing",
 	"schedule.policy",

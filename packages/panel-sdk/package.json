@@ -5,6 +5,11 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./provenance": "./src/provenance.ts"
+    "./protocol": "./src/protocol.ts",
+    "./host": "./src/host.ts",
+    "./client": "./src/client.ts",
+    "./theme": "./src/theme.ts",
+    "./provenance": "./src/provenance.ts",
+    "./ui": "./src/ui.ts"
   }
 }

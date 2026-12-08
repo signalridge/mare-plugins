@@ -14,6 +14,7 @@ local plugin = support.load_plugin("terminals", {
 	"terminal.registry",
 	"terminal.operation",
 	"terminal.jobs",
+	"terminal.panel_service",
 })
 local Config = require("terminal.config")
 local View = require("terminal.view")
@@ -148,13 +149,15 @@ describe("terminal", function()
 
 		-- Windows bash -> ProgramFiles mare.fs.stat fallback
 		local git_bash = "C:\\Program Files (x86)\\Git\\bin\\bash.exe"
-		mare.proc.shell = nil
-		mare.env = function(name)
+		mare.proc.shell = function()
+			return nil
+		end
+		mare.env = support.mock_env(function(name)
 			if name == "ProgramFiles(x86)" then
 				return "C:\\Program Files (x86)"
 			end
 			return nil
-		end
+		end, orig_env)
 		mare.fs.stat = function(p)
 			if p == git_bash then
 				return { kind = "file" }
@@ -698,10 +701,12 @@ describe("terminal", function()
 			local cancelled_jobs = {}
 			local tracked_handles = {}
 			mare.os = "linux"
-			mare.proc.shell = nil
-			mare.env = function()
+			mare.proc.shell = function()
 				return nil
 			end
+			mare.env = support.mock_env(function()
+				return nil
+			end, orig_env)
 			mare.proc.which = function(n)
 				if n == "bash" then
 					return "/bin/bash"
@@ -913,10 +918,12 @@ describe("terminal", function()
 		"derives permission command shell and terminal_open declaration from the target backend rather than registration dialect",
 		function()
 			mare.os = "linux"
-			mare.proc.shell = nil
-			mare.env = function()
+			mare.proc.shell = function()
 				return nil
 			end
+			mare.env = support.mock_env(function()
+				return nil
+			end, orig_env)
 			mare.proc.which = function(n)
 				if n == "bash" then
 					return "/bin/bash"
@@ -1144,10 +1151,12 @@ describe("terminal", function()
 
 	it("binds terminal_open launch snapshots per execution_id and deterministically resolves Windows shells", function()
 		mare.os = "linux"
-		mare.proc.shell = nil
-		mare.env = function()
+		mare.proc.shell = function()
 			return nil
 		end
+		mare.env = support.mock_env(function()
+			return nil
+		end, orig_env)
 		mare.proc.which = function(n)
 			if n == "bash" then
 				return "/bin/bash"
@@ -1320,13 +1329,15 @@ describe("terminal", function()
 			end
 			return nil
 		end
-		mare.proc.shell = nil
-		mare.env = function(name)
+		mare.proc.shell = function()
+			return nil
+		end
+		mare.env = support.mock_env(function(name)
 			if name == "ProgramFiles(x86)" then
 				return "C:\\Program Files (x86)"
 			end
 			return nil
-		end
+		end, orig_env)
 		mare.fs.stat = function(p)
 			if p == win_git_bash then
 				return { kind = "file" }
@@ -1369,10 +1380,12 @@ describe("terminal", function()
 			expect.eq(plugin.config_schema.enable_run_in_background.apply, "reload")
 
 			mare.os = "linux"
-			mare.proc.shell = nil
-			mare.env = function()
+			mare.proc.shell = function()
 				return nil
 			end
+			mare.env = support.mock_env(function()
+				return nil
+			end, orig_env)
 			mare.proc.which = function(n)
 				if n == "bash" then
 					return "/bin/bash"
@@ -3395,7 +3408,6 @@ describe("terminal", function()
 			})
 
 			local ui_warnings, log_warnings = {}, {}
-			mare.ui = mare.ui or {}
 			mare.ui.notify = function(msg, level)
 				if level == "warning" then
 					ui_warnings[#ui_warnings + 1] = msg
@@ -3567,7 +3579,6 @@ describe("terminal", function()
 			})
 
 			local log_warnings = {}
-			mare.ui = mare.ui or {}
 			mare.ui.notify = function() end
 			mare.log = function(level, msg)
 				if level == "warn" then

@@ -110,7 +110,7 @@ function Workflow:inspect(run_id) end
 ---@field phase? string
 ---@field model? string
 ---@field effort? string
----@field schema? table Restricted JSON Schema (object root)
+---@field schema? table JSON Schema (object root)
 ---@field tools? string[]
 ---@field system? string
 ---@field cwd? string

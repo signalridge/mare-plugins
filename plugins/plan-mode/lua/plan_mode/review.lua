@@ -152,7 +152,7 @@ return function(ctx, state, usage_of)
 			reviewed[call_id] = true
 		end
 		local is_readonly = info.readonly == true
-		local is_child = mare and mare.mode == "child"
+		local is_child = mare.mode == "child"
 		local has_transition = require("mare_lib").callable(ctx.session.transition)
 		local items = {
 			{
@@ -189,7 +189,7 @@ return function(ctx, state, usage_of)
 		local plan_title = plan:match("^%s*#%s+([^\r\n]+)") or "Plan ready for review"
 		local _, nl = plan:gsub("\n", "\n")
 		local plan_lines = nl + 1
-		local ui_h = mare and mare.ui and type(mare.ui.height) == "function" and mare.ui.height() or nil
+		local ui_h = mare.ui.height()
 		local body = nil
 		if type(ui_h) ~= "number" or ui_h <= 0 or ui_h > 12 then
 			body = ("%s (%d %s) — inspect the full plan in the preview pane."):format(
@@ -258,14 +258,14 @@ return function(ctx, state, usage_of)
 					error_code = "plan_review_stale",
 				}
 			end
-			if mare and mare.mode == "child" then
+			if mare.mode == "child" then
 				return {
 					content = "Cannot start a clean session in a child agent",
 					is_error = true,
 					error_code = "transition_failed",
 				}
 			end
-			if not turn_cancel and mare and mare.task and type(mare.task.token) == "function" then
+			if not turn_cancel then
 				turn_cancel = (run_cancel and type(run_cancel.child) == "function") and run_cancel:child()
 					or mare.task.token()
 			end

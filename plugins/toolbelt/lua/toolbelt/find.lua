@@ -51,7 +51,7 @@ return function(bin_path, cfg)
 				return target_err_res
 			end
 
-			local clean_pat = (mare and mare.os == "windows" and pattern:gsub("\\", "/") or pattern):gsub("^%./+", "")
+			local clean_pat = (mare.os == "windows" and pattern:gsub("\\", "/") or pattern):gsub("^%./+", "")
 			if clean_pat == "" then
 				return { content = "pattern must not be empty", is_error = true }
 			end
@@ -64,8 +64,7 @@ return function(bin_path, cfg)
 					and clean_pat:sub(1, 1) ~= "/"
 					and not clean_pat:match("^[A-Za-z]:/")
 				then
-					local root_for_glob = mare and mare.os == "windows" and target.target:gsub("\\", "/")
-						or target.target
+					local root_for_glob = mare.os == "windows" and target.target:gsub("\\", "/") or target.target
 					local escaped_root = root_for_glob:gsub("([\\*?%[%]{}])", "\\%1")
 					local root_prefix = (escaped_root == "/" or escaped_root:match("^[A-Za-z]:/$")) and escaped_root
 						or (escaped_root .. "/")

@@ -1,7 +1,7 @@
 local M = {}
 
 local function is_windows()
-	return mare and mare.os == "windows"
+	return mare.os == "windows"
 end
 
 local function is_unc_path(p)
@@ -127,17 +127,11 @@ function M.resolve_root(raw_path, base_cwd)
 	if type(candidate) ~= "string" or candidate == "" then
 		error("toolbelt: search root could not be resolved", 0)
 	end
-	if type(mare.fs) == "table" and type(mare.fs.resolve) == "function" then
-		local ok, resolved = pcall(mare.fs.resolve, candidate)
-		if not ok or type(resolved) ~= "string" or resolved == "" then
-			error("toolbelt: search root could not be resolved: " .. tostring(resolved), 0)
-		end
-		return trim_trailing_slashes(resolved)
+	local ok, resolved = pcall(mare.fs.resolve, candidate)
+	if not ok or type(resolved) ~= "string" or resolved == "" then
+		error("toolbelt: search root could not be resolved: " .. tostring(resolved), 0)
 	end
-	if is_absolute(candidate) then
-		return trim_trailing_slashes(candidate)
-	end
-	error("toolbelt: mare.fs.resolve is unavailable for relative path", 0)
+	return trim_trailing_slashes(resolved)
 end
 
 local function resolve_base_cwd(ctx)
@@ -178,14 +172,11 @@ function M.search_target(raw_path, tctx)
 
 	local run_cwd = base_cwd or root
 	local base_dir = root
-	local st
-	if type(mare.fs) == "table" and type(mare.fs.stat) == "function" then
-		local ok_stat, stat_res = pcall(mare.fs.stat, root)
-		if not ok_stat then
-			return nil, path_error_result(stat_res)
-		end
-		st = stat_res
+	local ok_stat, stat_res = pcall(mare.fs.stat, root)
+	if not ok_stat then
+		return nil, path_error_result(stat_res)
 	end
+	local st = stat_res
 
 	if st then
 		if st.kind == "dir" then
@@ -202,13 +193,11 @@ function M.search_target(raw_path, tctx)
 	end
 
 	local real_base_dir
-	if type(mare.fs) == "table" and type(mare.fs.realpath) == "function" then
-		local ok_real, real = pcall(mare.fs.realpath, base_dir)
-		if ok_real and type(real) == "string" and real ~= "" then
-			real = trim_trailing_slashes(real)
-			if real ~= base_dir then
-				real_base_dir = real
-			end
+	local ok_real, real = pcall(mare.fs.realpath, base_dir)
+	if ok_real and type(real) == "string" and real ~= "" then
+		real = trim_trailing_slashes(real)
+		if real ~= base_dir then
+			real_base_dir = real
 		end
 	end
 
@@ -230,7 +219,7 @@ function M.rel_path(path, target)
 		clean = clean:sub(3)
 		clean_norm = clean_norm:sub(3)
 	end
-	local case_insensitive = mare and mare.os == "windows"
+	local case_insensitive = mare.os == "windows"
 	local clean_cmp = case_insensitive and clean_norm:lower() or clean_norm
 	for _, base in ipairs({ target.base_dir, target.real_base_dir }) do
 		if type(base) == "string" and base ~= "" then
@@ -265,14 +254,11 @@ end
 
 function M.sort_by_mtime_desc(paths)
 	local items = {}
-	local has_stat = type(mare.fs) == "table" and type(mare.fs.stat) == "function"
 	for _, p in ipairs(paths) do
 		local mtime = 0
-		if has_stat then
-			local ok, st = pcall(mare.fs.stat, p)
-			if ok and type(st) == "table" and type(st.mtime) == "number" then
-				mtime = st.mtime
-			end
+		local ok, st = pcall(mare.fs.stat, p)
+		if ok and type(st) == "table" and type(st.mtime) == "number" then
+			mtime = st.mtime
 		end
 		items[#items + 1] = { path = p, mtime = mtime }
 	end
@@ -726,9 +712,6 @@ function M.render_result(label, res, expanded)
 	if res and res.is_error then
 		return nil
 	end
-	if type(mare) ~= "table" or type(mare.ui) ~= "table" or type(mare.ui.Span) ~= "function" then
-		return nil
-	end
 	local text = extract_content_text(res and res.content)
 	local count = 0
 	for _ in text:gmatch("[^\r\n]+") do
@@ -738,7 +721,7 @@ function M.render_result(label, res, expanded)
 		mare.ui.Span(label .. ": "):hl("MareToolName"),
 		mare.ui.Span(("%d line%s"):format(count, count == 1 and "" or "s")):hl("MareMuted"),
 	})
-	if expanded and text ~= "" and type(mare.ui.Lines) == "function" and type(mare.ui.Paragraph) == "function" then
+	if expanded and text ~= "" then
 		return mare.ui.Lines({ head, mare.ui.Paragraph(mare.ui.Line({ mare.ui.Span(text) })) })
 	end
 	return head

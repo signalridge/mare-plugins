@@ -174,11 +174,7 @@ return {
 		end
 
 		local function fail_btw(msg)
-			local text = tostring(msg or "Side conversation unavailable")
-			if mare and type(mare.error) == "function" then
-				error(mare.error("btw.btw_unavailable", text), 0)
-			end
-			error(text, 0)
+			error(mare.error("btw.btw_unavailable", tostring(msg or "Side conversation unavailable")), 0)
 		end
 
 		function service.toggle()

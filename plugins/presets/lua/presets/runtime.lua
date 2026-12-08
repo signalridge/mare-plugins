@@ -1,11 +1,9 @@
 local D = require("presets.definition")
 
 local function read_persisted_state()
-	if mare and mare.state and type(mare.state.read) == "function" then
-		local ok, st = pcall(mare.state.read)
-		if ok and type(st) == "table" and type(st.presets) == "table" then
-			return st.presets
-		end
+	local ok, st = pcall(mare.state.read)
+	if ok and type(st) == "table" and type(st.presets) == "table" then
+		return st.presets
 	end
 	return {}
 end
@@ -180,7 +178,7 @@ local function warn(msg)
 end
 
 local function write_persisted_field(s, key, value)
-	if mare and mare.mode ~= "child" and mare.state and type(mare.state.update) == "function" then
+	if mare.mode ~= "child" then
 		local ok, res, res_err = pcall(mare.state.update, function(st)
 			st = type(st) == "table" and st or {}
 			st.presets = type(st.presets) == "table" and st.presets or {}
@@ -522,7 +520,7 @@ local function is_default(s, id)
 end
 
 local function apply_initial(s, allow_switching)
-	if mare and mare.mode == "child" then
+	if mare.mode == "child" then
 		s.auto_applied_generation = s.generation
 		return
 	end
@@ -548,7 +546,7 @@ local function apply_initial(s, allow_switching)
 	if not ok then
 		if err then
 			warn("Preset auto-apply failed: " .. tostring(err))
-			if mare.ui and mare.ui.connected and mare.ui.connected() and mare.ui.notify then
+			if mare.ui.connected() then
 				pcall(mare.ui.notify, "Preset auto-apply failed: " .. tostring(err), "warning")
 			end
 		end
@@ -565,7 +563,7 @@ end
 
 local function list_presets(s)
 	sync(s)
-	local result = (mare and mare.json and mare.json.array) and mare.json.array({}) or {}
+	local result = mare.json.array({})
 	local definitions = s.ctx.subagent:list_types().data
 	local default_id = effective_default(s, definitions)
 	for _, item in ipairs(definitions) do
@@ -618,10 +616,7 @@ local function raise_preset_error(err, default_code)
 	if lower:find("unknown preset", 1, true) or lower:find("broken", 1, true) or lower:find("invalid", 1, true) then
 		code = "unknown_preset"
 	end
-	if mare and type(mare.error) == "function" then
-		error(mare.error("presets." .. code, msg), 0)
-	end
-	error(msg, 0)
+	error(mare.error("presets." .. code, msg), 0)
 end
 
 local function unwrap_preset(res, err, default_code)

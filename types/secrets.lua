@@ -20,6 +20,7 @@
 ---@class mare.Secrets
 local Secrets = {}
 --- Register an explicit UTF-8 value for the current session. Names cannot be replaced implicitly.
+--- Throws for invalid name/value, duplicate name/value, or reserved-reference overlap.
 ---@param name string
 ---@param value string
 ---@return string reference Random opaque reference; every tool restoration still requires approval.
@@ -35,6 +36,7 @@ function Secrets:list() end
 ---@return mare.SecretStoredInfo
 function Secrets:save(name, value) end
 --- Re-read a saved profile entry and register a fresh session reference.
+--- Revokes any existing local registration for the same name first.
 ---@param name string
 ---@return string reference Raises structured error (`secrets.not_configured`).
 function Secrets:load(name) end

@@ -13,6 +13,8 @@ local wf_plugin = support.load_plugin("workflow", {
 	"workflow.records",
 	"workflow.vm",
 	"workflow.summary",
+	"workflow.policy",
+	"workflow.runner",
 	"workflow.engine",
 })
 
@@ -377,24 +379,18 @@ describe("workflow ui", function()
 	it(
 		"advertises /workflow on|off|status (#127), removes panel doc/type drift (#105), and renders non-run errors in render_tool (#103)",
 		function()
-			local orig_notify = mare.ui and mare.ui.notify
-			local orig_read = mare.state and mare.state.read
+			local orig_notify = mare.ui.notify
+			local orig_read = mare.state.read
 			local notices = {}
 			local _restore <close> = setmetatable({}, {
 				__close = function()
-					if mare.ui then
-						mare.ui.notify = orig_notify
-					end
-					if mare.state then
-						mare.state.read = orig_read
-					end
+					mare.ui.notify = orig_notify
+					mare.state.read = orig_read
 				end,
 			})
-			mare.ui = mare.ui or {}
 			mare.ui.notify = function(msg, level)
 				notices[#notices + 1] = { msg = msg, level = level }
 			end
-			mare.state = mare.state or {}
 			mare.state.read = function()
 				return {}
 			end

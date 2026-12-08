@@ -6,14 +6,13 @@ local M = {
 }
 
 function M.new_path()
-	local state_dir = mare.paths and mare.paths.state
+	local state_dir = mare.paths.state
 	if type(state_dir) ~= "string" or state_dir == "" then
 		return nil
 	end
-	local pid = type(mare.pid) == "number" and mare.pid or 0
-	local stamp = type(mare.date) == "function" and mare.date("%Y%m%d-%H%M%S") or "0"
-	local rand = mare.crypto and type(mare.crypto.random_hex) == "function" and mare.crypto.random_hex(3)
-		or string.format("%06x", math.random(0, 0xffffff))
+	local pid = mare.pid
+	local stamp = mare.date("%Y%m%d-%H%M%S")
+	local rand = mare.crypto.random_hex(3)
 	return string.format("%s/spill/%s-%d-%s-%s.log", state_dir, M.PREFIX, pid, stamp, rand)
 end
 
@@ -25,9 +24,6 @@ function M.write(text)
 	if not path then
 		return nil, "spill path unavailable (missing mare.paths.state)"
 	end
-	if not (mare.proc and type(mare.proc.spill_write) == "function") then
-		return nil, "mare.proc.spill_write is unavailable"
-	end
 	local ok, err = pcall(mare.proc.spill_write, M.PREFIX, path, text)
 	if not ok then
 		return nil, tostring(err)
@@ -36,7 +32,7 @@ function M.write(text)
 end
 
 function M.remove(path)
-	if path and mare.proc and type(mare.proc.spill_remove) == "function" then
+	if path then
 		pcall(mare.proc.spill_remove, M.PREFIX, path)
 	end
 end
@@ -63,7 +59,7 @@ function M.cap_context(text, max_bytes, opts)
 	end
 	local path, err
 	local sid = type(opts) == "table" and opts.session_id or nil
-	if type(sid) == "string" and sid ~= "" and mare.spill and type(mare.spill.save) == "function" then
+	if type(sid) == "string" and sid ~= "" then
 		local ok, saved = pcall(mare.spill.save, sid, text, { suggested_name = M.PREFIX })
 		if ok and type(saved) == "table" and type(saved.path) == "string" and saved.path ~= "" then
 			path = saved.path
@@ -82,29 +78,19 @@ end
 --- (since recovery paths remain referenced by saved session history).
 function M.sweep(opts)
 	opts = opts or {}
-	local state_dir = opts.state_dir or (mare.paths and mare.paths.state)
+	local state_dir = opts.state_dir or mare.paths.state
 	if type(state_dir) ~= "string" or state_dir == "" then
 		return 0
 	end
-	if not (mare.fs and type(mare.fs.list) == "function" and type(mare.fs.stat) == "function") then
-		return 0
-	end
-	local remove_fn = opts.remove_fn
-		or (mare.proc and type(mare.proc.spill_remove) == "function" and function(p)
-			pcall(mare.proc.spill_remove, M.PREFIX, p)
-		end)
-		or (type(mare.fs.remove) == "function" and function(p)
-			pcall(mare.fs.remove, p)
-		end)
-	if type(remove_fn) ~= "function" then
-		return 0
+	local remove_fn = opts.remove_fn or function(p)
+		pcall(mare.proc.spill_remove, M.PREFIX, p)
 	end
 	local dir = state_dir .. "/spill"
 	local ok, entries = pcall(mare.fs.list, dir)
 	if not ok or type(entries) ~= "table" then
 		return 0
 	end
-	local now_ms = opts.now_ms or (mare.task and type(mare.task.now) == "function" and mare.task.now()) or 0
+	local now_ms = opts.now_ms or mare.task.now()
 	local max_age_ms = opts.max_age_ms ~= nil and opts.max_age_ms or M.DEFAULT_MAX_AGE_MS
 	local max_total_bytes = opts.max_total_bytes ~= nil and opts.max_total_bytes or M.DEFAULT_MAX_TOTAL_BYTES
 	local active = type(opts.active_paths) == "table" and opts.active_paths or {}

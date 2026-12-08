@@ -8,7 +8,7 @@ local function copy_deep(value, seen)
 	if seen[value] then
 		return seen[value]
 	end
-	local is_arr = mare and mare.json and mare.json.is_array and mare.json.is_array(value)
+	local is_arr = mare.json.is_array(value)
 	local out = is_arr and mare.json.array({}) or {}
 	seen[value] = out
 	for k, v in pairs(value) do
@@ -34,14 +34,14 @@ function M.emit(ctx, name, payload)
 	local bus = ctx.bus
 	if type(bus) == "table" and type(bus.emit) == "function" then
 		local ok, err = pcall(bus.emit, bus, name, snapshot)
-		if not ok and mare and type(mare.log) == "function" then
+		if not ok then
 			pcall(mare.log, "warn", ("workflow event %s listener error: %s"):format(tostring(name), tostring(err)))
 		end
 		return
 	end
 	if type(ctx.emit) == "function" then
 		local ok, err = pcall(ctx.emit, ctx, name, snapshot)
-		if not ok and mare and type(mare.log) == "function" then
+		if not ok then
 			pcall(mare.log, "warn", ("workflow event %s listener error: %s"):format(tostring(name), tostring(err)))
 		end
 	end

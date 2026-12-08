@@ -651,17 +651,11 @@ function M.inspect_content(content)
 end
 
 local function estimate_text_tokens(text)
-	if mare and mare.text and type(mare.text.tokens) == "function" then
-		return mare.text.tokens(text)
-	end
-	return math.ceil(#text / 4)
+	return mare.text.tokens(text)
 end
 
 local function estimate_image_tokens()
-	if mare and mare.text and type(mare.text.image_tokens) == "number" then
-		return mare.text.image_tokens
-	end
-	return 1200
+	return mare.text.image_tokens
 end
 
 local function fallback_measure(c)

@@ -784,6 +784,18 @@ class ManifestCheckerTests(unittest.TestCase):
         self.write_manifest(alpha, "alpha", '[provides]\ntools = ["wrong_name"]\n')
         self.assert_rejected("missing configured tool_name default")
 
+    def test_plugin_types_parity_rejects_drift(self):
+        alpha = self.root / "plugins" / "alpha"
+        types_dir = self.root / "types"
+        types_dir.mkdir(exist_ok=True)
+        (alpha / "types.lua").write_text("---@meta\n", encoding="utf-8")
+        (types_dir / "alpha.lua").write_text("---@meta\n", encoding="utf-8")
+        res = self.check()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+        (types_dir / "alpha.lua").write_text("---@meta\n-- drifted\n", encoding="utf-8")
+        self.assert_rejected("drifted from")
+
 
 if __name__ == "__main__":
     unittest.main()

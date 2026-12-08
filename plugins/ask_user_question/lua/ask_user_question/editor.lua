@@ -1,15 +1,12 @@
 local M = {}
 
 local function text_width(s)
-	if mare and mare.text and type(mare.text.width) == "function" then
-		return mare.text.width(s)
-	end
-	return #s
+	return mare.text.width(s)
 end
 
 local function ui_dims()
-	local w = mare and mare.ui and type(mare.ui.width) == "function" and mare.ui.width() or nil
-	local h = mare and mare.ui and type(mare.ui.height) == "function" and mare.ui.height() or nil
+	local w = mare.ui.width()
+	local h = mare.ui.height()
 	return (type(w) == "number" and w > 0) and w or nil, (type(h) == "number" and h > 0) and h or nil
 end
 
@@ -19,14 +16,7 @@ function M.is_compact()
 end
 
 local function question_lines(question)
-	if
-		type(question) ~= "string"
-		or question == ""
-		or type(mare) ~= "table"
-		or type(mare.ui) ~= "table"
-		or type(mare.ui.Line) ~= "function"
-		or type(mare.ui.Span) ~= "function"
-	then
+	if type(question) ~= "string" or question == "" then
 		return nil
 	end
 	local w = ui_dims()

@@ -179,21 +179,26 @@ describe("hooks parity", function()
 			}),
 		}
 
-		mare.paths = { config = "/cfg", state = "/state" }
-		mare.env = { home = "/home" }
+		mare.paths = setmetatable({ config = "/cfg", state = "/state" }, { __index = H.orig.paths })
+		mare.env = setmetatable({ home = "/home" }, {
+			__call = function(_, name)
+				return name == "HOME" and "/home" or nil
+			end,
+			__index = H.orig.env,
+		})
 		mare.no_user_plugins = false
-		mare.workspace = {
+		mare.workspace = setmetatable({
 			dirs = function()
 				return { "/work", "/work-alias" }
 			end,
-		}
-		mare.plugins = {
+		}, { __index = H.orig.workspace })
+		mare.plugins = setmetatable({
 			dirs = function(kind)
 				expect.eq(kind, nil)
 				return { { name = "one/plugin", dir = "/plugin/one" } }
 			end,
-		}
-		mare.fs = {
+		}, { __index = H.orig.plugins })
+		mare.fs = setmetatable({
 			exists = function(p)
 				local canonical = p:gsub("^/work%-alias", "/work")
 				return files[canonical] ~= nil
@@ -205,7 +210,7 @@ describe("hooks parity", function()
 				local canonical = p:gsub("^/work%-alias", "/work")
 				return assert(files[canonical])
 			end,
-		}
+		}, { __index = H.orig.fs })
 
 		mare.trusted = false
 		local untrusted_cmds, untrusted_warns = require("hooks.config")({ discover = true })
@@ -226,7 +231,7 @@ describe("hooks parity", function()
 		local working_calls, activity_fn, recorded, stored_records, spilled = {}, nil, {}, {}, {}
 		local now_tick = 1000
 
-		mare.paths = { state = "/state" }
+		mare.paths = setmetatable({ state = "/state" }, { __index = H.orig.paths })
 		mare.task.now = function()
 			now_tick = now_tick + 5
 			return now_tick
@@ -246,11 +251,11 @@ describe("hooks parity", function()
 			expect.eq(prefix, "hooks")
 			spilled[path] = nil
 		end
-		mare.fs = {
+		mare.fs = setmetatable({
 			read = function(path)
 				return spilled[path]
 			end,
-		}
+		}, { __index = H.orig.fs })
 		ctx.agent.register_activity = function(_, ns, fn)
 			expect.eq(ns, "hooks")
 			activity_fn = fn
@@ -546,38 +551,33 @@ describe("hooks parity", function()
 		expect.truthy(tostring(err_no_sha):find("sha256", 1, true))
 
 		-- Directory enumeration failures fail closed.
-		mare.fs = {
-			stat = base_fs.stat,
+		mare.fs = setmetatable({
 			list = function(path)
 				if path == "/plugin-enum/sub" then
 					return nil, "permission denied"
 				end
 				return base_fs.list(path)
 			end,
-			read = base_fs.read,
-		}
+		}, { __index = base_fs })
 		local h_nil, err_nil = fp_mod.plugin_content_hash("/plugin-enum")
 		expect.falsy(h_nil)
 		expect.truthy(err_nil:find("failed to list plugin directory", 1, true))
 
-		mare.fs = {
-			stat = base_fs.stat,
+		mare.fs = setmetatable({
 			list = function(path)
 				if path == "/plugin-enum/sub" then
 					error("EACCES")
 				end
 				return base_fs.list(path)
 			end,
-			read = base_fs.read,
-		}
+		}, { __index = base_fs })
 		local h_err, err_throw = fp_mod.plugin_content_hash("/plugin-enum")
 		expect.falsy(h_err)
 		expect.truthy(err_throw:find("failed to list plugin directory", 1, true))
 
 		-- fingerprint.lua must pass { strict = true } to mare.fs.list and fail closed on strict error.
 		local saw_strict = false
-		mare.fs = {
-			stat = base_fs.stat,
+		mare.fs = setmetatable({
 			list = function(path, opts)
 				if type(opts) == "table" and opts.strict == true then
 					saw_strict = true
@@ -590,8 +590,7 @@ describe("hooks parity", function()
 				end
 				return base_fs.list(path)
 			end,
-			read = base_fs.read,
-		}
+		}, { __index = base_fs })
 		local h_strict, err_strict = fp_mod.plugin_content_hash("/plugin-enum")
 		expect.truthy(saw_strict)
 		expect.falsy(h_strict)

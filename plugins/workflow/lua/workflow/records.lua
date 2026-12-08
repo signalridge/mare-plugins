@@ -31,7 +31,7 @@ local function session_writable(session)
 	then
 		return false
 	end
-	if mare and mare.mode == "child" then
+	if mare.mode == "child" then
 		return false
 	end
 	local ok, info = pcall(session.info, session)
@@ -174,9 +174,7 @@ function M.new_writer(get_session, owner)
 			state.failed = true
 			state.last_error = ok and tostring(require("mare_lib").error_message(err) or err or "write failed")
 				or tostring(require("mare_lib").error_message(saved) or saved)
-			if mare and type(mare.log) == "function" then
-				pcall(mare.log, "warn", ("workflow record %s failed: %s"):format(kind, state.last_error))
-			end
+			pcall(mare.log, "warn", ("workflow record %s failed: %s"):format(kind, state.last_error))
 			return false
 		end
 		return true
@@ -241,15 +239,13 @@ function M.new_writer(get_session, owner)
 					open[#open + 1] = tostring(seq)
 				end
 				table.sort(open)
-				if mare and type(mare.log) == "function" then
-					pcall(
-						mare.log,
-						"warn",
-						("workflow record workflow/run-end refused with open agent sequences: %s"):format(
-							table.concat(open, ", ")
-						)
+				pcall(
+					mare.log,
+					"warn",
+					("workflow record workflow/run-end refused with open agent sequences: %s"):format(
+						table.concat(open, ", ")
 					)
-				end
+				)
 				return false
 			end
 			if not write_record("workflow/run-end", data, true) then
