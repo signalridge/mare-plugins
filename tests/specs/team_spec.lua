@@ -6,7 +6,8 @@ local before_each = mare.test.before_each
 local after_each = mare.test.after_each
 local expect = mare.test.expect
 
-local team_plugin = support.load_plugin("team", { "team.board", "team.store", "team.view" })
+local team_plugin =
+	support.load_plugin("team", { "team.journal", "team.board", "team.store", "team.view", "team.snapshot" })
 local board_mod = require("team.board")
 local view_mod = require("team.view")
 
@@ -1418,7 +1419,7 @@ describe("team", function()
 		"retains unacknowledged child mutations past 256 mirror cap and preserves state on journal/mirror restore errors",
 		function()
 			local support_mod = assert(load(mare.fs.read("tests/specs/support.lua"), "@tests/specs/support.lua"))()
-			support_mod.preload_modules("team", { "team.board", "team.store" })
+			support_mod.preload_modules("team", { "team.journal", "team.board", "team.store" })
 			local store_mod = require("team.store")
 
 			local orig_state_path = mare.paths.state
@@ -1595,7 +1596,7 @@ describe("team", function()
 		"preserves child-originated board state on mirror fault, validates all mirror ops/snapshots, and keeps unack ops across child clear",
 		function()
 			local support_mod = assert(load(mare.fs.read("tests/specs/support.lua"), "@tests/specs/support.lua"))()
-			support_mod.preload_modules("team", { "team.board", "team.store" })
+			support_mod.preload_modules("team", { "team.journal", "team.board", "team.store" })
 			local store_mod = require("team.store")
 
 			local orig_state_path = mare.paths.state

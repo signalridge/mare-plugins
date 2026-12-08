@@ -64,9 +64,7 @@ local function format_status(commands, state)
 end
 
 local function notify(text, level)
-	if mare.ui and type(mare.ui.notify) == "function" then
-		mare.ui.notify(text, level or "info")
-	end
+	mare.ui.notify(text, level or "info")
 end
 
 local function reject(reason)
@@ -75,18 +73,7 @@ local function reject(reason)
 end
 
 local function show_hooks_overlay(commands, summary)
-	if
-		#commands > 0
-		and mare
-		and mare.mode ~= "rpc"
-		and mare.mode ~= "acp"
-		and mare.ui
-		and type(mare.ui.connected) == "function"
-		and mare.ui.connected()
-		and type(mare.ui.overlay) == "function"
-		and type(mare.ui.Lines) == "function"
-		and type(mare.ui.Paragraph) == "function"
-	then
+	if #commands > 0 and mare.mode ~= "rpc" and mare.mode ~= "acp" and mare.ui.connected() then
 		local nodes = {}
 		for line in (summary .. "\n"):gmatch("(.-)\n") do
 			nodes[#nodes + 1] = mare.ui.Paragraph(line)

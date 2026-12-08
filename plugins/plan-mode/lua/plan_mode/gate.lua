@@ -58,8 +58,7 @@ end
 --- Build a read-only sandbox constraint that narrows only the local write dimension,
 --- leaving network open to intersection so session/grant network rules remain intact.
 local function read_only_sandbox()
-	local sandbox_api = mare and mare.proc and mare.proc.sandbox
-	local current = sandbox_api and type(sandbox_api.current) == "function" and sandbox_api.current() or nil
+	local current = mare.proc.sandbox.current()
 	if not current then
 		return { level = "read-only", network = true }
 	end

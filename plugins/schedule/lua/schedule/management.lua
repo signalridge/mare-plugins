@@ -161,24 +161,14 @@ return function(ctx, domain, engine)
 		return table.concat(lines, "\n")
 	end
 	local function ui_text(text, hl)
-		if mare and mare.ui and type(mare.ui.Line) == "function" and type(mare.ui.Span) == "function" then
-			local span = mare.ui.Span(text)
-			if hl then
-				span = span:hl(hl)
-			end
-			return mare.ui.Line({ span })
+		local span = mare.ui.Span(text)
+		if hl then
+			span = span:hl(hl)
 		end
-		return text
+		return mare.ui.Line({ span })
 	end
 	local function ui_lines(nodes)
-		if mare and mare.ui and type(mare.ui.Lines) == "function" then
-			return mare.ui.Lines(nodes)
-		end
-		local parts = {}
-		for i, n in ipairs(nodes) do
-			parts[i] = tostring(n)
-		end
-		return table.concat(parts, "\n")
+		return mare.ui.Lines(nodes)
 	end
 	local function render_json_error(res)
 		local d = decode_result(res)

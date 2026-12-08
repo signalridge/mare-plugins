@@ -80,9 +80,6 @@ return {
 			if bin ~= "sg" then
 				return true
 			end
-			if type(mare.proc.run) ~= "function" then
-				return false
-			end
 			local ok_run, r = pcall(mare.proc.run, {
 				cmd = resolved,
 				args = { "--version" },
@@ -97,9 +94,6 @@ return {
 		end
 
 		local function probe_binary(candidates)
-			if type(mare.proc) ~= "table" or type(mare.proc.which) ~= "function" then
-				return nil
-			end
 			for _, bin in ipairs(candidates) do
 				local ok, resolved = pcall(mare.proc.which, bin)
 				if ok and type(resolved) == "string" and resolved ~= "" and is_ast_grep_binary(resolved, bin) then

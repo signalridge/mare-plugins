@@ -32,12 +32,10 @@ return function(ctx, cfg, is_active, current_view)
 			return
 		end
 		warned_clamps[key] = true
-		if mare and mare.ui and type(mare.ui.notify) == "function" then
-			mare.ui.notify(
-				("Plan effort %q is not supported by %s; clamped to %q."):format(target, ref, clamped),
-				"warning"
-			)
-		end
+		mare.ui.notify(
+			("Plan effort %q is not supported by %s; clamped to %q."):format(target, ref, clamped),
+			"warning"
+		)
 	end
 
 	local function current_scope()
@@ -356,9 +354,7 @@ return function(ctx, cfg, is_active, current_view)
 
 	function M.command(rest)
 		local function reject(reason)
-			if mare and mare.ui and type(mare.ui.notify) == "function" then
-				mare.ui.notify(reason, "warning")
-			end
+			mare.ui.notify(reason, "warning")
 			return { status = "rejected", reason = reason }
 		end
 		local tokens = {}

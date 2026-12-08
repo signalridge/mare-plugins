@@ -13,6 +13,8 @@ local wf_plugin = support.load_plugin("workflow", {
 	"workflow.records",
 	"workflow.vm",
 	"workflow.summary",
+	"workflow.policy",
+	"workflow.runner",
 	"workflow.engine",
 })
 
@@ -190,18 +192,28 @@ describe("workflow", function()
 			tags = mare.json.array({ "a" }),
 		})
 		expect.falsy(ok_bad)
-		expect.match(err_bad, "enum")
+		expect.match(err_bad, "not one of")
 
 		expect.error(function()
 			schema.validate_schema({ type = "string" })
 		end, "type = 'object'")
 
+		expect.truthy(schema.validate_schema({
+			type = "object",
+			properties = { x = { type = "string", pattern = "^a" } },
+		}))
 		expect.error(function()
 			schema.validate_schema({
 				type = "object",
-				properties = { x = { type = "string", pattern = "^a" } },
+				properties = { x = { type = "invalid_type" } },
 			})
-		end, "unsupported JSON Schema keyword")
+		end)
+		expect.error(function()
+			schema.validate_schema({
+				type = "object",
+				["$ref"] = "#/$defs/missing",
+			})
+		end)
 
 		local ok_m = schema.validate_meta({
 			name = "ui-audit",
@@ -1138,6 +1150,8 @@ describe("workflow", function()
 				"workflow.events",
 				"workflow.records",
 				"workflow.vm",
+				"workflow.policy",
+				"workflow.runner",
 				"workflow.engine",
 			})
 			local events_mod = require("workflow.events")
@@ -3326,14 +3340,11 @@ describe("workflow", function()
 				end,
 			})
 
-			mare.exec = {
+			mare.exec = setmetatable({
 				current = function()
 					return live_exec
 				end,
-			}
-			if not mare.proc then
-				mare.proc = {}
-			end
+			}, { __index = orig_exec })
 			local function normalize_root(p)
 				return p:gsub("/+$", "")
 			end

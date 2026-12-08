@@ -3,11 +3,7 @@
 -- Control callers must have an explicit user instruction; model access is via goal tools.
 return function(ctx, store, runtime)
 	local function fail(code, msg)
-		local text = tostring(msg or "goal error")
-		if mare and type(mare.error) == "function" then
-			error(mare.error("goals." .. code, text), 0)
-		end
-		error(text, 0)
+		error(mare.error("goals." .. code, tostring(msg or "goal error")), 0)
 	end
 	local function classify_error(err)
 		if store.fault then

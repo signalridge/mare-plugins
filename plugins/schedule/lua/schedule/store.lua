@@ -117,9 +117,6 @@ return function(ctx, cfg)
 		if notices_settled() then
 			return true
 		end
-		if type(mare.task.channel) ~= "function" then
-			return true
-		end
 		local tx, rx = mare.task.channel()
 		local _waiter_guard <close> = setmetatable({}, {
 			__close = function()

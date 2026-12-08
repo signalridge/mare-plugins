@@ -149,30 +149,24 @@ function M.validate(cfg)
 	assert(cfg.shell == nil or (cfg.shell ~= "" and not cfg.shell:find("\0", 1, true)), "Invalid terminal shell")
 end
 local function stat_file(candidate)
-	if type(mare.fs) == "table" and type(mare.fs.stat) == "function" then
-		local ok, st = pcall(mare.fs.stat, candidate)
-		if ok and st then
-			return candidate
-		end
+	local ok, st = pcall(mare.fs.stat, candidate)
+	if ok and st then
+		return candidate
 	end
 	return nil
 end
 
 local function resolve_windows_bash()
-	if type(mare.proc.shell) == "function" then
-		local ok, sh = pcall(mare.proc.shell)
-		if ok and type(sh) == "table" and sh.kind == "bash" and sh.path then
-			return sh.path
-		end
+	local ok, sh = pcall(mare.proc.shell)
+	if ok and type(sh) == "table" and sh.kind == "bash" and sh.path then
+		return sh.path
 	end
-	if type(mare.env) == "function" then
-		for _, env_name in ipairs({ "ProgramFiles", "ProgramFiles(x86)" }) do
-			local root = mare.env(env_name)
-			if type(root) == "string" and root ~= "" then
-				local candidate = root:gsub("[/\\]+$", "") .. "\\Git\\bin\\bash.exe"
-				if stat_file(candidate) then
-					return candidate
-				end
+	for _, env_name in ipairs({ "ProgramFiles", "ProgramFiles(x86)" }) do
+		local root = mare.env(env_name)
+		if type(root) == "string" and root ~= "" then
+			local candidate = root:gsub("[/\\]+$", "") .. "\\Git\\bin\\bash.exe"
+			if stat_file(candidate) then
+				return candidate
 			end
 		end
 	end
@@ -184,14 +178,12 @@ local function resolve_windows_pwsh()
 	if path then
 		return path
 	end
-	if type(mare.env) == "function" then
-		for _, env_name in ipairs({ "ProgramFiles", "ProgramFiles(x86)" }) do
-			local root = mare.env(env_name)
-			if type(root) == "string" and root ~= "" then
-				local candidate = root:gsub("[/\\]+$", "") .. "\\PowerShell\\7\\pwsh.exe"
-				if stat_file(candidate) then
-					return candidate
-				end
+	for _, env_name in ipairs({ "ProgramFiles", "ProgramFiles(x86)" }) do
+		local root = mare.env(env_name)
+		if type(root) == "string" and root ~= "" then
+			local candidate = root:gsub("[/\\]+$", "") .. "\\PowerShell\\7\\pwsh.exe"
+			if stat_file(candidate) then
+				return candidate
 			end
 		end
 	end
@@ -199,13 +191,11 @@ local function resolve_windows_pwsh()
 	if path then
 		return path
 	end
-	if type(mare.env) == "function" then
-		local sysroot = mare.env("SystemRoot")
-		if type(sysroot) == "string" and sysroot ~= "" then
-			local candidate = sysroot:gsub("[/\\]+$", "") .. "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
-			if stat_file(candidate) then
-				return candidate
-			end
+	local sysroot = mare.env("SystemRoot")
+	if type(sysroot) == "string" and sysroot ~= "" then
+		local candidate = sysroot:gsub("[/\\]+$", "") .. "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+		if stat_file(candidate) then
+			return candidate
 		end
 	end
 	return nil

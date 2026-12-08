@@ -561,10 +561,7 @@ function M.run(opts)
 	local callbacks = opts.callbacks
 	local cancel = opts.cancel or mare.task.token()
 	local vm_cancel = cancel:child()
-	local sandbox_new = opts.sandbox_new or (mare and mare.sandbox and mare.sandbox.new)
-	if type(sandbox_new) ~= "function" then
-		return { ok = false, error = "mare.sandbox is unavailable" }
-	end
+	local sandbox_new = opts.sandbox_new or mare.sandbox.new
 
 	local concurrency = opts.concurrency or 4
 	local max_workers = math.max(1, math.min(64, concurrency * 2))
@@ -665,7 +662,7 @@ function M.run(opts)
 		end,
 	})
 
-	if sync_timeout_ms > 0 and mare and mare.task and mare.task.spawn then
+	if sync_timeout_ms > 0 then
 		watchdog = mare.task.spawn(function()
 			local poll_ms = math.max(10, math.min(100, math.floor(sync_timeout_ms / 4)))
 			while not finished and not vm_cancel:is_cancelled() do

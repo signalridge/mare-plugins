@@ -1,7 +1,7 @@
 local M = {}
 
 local function now_ms()
-	return mare and mare.task and mare.task.now and math.floor(mare.task.now()) or 0
+	return math.floor(mare.task.now())
 end
 
 local function dur(ms)
@@ -240,9 +240,6 @@ end
 
 function M.open_inspector(store)
 	local spec = M.build_inspector(store)
-	if not (mare and mare.ui and type(mare.ui.select) == "function") then
-		return
-	end
 	-- Read-only inspector: displays tasks and previews, ignores selection.
 	mare.ui.select(spec)
 end
@@ -309,7 +306,7 @@ local function extract_result_data(res)
 		end
 		text = table.concat(parts, "\n")
 	end
-	if type(text) == "string" and text ~= "" and mare and mare.json and type(mare.json.decode) == "function" then
+	if type(text) == "string" and text ~= "" then
 		local ok, decoded = pcall(mare.json.decode, text)
 		if ok and type(decoded) == "table" then
 			return decoded
@@ -350,9 +347,6 @@ local ACTION_LABELS = {
 --- Format team_* tool results for transcript display instead of raw JSON.
 function M.render_tool(action, args, res, expanded)
 	if res and res.is_error then
-		return nil
-	end
-	if type(mare) ~= "table" or type(mare.ui) ~= "table" or type(mare.ui.Span) ~= "function" then
 		return nil
 	end
 	if not res then

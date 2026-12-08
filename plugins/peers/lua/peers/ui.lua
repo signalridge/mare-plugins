@@ -26,7 +26,7 @@ local function truncate_text(text, max_len)
 		return nil
 	end
 	local char_len = utf8.len(trimmed)
-	if not char_len and mare and mare.text and type(mare.text.sanitize) == "function" then
+	if not char_len then
 		trimmed = mare.text.sanitize(trimmed)
 		char_len = utf8.len(trimmed)
 	end
@@ -41,10 +41,7 @@ local function truncate_text(text, max_len)
 		local cut_byte = utf8.offset(trimmed, max_len - 2)
 		return (cut_byte and trimmed:sub(1, cut_byte - 1) or "") .. "..."
 	end
-	if mare and mare.text and type(mare.text.cut) == "function" then
-		return mare.text.cut(trimmed, max_len)
-	end
-	return ""
+	return mare.text.cut(trimmed, max_len)
 end
 
 local function format_peer_label(p)
@@ -83,9 +80,7 @@ local function format_peer_label(p)
 end
 
 local function notify(msg, level)
-	if mare.ui and type(mare.ui.notify) == "function" then
-		mare.ui.notify(msg, level or "info")
-	end
+	mare.ui.notify(msg, level or "info")
 end
 
 local function pick_peer(peers, target_arg)

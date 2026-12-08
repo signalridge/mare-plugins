@@ -664,6 +664,7 @@ def main() -> None:
         )
         check_plugin_hooks(plugin_dir, data)
         check_plugin_catalog(plugin_dir, data)
+        check_plugin_types_parity(plugin_dir, repo_root)
 
     check_renames_table(repo_root / "plugins.toml", set(names.keys()))
     check_third_party_notices(repo_root)
@@ -1009,6 +1010,20 @@ def check_plugin_hooks(plugin_dir: pathlib.Path, data: dict) -> None:
     missing = sorted(subscribed - declared)
     assert not missing, (
         f"{plugin_dir / MANIFEST}: [provides].hooks missing subscribed events {missing}"
+    )
+
+
+def check_plugin_types_parity(plugin_dir: pathlib.Path, repo_root: pathlib.Path) -> None:
+    """When a plugin provides both `plugins/<name>/types.lua` and `types/<mod>.lua`, keep them identical."""
+    plugin_types = plugin_dir / "types.lua"
+    if not plugin_types.is_file():
+        return
+    shared_types = repo_root / "types" / f"{plugin_dir.name.replace('-', '_')}.lua"
+    assert shared_types.is_file(), (
+        f"{plugin_types}: missing matching package type declaration {shared_types}"
+    )
+    assert plugin_types.read_text(encoding="utf-8") == shared_types.read_text(encoding="utf-8"), (
+        f"{plugin_types}: drifted from {shared_types}; keep plugin and package types identical"
     )
 
 

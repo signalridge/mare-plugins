@@ -3,847 +3,42 @@ local schema = require("workflow.schema")
 local events = require("workflow.events")
 local records = require("workflow.records")
 local vm = require("workflow.vm")
+local policy = require("workflow.policy")
+local runner = require("workflow.runner")
 
 local M = {}
 
-local ALLOWED_AGENT_OPTS = {
-	label = true,
-	type = true,
-	phase = true,
-	model = true,
-	effort = true,
-	schema = true,
-	tools = true,
-	system = true,
-	cwd = true,
-}
+local ALLOWED_AGENT_OPTS = policy.ALLOWED_AGENT_OPTS
+local AGENT_OPT_ALIASES = policy.AGENT_OPT_ALIASES
+local ALLOWED_AGENT_OPTS_LIST = policy.ALLOWED_AGENT_OPTS_LIST
+local EFFORT_ENUM = policy.EFFORT_ENUM
+local FALLBACK_AGENT_TYPES = policy.FALLBACK_AGENT_TYPES
 
-local AGENT_OPT_ALIASES = {
-	subagent_type = "type",
-	agent_type = "type",
-	output_schema = "schema",
-	name = "label",
-}
+local normalize_optional_string = policy.normalize_optional_string
+local is_read_only_type = policy.is_read_only_type
+local now_ms = policy.now_ms
+local is_plain_object = policy.is_plain_object
+local copy_value = policy.copy_value
+local to_json_array = policy.to_json_array
+local path_within = policy.path_within
+local effective_read_roots = policy.effective_read_roots
+local current_live_sandbox = policy.current_live_sandbox
+local preserves_read_ceiling = policy.preserves_read_ceiling
+local project_text_safe = policy.project_text_safe
+local truncate_chars = policy.truncate_chars
+local first_nonempty_line = policy.first_nonempty_line
+local resolve_agent_cwd = policy.resolve_agent_cwd
+local resolve_effective_stop_grace = policy.resolve_effective_stop_grace
+local task_terminal_status = policy.task_terminal_status
 
-local ALLOWED_AGENT_OPTS_LIST = "cwd, effort, label, model, phase, schema, system, tools, type"
-
-local EFFORT_ENUM = {
-	off = true,
-	minimal = true,
-	low = true,
-	medium = true,
-	high = true,
-	xhigh = true,
-	max = true,
-}
-
-local FALLBACK_AGENT_TYPES = {
-	general = { name = "general" },
-	explore = {
-		name = "explore",
-		read_only = true,
-		system = "Inspect the repository without modifying it. Return the relevant evidence and file locations.",
-		tools = { "read", "ls", "bash" },
-	},
-	plan = {
-		name = "plan",
-		read_only = true,
-		system = "Do not change files. Return an actionable plan grounded in the inspected code.",
-		tools = { "read", "ls", "bash" },
-	},
-}
-
-local function normalize_optional_string(v)
-	if type(v) ~= "string" then
-		return nil
-	end
-	if not v:find("%S") then
-		return nil
-	end
-	return v
-end
-
-local READ_ONLY_AGENT_TYPES = {
-	explore = true,
-	plan = true,
-}
-
-local function is_read_only_type(type_name, type_def)
-	if READ_ONLY_AGENT_TYPES[type_name] then
-		return true
-	end
-	return type_def ~= nil and type_def.read_only == true
-end
-
-local function now_ms()
-	return mare and mare.task and mare.task.now and math.floor(mare.task.now()) or 0
-end
-
-local function is_plain_object(v)
-	return type(v) == "table" and not (mare and mare.json and mare.json.is_array and mare.json.is_array(v))
-end
-
-local function copy_value(v, seen)
-	if type(v) ~= "table" then
-		return v
-	end
-	seen = seen or {}
-	if seen[v] then
-		return seen[v]
-	end
-	local is_arr = mare and mare.json and mare.json.is_array and mare.json.is_array(v)
-	local out = is_arr and mare.json.array({}) or {}
-	seen[v] = out
-	for k, val in pairs(v) do
-		out[k] = copy_value(val, seen)
-	end
-	return out
-end
-
-local function to_json_array(list)
-	local out = mare and mare.json and mare.json.array and mare.json.array({}) or {}
-	for i = 1, #list do
-		out[i] = list[i]
-	end
-	return out
-end
-
-local function path_within(path, roots, cwd)
-	if type(path) ~= "string" or type(roots) ~= "table" or #roots == 0 then
-		return false
-	end
-	if mare and mare.proc and mare.proc.sandbox and type(mare.proc.sandbox.within) == "function" then
-		local ok, res = pcall(mare.proc.sandbox.within, path, roots)
-		if ok then
-			return res == true
-		end
-	end
-	local p = path:gsub("/+$", "")
-	if p == "" and path:sub(1, 1) == "/" then
-		p = "/"
-	end
-	for _, root in ipairs(roots) do
-		if type(root) == "string" and root ~= "" then
-			local r = root:gsub("/+$", "")
-			if r == "" and root:sub(1, 1) == "/" then
-				r = "/"
-			end
-			if p == r or r == "/" or p:sub(1, #r + 1) == (r .. "/") then
-				return true
-			end
-		end
-	end
-	return false
-end
-
-local function effective_read_roots(sb, cwd)
-	if type(sb) ~= "table" or sb.restrict_read ~= true then
-		return nil
-	end
-	local out = {}
-	if type(sb.readable) == "table" then
-		for _, p in ipairs(sb.readable) do
-			if type(p) == "string" and p ~= "" then
-				out[#out + 1] = p
-			end
-		end
-	end
-	if sb.reads_pinned ~= true then
-		local write_roots = type(sb.roots) == "table" and sb.roots
-			or (type(sb.write) == "table" and sb.write or sb.writable)
-		if type(write_roots) == "table" then
-			for _, p in ipairs(write_roots) do
-				if type(p) == "string" and p ~= "" then
-					out[#out + 1] = p
-				end
-			end
-		elseif sb.level == "workspace-write" and type(cwd) == "string" and cwd ~= "" then
-			out[#out + 1] = cwd
-		end
-	end
-	return out
-end
-
-local function all_paths_within(paths, allowed, cwd)
-	for _, p in ipairs(paths) do
-		if not path_within(p, allowed, cwd) then
-			return false
-		end
-	end
-	return true
-end
-
-local function current_live_sandbox()
-	if mare and mare.proc and mare.proc.sandbox and type(mare.proc.sandbox.current) == "function" then
-		local ok, cur = pcall(mare.proc.sandbox.current)
-		if ok then
-			return cur
-		end
-	end
-	return nil
-end
-
---- Verify whether the live sandbox policy preserves a restricted originating read ceiling.
-local function preserves_read_ceiling(origin_sb, origin_perms, live_sb, cwd)
-	local has_restriction = false
-	local require_pinned = false
-	local allowed = nil
-	if type(origin_sb) == "table" then
-		if origin_sb.reads_pinned == true then
-			require_pinned = true
-		end
-		if origin_sb.restrict_read == true then
-			has_restriction = true
-			allowed = effective_read_roots(origin_sb, cwd) or {}
-		end
-	end
-	if type(origin_perms) == "table" then
-		if origin_perms.read == false then
-			has_restriction = true
-			allowed = {}
-		elseif type(origin_perms.read) == "table" then
-			has_restriction = true
-			if allowed == nil then
-				allowed = origin_perms.read
-			else
-				local narrowed = {}
-				for _, p in ipairs(allowed) do
-					if path_within(p, origin_perms.read, cwd) then
-						narrowed[#narrowed + 1] = p
-					end
-				end
-				for _, p in ipairs(origin_perms.read) do
-					if path_within(p, allowed, cwd) then
-						narrowed[#narrowed + 1] = p
-					end
-				end
-				allowed = narrowed
-			end
-		end
-	end
-	if not has_restriction and not require_pinned then
-		return true
-	end
-	if type(live_sb) ~= "table" then
-		return false
-	end
-	if require_pinned and live_sb.reads_pinned ~= true then
-		return false
-	end
-	if not has_restriction then
-		return true
-	end
-	if live_sb.restrict_read ~= true then
-		return false
-	end
-	local cur_roots = effective_read_roots(live_sb, cwd) or {}
-	return all_paths_within(cur_roots, allowed or {}, cwd)
-end
-
-local function project_value_safe(val)
-	if val == nil then
-		return nil
-	end
-	if mare and mare.projection and type(mare.projection.project) == "function" then
-		local ok, projected = pcall(mare.projection.project, val, { lossy = true })
-		if ok then
-			return projected
-		end
-		return "[workflow error suppressed: projection failed]"
-	end
-	return val
-end
-
-local function project_text_safe(val)
-	if val == nil then
-		return nil
-	end
-	local projected = project_value_safe(val)
-	if type(projected) == "string" then
-		return projected
-	end
-	local text = tostring(projected)
-	if projected ~= val and mare and mare.projection and type(mare.projection.project) == "function" then
-		return text
-	end
-	local re_projected = project_value_safe(text)
-	return type(re_projected) == "string" and re_projected or "[workflow error suppressed: projection failed]"
-end
-
-local function truncate_chars(text, max_chars)
-	if type(text) ~= "string" then
-		return "", 0
-	end
-	local len = utf8.len(text)
-	if len and len <= max_chars then
-		return text, 0
-	end
-	if not len and #text <= max_chars then
-		return text, 0
-	end
-	local cut = mare and mare.text and mare.text.cut and mare.text.cut(text, max_chars, { unit = "chars" })
-		or text:sub(1, max_chars)
-	local kept_len = utf8.len(cut) or #cut
-	local total_len = len or #text
-	return cut, math.max(0, total_len - kept_len)
-end
-
-local function first_nonempty_line(text)
-	if type(text) ~= "string" then
-		return nil
-	end
-	for line in text:gmatch("[^\r\n]+") do
-		local trimmed = line:match("^%s*(.-)%s*$")
-		if trimmed ~= "" then
-			return trimmed
-		end
-	end
-	return nil
-end
-
-local function is_abs_path(p)
-	if type(p) ~= "string" or p == "" then
-		return false
-	end
-	if p:sub(1, 1) == "/" then
-		return true
-	end
-	if p:match("^[%a]:[/\\]") or p:match("^[/\\][/\\]") then
-		return true
-	end
-	if p == "~" or p:match("^~[/\\]") then
-		return true
-	end
-	return false
-end
-
-local function normalize_lexical_join(base, rel)
-	local drive = base:match("^([%a]:)[/\\]") or ""
-	local rest = drive ~= "" and base:sub(#drive + 1) or base
-	local is_posix_abs = rest:sub(1, 1) == "/" or rest:sub(1, 1) == "\\"
-	local parts = {}
-	local function push_segments(s)
-		for seg in tostring(s):gmatch("[^/\\]+") do
-			if seg == ".." then
-				if #parts > 0 and parts[#parts] ~= ".." then
-					table.remove(parts)
-				elseif not is_posix_abs and drive == "" then
-					parts[#parts + 1] = ".."
-				end
-			elseif seg ~= "." and seg ~= "" then
-				parts[#parts + 1] = seg
-			end
-		end
-	end
-	push_segments(rest)
-	push_segments(rel)
-	local sep = base:find("\\", 1, true) and "\\" or "/"
-	local joined = table.concat(parts, sep)
-	if drive ~= "" then
-		return drive .. sep .. joined
-	end
-	if is_posix_abs then
-		return "/" .. joined
-	end
-	return joined
-end
-
-local function resolve_agent_cwd(raw_cwd, base_cwd)
-	if raw_cwd == nil then
-		return base_cwd, nil
-	end
-	if type(raw_cwd) ~= "string" or not raw_cwd:find("%S") then
-		return nil, "agent() opts.cwd must be a non-empty path"
-	end
-	if raw_cwd == "~" or raw_cwd:match("^~[/\\]") then
-		if mare and mare.fs and type(mare.fs.resolve) == "function" then
-			local ok, resolved = pcall(mare.fs.resolve, raw_cwd)
-			if ok and type(resolved) == "string" and resolved ~= "" then
-				return resolved, nil
-			end
-		end
-		return nil, ("agent() opts.cwd %q could not be resolved"):format(raw_cwd)
-	end
-	if is_abs_path(raw_cwd) then
-		if mare and mare.fs and type(mare.fs.resolve_path) == "function" then
-			local ok, rp = pcall(mare.fs.resolve_path, raw_cwd)
-			if ok and type(rp) == "table" and type(rp.logical) == "string" and rp.logical ~= "" then
-				return rp.logical, nil
-			end
-		end
-		return raw_cwd, nil
-	end
-	local base = type(base_cwd) == "string" and base_cwd:find("%S") and base_cwd or nil
-	if base and not is_abs_path(base) and mare and mare.fs and type(mare.fs.resolve) == "function" then
-		local ok_b, abs_base = pcall(mare.fs.resolve, base)
-		if ok_b and type(abs_base) == "string" and abs_base ~= "" then
-			base = abs_base
-		end
-	end
-	if not base or not is_abs_path(base) then
-		return nil, ("agent() opts.cwd %q is relative and cannot be resolved against workflow cwd"):format(raw_cwd)
-	end
-	if mare and mare.fs and type(mare.fs.resolve_path) == "function" then
-		local ok_rp, rp = pcall(mare.fs.resolve_path, raw_cwd, base)
-		if ok_rp and type(rp) == "table" and type(rp.logical) == "string" and rp.logical ~= "" then
-			return rp.logical, nil
-		end
-	end
-	return normalize_lexical_join(base, raw_cwd), nil
-end
-
-local function resolve_effective_stop_grace(cfg, exec_opts)
-	local raw_grace = math.max(1, math.floor(tonumber(cfg and cfg.stop_grace_ms) or 3000))
-	if exec_opts and exec_opts.background then
-		return raw_grace
-	end
-	local tools_cfg = mare and mare.o and mare.o.plugins and mare.o.plugins.tools
-	local core_grace = tonumber(exec_opts and exec_opts.core_cancel_grace_ms)
-		or (type(tools_cfg) == "table" and tonumber(tools_cfg.cancel_grace_ms))
-		or 2000
-	local fg_cap = math.max(50, math.min(1200, math.floor(core_grace * 0.5)))
-	return math.min(raw_grace, fg_cap)
-end
-
-local function task_terminal_status(status)
-	if status == "completed" or status == "failed" or status == "cancelled" or status == "interrupted" then
-		return status
-	end
-	if status == "stop_unconfirmed" then
-		return "interrupted"
-	end
-	return "failed"
-end
-
-local function extract_subagent_id(handle)
-	if type(handle) ~= "table" and type(handle) ~= "userdata" then
-		return nil
-	end
-	local fn = handle.subagent_id
-	if type(fn) == "function" then
-		local ok, sid = pcall(fn, handle)
-		if ok and type(sid) == "string" and sid ~= "" then
-			return sid
-		end
-	elseif type(fn) == "string" and fn ~= "" then
-		return fn
-	end
-	return nil
-end
-
-local MAX_RUN_LOGS = 500
-local MAX_LOG_CHARS = 4096
-
-local function make_semaphore(limit)
-	local active = 0
-	local unconfirmed = 0
-	local exhausted = false
-	local waiters = {}
-
-	local function wake_next()
-		while #waiters > 0 do
-			local entry = table.remove(waiters, 1)
-			if not entry.cancelled and entry.tx:send(true) then
-				return true
-			end
-		end
-		return false
-	end
-
-	local function acquire(cancel)
-		while active >= limit do
-			if exhausted then
-				return false, "exhausted"
-			end
-			if cancel and cancel:is_cancelled() then
-				return false
-			end
-			local tx, rx = mare.task.channel(1)
-			local entry = { tx = tx, cancelled = false, rejected = false }
-			waiters[#waiters + 1] = entry
-			local idx = mare.task.select(function()
-				rx:recv()
-				return true
-			end, function()
-				cancel:wait()
-				return false
-			end)
-			if exhausted or entry.rejected then
-				return false, "exhausted"
-			end
-			if idx == 2 or (cancel and cancel:is_cancelled()) then
-				entry.cancelled = true
-				for i = #waiters, 1, -1 do
-					if waiters[i] == entry then
-						table.remove(waiters, i)
-						break
-					end
-				end
-				if (idx == 1 or (rx.try_recv and rx:try_recv() ~= nil)) and active < limit then
-					wake_next()
-				end
-				return false
-			end
-		end
-		if exhausted then
-			return false, "exhausted"
-		end
-		active = active + 1
-		return true
-	end
-
-	local function release()
-		if active > 0 then
-			active = active - 1
-		end
-		if not exhausted and active < limit then
-			wake_next()
-		end
-	end
-
-	-- When a child times out without stop confirmation, it retains its occupied
-	-- semaphore slot permanently. Once all slots are occupied by unconfirmed
-	-- children, wake and reject all queued waiters instead of hanging forever.
-	local function mark_unconfirmed()
-		unconfirmed = unconfirmed + 1
-		if unconfirmed >= limit then
-			exhausted = true
-			while #waiters > 0 do
-				local entry = table.remove(waiters, 1)
-				if not entry.cancelled then
-					entry.rejected = true
-					entry.tx:send(true)
-				end
-			end
-		end
-	end
-
-	return { acquire = acquire, release = release, mark_unconfirmed = mark_unconfirmed }
-end
-
-local function make_job_buffer(max_bytes)
-	local chunks = {}
-	local total = 0
-	local dropped = 0
-	local read_pos = 0
-	local limit = max_bytes or (512 * 1024)
-
-	local function full_text()
-		return table.concat(chunks)
-	end
-
-	local function utf8_cut_bytes(text, bytes, keep)
-		if bytes <= 0 or text == "" then
-			return ""
-		end
-		if mare and mare.text and type(mare.text.cut) == "function" then
-			return mare.text.cut(text, bytes, { keep = keep, unit = "bytes" })
-		end
-		if #text <= bytes then
-			return text
-		end
-		if keep == "tail" then
-			return text:sub(#text - bytes + 1)
-		end
-		return text:sub(1, bytes)
-	end
-
-	local function utf8_next_char_start(text, idx)
-		local len = #text
-		while idx <= len do
-			local b = text:byte(idx)
-			if b < 0x80 or b >= 0xC0 then
-				return idx
-			end
-			idx = idx + 1
-		end
-		return len + 1
-	end
-
-	local function append(line)
-		local s = tostring(line)
-		if not s:match("\n$") then
-			s = s .. "\n"
-		end
-		chunks[#chunks + 1] = s
-		total = total + #s
-		local joined = full_text()
-		if #joined > limit then
-			local before_len = #joined
-			joined = utf8_cut_bytes(joined, limit, "tail")
-			dropped = dropped + (before_len - #joined)
-			chunks = { joined }
-		end
-	end
-
-	local function read_at(offset, opts)
-		local text = full_text()
-		local base = total - #text
-		local req = math.max(0, math.floor(tonumber(offset) or 0))
-		local dropped = base > req and (base - req) or 0
-		local start_abs = math.max(base, req)
-		local rel = utf8_next_char_start(text, start_abs - base + 1)
-		start_abs = base + rel - 1
-		local slice = rel <= #text and text:sub(rel) or ""
-		local cap = opts and tonumber(opts.max_bytes)
-		if cap ~= nil then
-			cap = math.max(0, math.floor(cap))
-			if cap == 0 then
-				slice = ""
-			elseif #slice > cap then
-				slice = utf8_cut_bytes(slice, cap, "head")
-			end
-		end
-		return {
-			text = slice,
-			next = start_abs + #slice,
-			dropped = dropped,
-		}
-	end
-
-	local function read_consuming(opts)
-		local r = read_at(read_pos, opts)
-		read_pos = r.next
-		return {
-			text = r.text,
-			dropped = r.dropped,
-			done = false,
-		}
-	end
-
-	local function tail(n)
-		local text = full_text()
-		local bytes = tonumber(n) or 4096
-		if #text <= bytes then
-			return text
-		end
-		return utf8_cut_bytes(text, bytes, "tail")
-	end
-
-	return {
-		append = append,
-		read_at = read_at,
-		read_consuming = read_consuming,
-		tail = tail,
-		stats = function()
-			return total, math.max(0, total - read_pos)
-		end,
-	}
-end
-
-local function parse_structured_output(res, compiled_schema, max_chars)
-	local value = nil
-	if type(res.text) == "string" and res.text ~= "" then
-		local ok, decoded = pcall(mare.json.decode_lossless, res.text)
-		if ok and type(decoded) == "table" then
-			value = decoded
-		end
-	end
-	if value == nil then
-		value = res.structured
-	end
-	if value == nil then
-		return nil, "subagent did not produce structured JSON matching schema"
-	end
-	local ok_val, err = schema.validate_value(compiled_schema, value)
-	if not ok_val then
-		return nil, "schema validation failed: " .. tostring(err)
-	end
-	if max_chars and max_chars > 0 and mare and mare.json and type(mare.json.encode) == "function" then
-		local ok_enc, encoded = pcall(mare.json.encode, value)
-		if ok_enc and type(encoded) == "string" then
-			local clen = utf8.len(encoded) or #encoded
-			if clen > max_chars then
-				return nil, ("structured output exceeds child_result_chars limit (%d > %d)"):format(clen, max_chars)
-			end
-		end
-	end
-	return value
-end
-
-local function classify_wait_outcome(wait_ok, res)
-	if not wait_ok then
-		local mare_lib = require("mare_lib")
-		local raw = mare_lib.error_message(res) or tostring(res)
-		local msg = vm.clean_error(raw)
-		if msg == "" then
-			msg = tostring(raw)
-		end
-		local explicit_code = nil
-		if type(res) == "table" then
-			local code = res.code
-			if code == nil or code == "" then
-				code = res.error_kind
-			end
-			if code ~= nil and code ~= "" then
-				explicit_code = code
-			end
-		end
-		local is_cancelled = explicit_code == "cancelled"
-			or explicit_code == "aborted"
-			or (explicit_code == nil and (msg == "cancelled" or msg == "aborted"))
-		local st = is_cancelled and "cancelled" or "failed"
-		return { ok = false, status = st, error = msg }
-	end
-	if type(res) ~= "table" then
-		return { ok = false, status = "failed", error = "unexpected subagent result" }
-	end
-	if res.error or res.ok == false then
-		local is_unconfirmed = res.stop_unconfirmed == true or res.status == "stop_unconfirmed"
-		local is_cancelled = res.error_kind == "cancelled"
-			or res.error_kind == "aborted"
-			or (res.error_kind == nil and res.status == "cancelled")
-		local st = is_unconfirmed and "stop_unconfirmed" or (is_cancelled and "cancelled" or "failed")
-		return {
-			ok = false,
-			status = st,
-			stop_unconfirmed = is_unconfirmed or nil,
-			error = tostring(require("mare_lib").error_message(res.error) or res.error or st),
-			usage = res.usage,
-		}
-	end
-	return {
-		ok = true,
-		status = "completed",
-		text = res.text or "",
-		structured = res.structured,
-		usage = res.usage,
-	}
-end
-
-local function default_spawn_runner(spawn_opts, opts)
-	local spawn_fn = mare and mare.subagent and mare.subagent.start
-	if type(spawn_fn) ~= "function" then
-		return { ok = false, status = "failed", error = "mare.subagent.start is unavailable" }
-	end
-	local ok, handle_or_err = pcall(spawn_fn, spawn_opts)
-	if not ok then
-		return { ok = false, status = "failed", error = tostring(handle_or_err) }
-	end
-	local handle = handle_or_err
-	local active = true
-	if opts.on_handle then
-		opts.on_handle(handle)
-	end
-
-	local ev_task = nil
-	if type(handle.next_event) == "function" and opts.on_event then
-		ev_task = mare.task.spawn(function()
-			while active do
-				local ok_ev, ev = pcall(handle.next_event, handle)
-				if not ok_ev or not ev then
-					break
-				end
-				opts.on_event(ev)
-			end
-		end)
-	end
-
-	local wait_settled = false
-	local wait_ok, res = nil, nil
-	local wait_task = mare.task.spawn(function()
-		local wok, wres = pcall(handle.wait, handle)
-		wait_ok, res = wok, wres
-		wait_settled = true
-	end)
-	local _spawn_tasks_guard <close> = setmetatable({}, {
-		__close = function()
-			active = false
-			if ev_task then
-				pcall(ev_task.abort, ev_task)
-			end
-			if wait_task and not wait_settled then
-				pcall(wait_task.abort, wait_task)
-			end
-		end,
-	})
-
-	local timeout_ms = opts.timeout_ms
-	local cancel = opts.cancel
-	local done
-
-	if timeout_ms and timeout_ms > 0 then
-		local finished, idx = mare.task.timeout(timeout_ms, function()
-			return mare.task.select(function()
-				wait_task:wait()
-				return true
-			end, function()
-				cancel:wait()
-				return false
-			end)
-		end)
-		if not finished then
-			done = "timed_out"
-		elseif idx == 2 then
-			done = "cancelled"
-		else
-			done = "settled"
-		end
-	else
-		local idx = mare.task.select(function()
-			wait_task:wait()
-			return true
-		end, function()
-			cancel:wait()
-			return false
-		end)
-		if idx == 2 then
-			done = "cancelled"
-		else
-			done = "settled"
-		end
-	end
-
-	local stop_unconfirmed = false
-	if done == "timed_out" or done == "cancelled" then
-		pcall(handle.cancel, handle)
-		if not wait_settled then
-			local rem_ms = opts.stop_grace_ms or 3000
-			if opts.get_stop_deadline then
-				rem_ms = math.max(0, math.floor(opts.get_stop_deadline() - mare.task.clock()))
-			end
-			if rem_ms > 0 then
-				mare.task.timeout(rem_ms, function()
-					pcall(wait_task.wait, wait_task)
-				end)
-			end
-		end
-		if not wait_settled then
-			stop_unconfirmed = true
-			pcall(wait_task.abort, wait_task)
-		end
-	end
-
-	active = false
-	if ev_task then
-		pcall(ev_task.abort, ev_task)
-	end
-
-	if stop_unconfirmed then
-		return {
-			ok = false,
-			status = "stop_unconfirmed",
-			stop_unconfirmed = true,
-			error = done == "timed_out" and ("subagent timed out and stop_unconfirmed after %dms"):format(timeout_ms)
-				or "stop_unconfirmed",
-		}
-	end
-	if done == "timed_out" then
-		return { ok = false, status = "failed", error = ("subagent timed out after %dms"):format(timeout_ms) }
-	end
-	local wait_outcome = wait_settled and classify_wait_outcome(wait_ok, res) or nil
-	if done == "settled" and wait_outcome then
-		return wait_outcome
-	end
-	if wait_outcome and wait_outcome.status == "failed" then
-		return wait_outcome
-	end
-	if done == "cancelled" or (cancel and cancel:is_cancelled()) then
-		return wait_outcome and wait_outcome.status == "cancelled" and wait_outcome
-			or { ok = false, status = "cancelled", error = "cancelled" }
-	end
-	return wait_outcome or { ok = false, status = "failed", error = "unexpected subagent result" }
-end
+local MAX_RUN_LOGS = runner.MAX_RUN_LOGS
+local MAX_LOG_CHARS = runner.MAX_LOG_CHARS
+local extract_subagent_id = runner.extract_subagent_id
+local make_semaphore = runner.make_semaphore
+local make_job_buffer = runner.make_job_buffer
+local parse_structured_output = runner.parse_structured_output
+local classify_wait_outcome = runner.classify_wait_outcome
+local default_spawn_runner = runner.default_spawn_runner
 
 function M.new(deps)
 	local ctx = deps.ctx
@@ -997,7 +192,7 @@ function M.new(deps)
 			or (type(tc_model) == "table" and tc_model or nil)
 
 		local cli_agent = nil
-		local cli_name = mare and mare.args and mare.args.agent or nil
+		local cli_name = mare.args.agent
 		if
 			type(cli_name) == "string"
 			and cli_name ~= ""
@@ -1349,10 +544,11 @@ function M.new(deps)
 				end
 			end
 			if norm_opts.schema ~= nil then
-				local ok_s, err_s = pcall(schema.validate_schema, norm_opts.schema)
+				local ok_s, compiled_or_err = pcall(schema.compile, norm_opts.schema)
 				if not ok_s then
-					return false, vm.clean_error(err_s)
+					return false, vm.clean_error(compiled_or_err)
 				end
+				norm_opts._compiled_schema = compiled_or_err
 			end
 		end
 		if total_agents >= (cfg.max_total_agents or 1000) then
@@ -1362,7 +558,7 @@ function M.new(deps)
 	end
 
 	local function validate_run_params(params)
-		if mare and mare.mode == "child" then
+		if mare.mode == "child" then
 			return "Error: workflow run failed: subagents cannot start nested workflows (depth limit 1)"
 		end
 		if type(params) ~= "table" then
@@ -1443,17 +639,15 @@ function M.new(deps)
 		end
 
 		local cancel_watch_stop = mare.task.token()
-		local cancel_watcher = nil
-		if mare and mare.task and type(mare.task.spawn) == "function" and type(mare.task.select) == "function" then
-			cancel_watcher = mare.task.spawn(function()
-				mare.task.select(function()
-					cancel:wait()
-					ensure_stop_deadline()
-				end, function()
-					cancel_watch_stop:wait()
-				end)
+		---@type mare.Task?
+		local cancel_watcher = mare.task.spawn(function()
+			mare.task.select(function()
+				cancel:wait()
+				ensure_stop_deadline()
+			end, function()
+				cancel_watch_stop:wait()
 			end)
-		end
+		end)
 		local function stop_cancel_watcher()
 			cancel_watch_stop:cancel()
 			if cancel_watcher then
@@ -1506,13 +700,6 @@ function M.new(deps)
 		local tool_ceiling = exec_opts.tool_ceiling or {}
 
 		local function track_spawned_write(fn)
-			if not (mare and mare.task and type(mare.task.spawn) == "function") then
-				local ok, err = pcall(fn)
-				if not ok and mare and type(mare.log) == "function" then
-					pcall(mare.log, "warn", "workflow write task failed: " .. tostring(err))
-				end
-				return nil
-			end
 			local wt
 			wt = mare.task.spawn(function()
 				local _done <close> = setmetatable({}, {
@@ -1523,7 +710,7 @@ function M.new(deps)
 					end,
 				})
 				local ok, err = pcall(fn)
-				if not ok and mare and type(mare.log) == "function" then
+				if not ok then
 					pcall(mare.log, "warn", "workflow write task failed: " .. tostring(err))
 				end
 			end)
@@ -1874,14 +1061,7 @@ function M.new(deps)
 				if agent_opts.cwd ~= nil and not resolved_cwd then
 					return { fatal = true, error = cwd_err }
 				end
-				if
-					not custom_runner
-					and agent_opts.cwd ~= nil
-					and type(resolved_cwd) == "string"
-					and mare
-					and mare.fs
-					and type(mare.fs.stat) == "function"
-				then
+				if not custom_runner and agent_opts.cwd ~= nil and type(resolved_cwd) == "string" then
 					local st = mare.fs.stat(resolved_cwd)
 					if not st or st.kind ~= "dir" then
 						return {
@@ -1961,7 +1141,7 @@ function M.new(deps)
 					write_pending = false,
 					start_write = nil,
 					orphaned = false,
-					schema = agent_opts.schema,
+					schema = agent_opts._compiled_schema or agent_opts.schema,
 				}
 				inflight_tasks[seq] = task_entry
 				local _agent_guard <close> = setmetatable({}, {
@@ -2062,13 +1242,7 @@ function M.new(deps)
 						return { ok = false, error = final_err or final_status }
 					end
 					local eff_sb = op.sandbox
-					if
-						type(eff_sb) == "table"
-						and mare
-						and mare.proc
-						and mare.proc.sandbox
-						and type(mare.proc.sandbox.intersect) == "function"
-					then
+					if type(eff_sb) == "table" then
 						local ok_int, intersected = pcall(mare.proc.sandbox.intersect, eff_sb, nil, child_cwd)
 						if ok_int and type(intersected) == "table" then
 							eff_sb = intersected
@@ -2465,15 +1639,12 @@ function M.new(deps)
 				ephemeral = origin_info.ephemeral == true,
 				owner = origin_owner,
 			}
-			local origin_exec = mare and mare.exec and type(mare.exec.current) == "function" and mare.exec.current()
-				or nil
+			local origin_exec = mare.exec.current()
 			local origin_sandbox = type(origin_exec) == "table" and origin_exec.sandbox
 			if origin_sandbox == nil and not (type(origin_exec) == "table" and origin_exec.unconfined == true) then
-				if mare and mare.proc and mare.proc.sandbox and type(mare.proc.sandbox.current) == "function" then
-					local ok_sb, cur_sb = pcall(mare.proc.sandbox.current)
-					if ok_sb then
-						origin_sandbox = cur_sb
-					end
+				local ok_sb, cur_sb = pcall(mare.proc.sandbox.current)
+				if ok_sb then
+					origin_sandbox = cur_sb
 				end
 			end
 			local origin_policy = {

@@ -123,7 +123,7 @@ return {
 				if (dirty or restored) and result.status ~= "disconnected" then
 					local save_ok, save_err =
 						pcall(runtime.save, runtime, lease, execution_id, args.questions, nil, true)
-					if not save_ok and mare and type(mare.log) == "function" then
+					if not save_ok then
 						mare.log("warn", tostring(save_err))
 					end
 				end

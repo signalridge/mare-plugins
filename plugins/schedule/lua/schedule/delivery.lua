@@ -422,9 +422,7 @@ return function(ctx, domain, engine, plan_mode_of)
 		set_cooldown(tasks, nil)
 		if summary then
 			mare.log("info", summary)
-			if mare and mare.ui and type(mare.ui.notify) == "function" then
-				mare.ui.notify(summary, "info")
-			end
+			mare.ui.notify(summary, "info")
 		end
 		resume()
 		if #tasks == 1 then

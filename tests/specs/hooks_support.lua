@@ -274,6 +274,9 @@ function H.make_fs_tree(files)
 		exists = function(p)
 			return files[p] ~= nil
 		end,
+		realpath = function(p)
+			return p
+		end,
 		stat = function(p)
 			p = norm(p)
 			if files[p] ~= nil then

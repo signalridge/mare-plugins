@@ -111,11 +111,7 @@ return function(ctx, service, secret_name, validate_secret_value, sync)
 			error(value, 0)
 		end
 		if value == nil then
-			local msg = "Secret is not configured in this profile"
-			if mare and type(mare.error) == "function" then
-				error(mare.error("secrets.not_configured", msg), 0)
-			end
-			error(msg, 0)
+			error(mare.error("secrets.not_configured", "Secret is not configured in this profile"), 0)
 		end
 		-- A new load is explicit replacement, never a hidden change to an approval.
 		return service.register(service, ctx, name, value)

@@ -63,13 +63,7 @@ return {
 				if not seen_warnings[warning] then
 					seen_warnings[warning] = true
 					mare.log("warn", warning)
-					if
-						notify_set
-						and notify_set[warning]
-						and mare.mode ~= "child"
-						and mare.ui
-						and type(mare.ui.notify) == "function"
-					then
+					if notify_set and notify_set[warning] and mare.mode ~= "child" then
 						pcall(mare.ui.notify, warning, "warning")
 					end
 				end

@@ -6,6 +6,7 @@ import {
   MARE_PANEL_VERSION,
   buildPanelEntryUrl,
   formatRelativeTimeMs,
+  mountMarePanel,
   mountPanel,
   type MarePanelContext,
   type PanelMountFn,
@@ -23,7 +24,6 @@ describe("@mare-web/panel-sdk and official web panels", () => {
   test("mountPanel completes mare.panel/1 handshake, theme updates, RPC calls, and clean dispose", async () => {
     const entryUrl = buildPanelEntryUrl(
       "https://localhost:4321/plugins/todo/index.html",
-      "0123456789abcdef0123456789abcdef",
       "https://localhost:4321",
     );
     const hash = new URL(entryUrl).hash;
@@ -336,7 +336,6 @@ describe("@mare-web/panel-sdk and official web panels", () => {
       const dom = installMockDom();
       const entryUrl = buildPanelEntryUrl(
         `https://localhost:4321/plugins/${c.plugin}/index.html`,
-        "0123456789abcdef0123456789abcdef",
         "https://localhost:4321",
       );
       const fakeLocation = { hash: new URL(entryUrl).hash, pathname: `/plugins/${c.plugin}/index.html`, search: "" };
@@ -582,10 +581,9 @@ describe("@mare-web/panel-sdk and official web panels", () => {
     }
   });
 
-  test("panel-sdk rejects pending calls cleanly when inbound RESULT or ERROR exceeds maxMessageBytes", async () => {
+  test("panel-sdk completes HELLO without nonce and settles large RESULT and ERROR frames cleanly", async () => {
     const entryUrl = buildPanelEntryUrl(
       "https://localhost:4321/plugins/todo/index.html",
-      "0123456789abcdef0123456789abcdef",
       "https://localhost:4321",
     );
     const fakeLocation = {
@@ -594,8 +592,10 @@ describe("@mare-web/panel-sdk and official web panels", () => {
       search: "",
     };
     let receivedPort: MessagePort | null = null;
+    let helloMessage: Record<string, unknown> | null = null;
     const fakeParentWindow = {
-      postMessage(_msg: unknown, _targetOrigin: string, transfer?: Transferable[]) {
+      postMessage(msg: unknown, _targetOrigin: string, transfer?: Transferable[]) {
+        helloMessage = msg as Record<string, unknown>;
         receivedPort = (transfer?.[0] as MessagePort) ?? null;
       },
     };
@@ -607,7 +607,7 @@ describe("@mare-web/panel-sdk and official web panels", () => {
     } as unknown as Window;
 
     let capturedCtx: MarePanelContext | null = null;
-    const mountPromise = mountPanel(
+    const mountPromise = mountMarePanel(
       async (ctx) => {
         capturedCtx = ctx;
       },
@@ -615,6 +615,8 @@ describe("@mare-web/panel-sdk and official web panels", () => {
     );
 
     await new Promise((r) => setTimeout(r, 10));
+    expect(helloMessage?.["type"]).toBe("HELLO");
+    expect(helloMessage?.["nonce"]).toBeUndefined();
     const port = receivedPort!;
     port.onmessage = (ev: MessageEvent) => {
       const msg = ev.data as { type: string; id?: string; method?: string };
@@ -655,7 +657,7 @@ describe("@mare-web/panel-sdk and official web panels", () => {
         scope: "session",
         plugin: "todo",
         panel_id: "checklist",
-        instance_id: "inst-oversize",
+        instance_id: "inst-large",
         mount_generation: "gen-1",
         session_id: "sess-1",
         session_epoch: "epoch-1",
@@ -666,23 +668,23 @@ describe("@mare-web/panel-sdk and official web panels", () => {
 
     const mounted = await mountPromise;
     try {
+      const res1 = (await capturedCtx!.call<{ blob: string }>("todo.snapshot", {})) as { blob: string };
+      expect(res1.blob.length).toBe(1024 * 1024 + 512);
+
       const rejectWithTimeout = async (promise: Promise<unknown>) => {
         return await Promise.race([
           promise.then(
             () => {
-              throw new Error("Expected oversized frame to reject");
+              throw new Error("Expected ERROR frame to reject");
             },
             (err) => err,
           ),
-          new Promise((_, rej) => setTimeout(() => rej(new Error("Timed out waiting for >1 MiB settlement")), 200)),
+          new Promise((_, rej) => setTimeout(() => rej(new Error("Timed out waiting for ERROR settlement")), 200)),
         ]);
       };
 
-      const err1 = (await rejectWithTimeout(capturedCtx!.call("todo.snapshot", {}))) as { code?: string };
-      expect(err1.code).toBe("response_too_large");
-
       const err2 = (await rejectWithTimeout(capturedCtx!.call("todo.snapshot", {}))) as { code?: string };
-      expect(err2.code).toBe("response_too_large");
+      expect(err2.code).toBe("huge_error");
 
       // Subsequent normal call must still resolve cleanly.
       const ok = await capturedCtx!.call<{ todos: unknown[] }>("todo.snapshot", {});
@@ -1436,7 +1438,6 @@ describe("@mare-web/panel-sdk and official web panels", () => {
   test("mountPanel settles cleanly without unhandledRejection when parentWindow.postMessage throws", async () => {
     const entryUrl = buildPanelEntryUrl(
       "https://localhost:4321/plugins/todo/index.html",
-      "0123456789abcdef0123456789abcdef",
       "https://localhost:4321",
     );
     const fakeLocation = {

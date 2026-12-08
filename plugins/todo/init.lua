@@ -344,13 +344,7 @@ return {
 				if type(s) ~= "string" then
 					return s, false
 				end
-				if type(lib.truncate_utf8) == "function" then
-					return lib.truncate_utf8(s, { max_bytes = max_bytes, keep = "head" })
-				end
-				if #s <= max_bytes then
-					return s, false
-				end
-				return s:sub(1, max_bytes), true
+				return lib.truncate_utf8(s, { max_bytes = max_bytes, keep = "head" })
 			end
 
 			local explanation = state.explanation

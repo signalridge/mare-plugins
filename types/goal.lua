@@ -59,15 +59,19 @@ function Goals:edit(ref, objective, token_budget, max_goal_rounds) end
 ---@async
 ---@param ref mare.GoalRef
 ---@return mare.GoalView Raises structured error (`goals.stale_ref`, `goals.goal_fault`, `goals.goal_unavailable`).
+--- Host pause cancels only this goal's owned turn and retains the canonical inbox.
 function Goals:pause(ref) end
 ---@async
 ---@param ref mare.GoalRef
 ---@return mare.GoalView Raises structured error (`goals.stale_ref`, `goals.goal_fault`, `goals.goal_unavailable`).
+--- Resource checks precede foreground delivery. A foreground/pending result leaves
+--- the goal's phase unchanged; pending retries after the exact current run settles.
 function Goals:resume(ref) end
 ---@async
 ---@param ref mare.GoalRef
 ---@return mare.GoalView Raises structured error (`goals.stale_ref`, `goals.goal_fault`, `goals.goal_unavailable`).
 function Goals:clear(ref) end
+
 ---@async
 ---@param ref mare.GoalRef
 ---@return mare.GoalView Raises structured error (`goals.invalid_goal`, `goals.stale_ref`, `goals.goal_fault`, `goals.goal_unavailable`).
@@ -77,6 +81,9 @@ function Goals:complete(ref) end
 ---@param reason {code:string,message:string}
 ---@return mare.GoalView Raises structured error (`goals.invalid_goal`, `goals.stale_ref`, `goals.goal_fault`, `goals.goal_unavailable`).
 function Goals:block(ref, reason) end
+
+--- Explicit operator replacement, not model create: validates first, then writes a
+--- clear tombstone and fresh snapshot serially. A failed second ACK leaves the clear.
 ---@async
 ---@param ref mare.GoalRef
 ---@param objective string

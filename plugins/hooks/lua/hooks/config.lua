@@ -25,10 +25,7 @@ local function is_too_large_error(err, kind)
 end
 
 local function read_bounded_config(path)
-	if mare.fs and type(mare.fs.read) == "function" then
-		return pcall(mare.fs.read, path, { max_bytes = MAX_CONFIG_BYTES })
-	end
-	return false, "mare.fs.read unavailable"
+	return pcall(mare.fs.read, path, { max_bytes = MAX_CONFIG_BYTES })
 end
 local ALLOWED_EVENTS = {}
 for _, ev in ipairs(EVENTS) do
@@ -218,24 +215,16 @@ local function normalize_discover(discover)
 end
 
 local function resolve_home()
-	if type(mare.env) == "table" and type(mare.env.home) == "string" and mare.env.home ~= "" then
+	if type(mare.env.home) == "string" and mare.env.home ~= "" then
 		return mare.env.home
 	end
-	if
-		type(mare.env) == "function"
-		or (type(mare.env) == "table" and getmetatable(mare.env) and getmetatable(mare.env).__call)
-	then
-		return mare.env("HOME")
-	end
-	return nil
+	return mare.env("HOME")
 end
 
 local function workspace_roots()
-	if mare.workspace and type(mare.workspace.dirs) == "function" then
-		local ok, dirs = pcall(mare.workspace.dirs)
-		if ok and type(dirs) == "table" and #dirs > 0 then
-			return dirs
-		end
+	local ok, dirs = pcall(mare.workspace.dirs)
+	if ok and type(dirs) == "table" and #dirs > 0 then
+		return dirs
 	end
 	return mare.cwd and { mare.cwd } or {}
 end
@@ -244,11 +233,9 @@ local function canonical_path(path)
 	if not path or path == "" then
 		return ""
 	end
-	if mare.fs and type(mare.fs.realpath) == "function" then
-		local ok, real = pcall(mare.fs.realpath, path)
-		if ok and type(real) == "string" and real ~= "" then
-			return real
-		end
+	local ok, real = pcall(mare.fs.realpath, path)
+	if ok and type(real) == "string" and real ~= "" then
+		return real
 	end
 	return path
 end
@@ -260,12 +247,12 @@ local function discover_sources(opts, warnings, is_trusted)
 			return
 		end
 		if meta.project and not is_trusted then
-			if mare.fs and type(mare.fs.exists) == "function" and mare.fs.exists(path) then
+			if mare.fs.exists(path) then
 				warnings[#warnings + 1] = "skipping untrusted project hooks: " .. path
 			end
 			return
 		end
-		if mare.fs and type(mare.fs.exists) == "function" and not mare.fs.exists(path) then
+		if not mare.fs.exists(path) then
 			return
 		end
 		local key = canonical_path(path)
@@ -312,7 +299,7 @@ local function discover_sources(opts, warnings, is_trusted)
 	local home = resolve_home()
 	local workspaces = workspace_roots()
 	if opts.mare then
-		if opts.user and mare.paths and type(mare.paths.config) == "string" then
+		if opts.user and type(mare.paths.config) == "string" then
 			try_load(mare.paths.config .. "/hooks.json", { default_dialect = "mare" })
 		end
 		if opts.project then
@@ -321,7 +308,7 @@ local function discover_sources(opts, warnings, is_trusted)
 			end
 		end
 	end
-	if opts.packages and not mare.no_user_plugins and mare.plugins and type(mare.plugins.dirs) == "function" then
+	if opts.packages and not mare.no_user_plugins then
 		local ok, pkg_dirs = pcall(mare.plugins.dirs)
 		if ok and type(pkg_dirs) == "table" then
 			for _, pkg in ipairs(pkg_dirs) do

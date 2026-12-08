@@ -1,10 +1,8 @@
 import {
   DEFAULT_HANDSHAKE_TIMEOUT_MS,
-  DEFAULT_MAX_MESSAGE_BYTES,
   MARE_PANEL_PROTOCOL,
   MARE_PANEL_VERSION,
   PanelSdkError,
-  estimateMessageBytes,
   extractAndClearPanelBootstrap,
   isPanelProtocolEnvelope,
   isPlainObject,
@@ -22,7 +20,6 @@ export type PanelMountFn = (ctx: MarePanelContext) => PanelCleanup | void | Prom
 export interface PanelClientOptions {
   parentOrigin?: string;
   handshakeTimeoutMs?: number;
-  maxMessageBytes?: number;
   windowObj?: Window;
   parentWindow?: Pick<Window, "postMessage">;
   onThemeChange?: (theme: SanitizedThemeSnapshot) => void;
@@ -50,10 +47,10 @@ export interface MountedMarePanel {
 
 /**
  * Connect an isolated iframe panel to its parent `PanelHost` over `mare.panel/1`.
- * Extracts and immediately strips the 128-bit CSPRNG fragment nonce, opens a `MessageChannel`,
+ * Extracts and immediately strips bootstrap URL fragment params, opens a `MessageChannel`,
  * posts a single `HELLO` with `port2` to `exactParentOrigin`, and waits for `INIT`.
  */
-export async function connectPanelClient(
+async function connectPanelClient(
   options?: PanelClientOptions,
   internalHooks?: { onHostDispose?: () => void },
 ): Promise<PanelClientConnection> {
@@ -68,7 +65,6 @@ export async function connectPanelClient(
     options?.parentOrigin ?? bootstrap.parentOrigin ?? "",
   );
   const handshakeTimeoutMs = Math.max(1, options?.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS);
-  const maxMessageBytes = Math.max(256, options?.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES);
 
   const ChannelCtor =
     (win as Window & { MessageChannel?: typeof MessageChannel }).MessageChannel ?? MessageChannel;
@@ -102,6 +98,7 @@ export async function connectPanelClient(
     resolveInit = resolve;
     rejectInit = reject;
   });
+  // Prevent unhandled rejections if disposed or rejected before callers await initPromise.
   initPromise.catch(() => {});
 
   const finalizeDispose = (sendAck: boolean, beforeAck?: () => void): void => {
@@ -159,38 +156,6 @@ export async function connectPanelClient(
     }
 
     if (disposed) {
-      return;
-    }
-
-    const settleOversizedOrUnmeasurable = (code: string, message: string): void => {
-      if ((data.type === "RESULT" || data.type === "ERROR") && typeof data.id === "string") {
-        const entry = pending.get(data.id);
-        if (entry) {
-          pending.delete(data.id);
-          entry.cleanupAbort?.();
-          entry.reject(new PanelSdkError(code, message));
-        }
-        return;
-      }
-      if (data.type === "INIT" && !initReceived) {
-        rejectInit(new PanelSdkError(code, message));
-        finalizeDispose(false);
-      }
-    };
-
-    try {
-      if (estimateMessageBytes(data) > maxMessageBytes) {
-        settleOversizedOrUnmeasurable(
-          "response_too_large",
-          "Inbound panel message exceeds message size limit",
-        );
-        return;
-      }
-    } catch (err) {
-      settleOversizedOrUnmeasurable(
-        "invalid_message",
-        err instanceof Error ? err.message : "Inbound panel message could not be measured",
-      );
       return;
     }
 
@@ -274,7 +239,6 @@ export async function connectPanelClient(
         protocol: MARE_PANEL_PROTOCOL,
         v: MARE_PANEL_VERSION,
         type: "HELLO",
-        nonce: bootstrap.nonce,
       },
       exactParentOrigin,
       [channel.port2],
@@ -337,11 +301,6 @@ export async function connectPanelClient(
         method,
         ...(params !== undefined ? { params } : {}),
       };
-      if (estimateMessageBytes(payload) > maxMessageBytes) {
-        return Promise.reject(
-          new PanelSdkError("request_too_large", "Panel call payload exceeds message size limit"),
-        );
-      }
 
       return new Promise<T>((resolve, reject) => {
         let cleanupAbort: (() => void) | undefined;

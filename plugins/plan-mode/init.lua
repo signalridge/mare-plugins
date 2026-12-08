@@ -184,15 +184,12 @@ return {
 				return
 			end
 			notified_fault_key = key
-			if mare and mare.ui and type(mare.ui.notify) == "function" then
-				local gate_desc = view_writes_blocked(view) and "writes blocked; /plan off to recover"
-					or "writes unblocked"
-				pcall(
-					mare.ui.notify,
-					("Plan mode history fault (%s): %s"):format(gate_desc, tostring(view.fault)),
-					"warning"
-				)
-			end
+			local gate_desc = view_writes_blocked(view) and "writes blocked; /plan off to recover" or "writes unblocked"
+			pcall(
+				mare.ui.notify,
+				("Plan mode history fault (%s): %s"):format(gate_desc, tostring(view.fault)),
+				"warning"
+			)
 		end
 		local function changed(reason)
 			if reason == "waiting" then

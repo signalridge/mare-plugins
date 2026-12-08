@@ -341,10 +341,7 @@ return {
 			local code = default_code or "schedule_unavailable"
 			local lower = msg:lower()
 			if raw_code == "cancelled" then
-				if mare and type(mare.error) == "function" then
-					error(mare.error("cancelled", msg), 0)
-				end
-				error(msg, 0)
+				error(mare.error("cancelled", msg), 0)
 			end
 			if
 				raw_code == "invalid_selector"
@@ -377,10 +374,7 @@ return {
 				code = (raw_code == "unknown action" or lower:find("unknown action", 1, true)) and "invalid_schedule"
 					or "not_found"
 			end
-			if mare and type(mare.error) == "function" then
-				error(mare.error("schedule." .. code, msg), 0)
-			end
-			error(msg, 0)
+			error(mare.error("schedule." .. code, msg), 0)
 		end
 		local function wrap_service(fn, default_code)
 			return function(...)
@@ -411,7 +405,7 @@ return {
 			end
 		end
 		local function normalize_null(v)
-			if mare and mare.json and v == mare.json.null then
+			if v == mare.json.null then
 				return nil
 			end
 			return v
@@ -420,7 +414,7 @@ return {
 			if type(durable) ~= "table" or type(durable.items) ~= "table" then
 				return durable
 			end
-			local projected = mare and mare.json and mare.json.array and mare.json.array({}) or {}
+			local projected = mare.json.array({})
 			for _, item in ipairs(durable.items) do
 				local summary_item = {}
 				for k, v in pairs(item) do
@@ -462,33 +456,16 @@ return {
 			run = wrap_service(domain.run, "schedule_unavailable"),
 			delivery_limits = domain.delivery_limits,
 			snapshot = function()
-				local PANEL_MAX_PAYLOAD_BYTES = 512 * 1024
+				local budget = require("schedule.payload_budget")
+				local PANEL_MAX_PAYLOAD_BYTES = budget.MAX_BYTES
 				local PANEL_MAX_PROMPT_BYTES = 4096
-				local lib = require("mare_lib")
-				local function encoded_size(val)
-					local ok_enc, encoded = pcall(mare.json.encode_strict, val)
-					if ok_enc and type(encoded) == "string" then
-						return #encoded
-					end
-					return PANEL_MAX_PAYLOAD_BYTES + 1
-				end
-				local function clip_str(s, max_bytes)
-					if type(s) ~= "string" then
-						return s, false
-					end
-					if type(lib.truncate_utf8) == "function" then
-						return lib.truncate_utf8(s, { max_bytes = max_bytes, keep = "head" })
-					end
-					if #s <= max_bytes then
-						return s, false
-					end
-					return s:sub(1, max_bytes), true
-				end
+				local encoded_size = budget.encoded_size
+				local clip_str = budget.clip_str
 
 				local loop_tasks = scheduler.list()
 				local durable = summarize_durable_items(list_durable_wrapped(nil, nil, { limit = 200, offset = 0 }))
 				local limits = domain.delivery_limits()
-				local now_ms = mare and mare.task and mare.task.now and math.floor(mare.task.now()) or 0
+				local now_ms = math.floor(mare.task.now())
 				local durable_total = type(durable.total) == "number" and durable.total or #durable.items
 				local loop_total = #loop_tasks
 				local durable_truncated = durable_total > #durable.items

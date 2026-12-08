@@ -395,7 +395,7 @@ return {
 		end
 		function service.list()
 			sync()
-			local out = (mare and mare.json and mare.json.array) and mare.json.array({}) or {}
+			local out = mare.json.array({})
 			for name, lease in pairs(entries) do
 				out[#out + 1] = { name = name, reference = lease.reference }
 			end
@@ -451,16 +451,7 @@ return {
 					for i, item in ipairs(items) do
 						projected[i] = mare.projection.project(item)
 					end
-					if
-						mare.mode ~= "rpc"
-						and mare.mode ~= "acp"
-						and type(mare.ui.connected) == "function"
-						and mare.ui.connected()
-						and type(mare.ui.overlay) == "function"
-						and type(mare.ui.Lines) == "function"
-						and type(mare.ui.Paragraph) == "function"
-						and type(mare.ui.Gap) == "function"
-					then
+					if mare.mode ~= "rpc" and mare.mode ~= "acp" and mare.ui.connected() then
 						local nodes = { mare.ui.Paragraph(overlay_header), mare.ui.Gap(1) }
 						if #projected == 0 then
 							nodes[#nodes + 1] = mare.ui.Paragraph(empty_text)
@@ -490,10 +481,8 @@ return {
 						return
 					end
 					local owner_id, owner_gen = session_id, generation
-					local cancel_token = mare.task and type(mare.task.token) == "function" and mare.task.token() or nil
-					if cancel_token then
-						active_tokens[cancel_token] = true
-					end
+					local cancel_token = mare.task.token()
+					active_tokens[cancel_token] = true
 					local value = mare.ui.input({
 						title = (action == "save" and "Save secret " or "Register secret ")
 							.. valid_name

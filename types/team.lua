@@ -44,7 +44,7 @@
 
 ---@class mare.TeamSnapshot
 ---@field tasks mare.TeamTask[]
----@field counts {total: integer, pending: integer, ready: integer, blocked: integer, in_progress: integer, completed: integer, cancelled: integer}
+---@field counts {total: integer, pending: integer, ready: integer, blocked: integer, in_progress: integer, active?: integer, stale?: integer, completed: integer, cancelled: integer}
 
 ---@class mare.TeamBoardSnapshot: mare.TeamSnapshot
 ---@field members mare.TeamMemberSummary[]

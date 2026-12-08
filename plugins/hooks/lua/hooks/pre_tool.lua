@@ -59,8 +59,7 @@ return function(ctx, run, register, turn)
 			if not capped then
 				return { decision = "deny", reason = err, abort = vote.abort }
 			end
-			local id = mare.crypto and type(mare.crypto.random_hex) == "function" and mare.crypto.random_hex(12)
-				or string.format("%s:%d", tostring(call.id or "tool"), #items + 1)
+			local id = mare.crypto.random_hex(12)
 			items[#items + 1] = {
 				id = id,
 				tool_name = call.name,

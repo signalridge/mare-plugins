@@ -14,8 +14,8 @@ local ASYNC_DISPATCHER_REAP_MS = 100
 return function(ctx, commands, turn, state)
 	local active_runs, recent_runs, replayed_runs = {}, {}, {}
 	local next_run_id, working_owned = 0, false
-	local lifetime = mare.task and type(mare.task.token) == "function" and mare.task.token() or nil
-	local session_token = lifetime and lifetime:child() or nil
+	local lifetime = mare.task.token()
+	local session_token = lifetime:child()
 	local current_session_key
 	local disposed = false
 	local async_running = 0
@@ -47,20 +47,15 @@ return function(ctx, commands, turn, state)
 	index_commands()
 
 	local function now_ms()
-		if mare.task and type(mare.task.now) == "function" then
-			return mare.task.now()
-		end
-		return nil
+		return mare.task.now()
 	end
 
 	local function ui_connected()
-		return mare.ui and type(mare.ui.connected) == "function" and mare.ui.connected()
+		return mare.ui.connected()
 	end
 
 	local function ui_notify(text, level)
-		if mare.ui and type(mare.ui.notify) == "function" then
-			pcall(mare.ui.notify, text, level or "warning")
-		end
+		pcall(mare.ui.notify, text, level or "warning")
 	end
 
 	local function owner_key(id, gen, token)
@@ -89,7 +84,7 @@ return function(ctx, commands, turn, state)
 	end
 
 	local function refresh_working()
-		if not (ui_connected() and type(mare.ui.working) == "function") then
+		if not ui_connected() then
 			return
 		end
 		local active_msg
@@ -166,7 +161,7 @@ return function(ctx, commands, turn, state)
 	end
 
 	local function copy_array(list)
-		local out = mare.json and type(mare.json.array) == "function" and mare.json.array({}) or {}
+		local out = mare.json.array({})
 		for i, item in ipairs(list) do
 			out[i] = table.copy(item)
 		end
@@ -176,7 +171,7 @@ return function(ctx, commands, turn, state)
 	if ctx.agent and require("mare_lib").callable(ctx.agent.register_activity) then
 		ctx.agent:register_activity("hooks", function()
 			rotate_session_token()
-			local active = mare.json and type(mare.json.array) == "function" and mare.json.array({}) or {}
+			local active = mare.json.array({})
 			for _, item in pairs(active_runs) do
 				active[#active + 1] = {
 					id = item.id,
@@ -297,27 +292,15 @@ return function(ctx, commands, turn, state)
 					end
 				end
 				if any_worker_done then
-					if mare.task and type(mare.task.sleep) == "function" then
-						mare.task.sleep(1)
-					elseif mare.task and type(mare.task.yield) == "function" then
-						mare.task.yield()
-					else
-						return
-					end
+					mare.task.sleep(1)
 				elseif not allow_task_wait_once and drain_rx and type(drain_rx.recv) == "function" then
 					drain_rx:recv()
-				elseif mare.task and type(mare.task.sleep) == "function" then
-					mare.task.sleep(5)
 				else
-					return
+					mare.task.sleep(5)
 				end
 			end
 		end
-		if mare.task and type(mare.task.timeout) == "function" then
-			pcall(mare.task.timeout, timeout_ms, wait_all)
-		elseif allow_unbounded then
-			wait_all()
-		end
+		pcall(mare.task.timeout, timeout_ms, wait_all)
 	end
 
 	local function cleanup_async_tasks(wait_drain)
@@ -333,7 +316,7 @@ return function(ctx, commands, turn, state)
 		for task, job in pairs(async_tasks) do
 			pending[#pending + 1] = { task = task, job = type(job) == "table" and job or nil }
 		end
-		if wait_drain and #pending > 0 and mare.task and type(mare.task.channel) == "function" then
+		if wait_drain and #pending > 0 then
 			drain_tx, drain_rx = mare.task.channel()
 		end
 		if wait_drain and #pending > 0 then
@@ -379,7 +362,7 @@ return function(ctx, commands, turn, state)
 			dispatcher_task = nil
 		end
 		active_runs = {}
-		if working_owned and ui_connected() and type(mare.ui.working) == "function" then
+		if working_owned and ui_connected() then
 			working_owned = false
 			pcall(mare.ui.working, nil)
 		end
@@ -699,19 +682,17 @@ return function(ctx, commands, turn, state)
 			return
 		end
 		async_initialized = true
-		if mare.task and type(mare.task.spawn) == "function" and type(mare.task.channel) == "function" then
-			async_tx, async_rx = mare.task.channel()
-			dispatcher_task = mare.task.spawn(function()
-				while not disposed do
-					local msg = async_rx:recv()
-					dispatcher_woken = false
-					if msg == nil or msg == false or disposed then
-						break
-					end
-					pump_async()
+		async_tx, async_rx = mare.task.channel()
+		dispatcher_task = mare.task.spawn(function()
+			while not disposed do
+				local msg = async_rx:recv()
+				dispatcher_woken = false
+				if msg == nil or msg == false or disposed then
+					break
 				end
-			end)
-		end
+				pump_async()
+			end
+		end)
 	end
 
 	local function sync_commands()
@@ -773,9 +754,14 @@ return function(ctx, commands, turn, state)
 
 		for _, command in ipairs(async_commands) do
 			local owner_id, owner_gen, owner_token = session_owner(ctx)
-			if not (mare.task and type(mare.task.spawn) == "function") then
-				local reason = "async hook requires mare.task.spawn"
+			local trusted, trust_err, expected_hash = true, nil, nil
+			if state then
+				trusted, trust_err, expected_hash = state.ensure_trusted(command)
+			end
+			if not trusted then
+				local reason = tostring(trust_err or "hook handler requires trust confirmation")
 				mare.log("warn", command.label .. ": " .. reason)
+				ui_notify(command.label .. ": " .. reason, "warning")
 				record_audit(
 					command,
 					event,
@@ -786,13 +772,24 @@ return function(ctx, commands, turn, state)
 					owner_gen,
 					owner_token
 				)
-			else
-				local trusted, trust_err, expected_hash = true, nil, nil
-				if state then
-					trusted, trust_err, expected_hash = state.ensure_trusted(command)
+			elseif same_owner(owner_id, owner_gen, owner_token) then
+				if not expected_hash and state and state.current_hash then
+					expected_hash = state.current_hash(command)
 				end
-				if not trusted then
-					local reason = tostring(trust_err or "hook handler requires trust confirmation")
+				local payload, env = build_invocation(command, event, fields)
+				local queued_ok, queue_err = schedule_async({
+					command = command,
+					event = event,
+					payload = payload,
+					env = env,
+					expected_hash = expected_hash,
+					owner_id = owner_id,
+					owner_gen = owner_gen,
+					owner_token = owner_token,
+					cancel_token = session_token or lifetime,
+				})
+				if not queued_ok then
+					local reason = tostring(queue_err or "async hook queue limit exceeded")
 					mare.log("warn", command.label .. ": " .. reason)
 					ui_notify(command.label .. ": " .. reason, "warning")
 					record_audit(
@@ -805,37 +802,6 @@ return function(ctx, commands, turn, state)
 						owner_gen,
 						owner_token
 					)
-				elseif same_owner(owner_id, owner_gen, owner_token) then
-					if not expected_hash and state and state.current_hash then
-						expected_hash = state.current_hash(command)
-					end
-					local payload, env = build_invocation(command, event, fields)
-					local queued_ok, queue_err = schedule_async({
-						command = command,
-						event = event,
-						payload = payload,
-						env = env,
-						expected_hash = expected_hash,
-						owner_id = owner_id,
-						owner_gen = owner_gen,
-						owner_token = owner_token,
-						cancel_token = session_token or lifetime,
-					})
-					if not queued_ok then
-						local reason = tostring(queue_err or "async hook queue limit exceeded")
-						mare.log("warn", command.label .. ": " .. reason)
-						ui_notify(command.label .. ": " .. reason, "warning")
-						record_audit(
-							command,
-							event,
-							{ decision = "allow", reason = reason, failed = true },
-							now_ms(),
-							now_ms(),
-							owner_id,
-							owner_gen,
-							owner_token
-						)
-					end
 				end
 			end
 		end
@@ -891,7 +857,7 @@ return function(ctx, commands, turn, state)
 		end
 
 		local votes = {}
-		if #sync_commands > 1 and mare.task and type(mare.task.spawn) == "function" then
+		if #sync_commands > 1 then
 			local tasks = {}
 			for i, command in ipairs(sync_commands) do
 				tasks[i] = mare.task.spawn(function()

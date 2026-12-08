@@ -253,22 +253,7 @@ function M.create(ctx, svc)
 	end
 
 	local function bounded_run_id_base(raw_id)
-		local hash16 = nil
-		if mare and mare.crypto and type(mare.crypto.sha256) == "function" then
-			local ok, digest = pcall(mare.crypto.sha256, raw_id)
-			if ok and type(digest) == "string" and #digest >= 16 then
-				hash16 = digest:sub(1, 16)
-			end
-		end
-		if not hash16 then
-			local h1, h2 = 2166136261, 0x9e3779b9
-			for i = 1, #raw_id do
-				local b = string.byte(raw_id, i)
-				h1 = ((h1 ~ b) * 16777619) & 0xffffffff
-				h2 = ((h2 * 131) + b + i) & 0xffffffff
-			end
-			hash16 = string.format("%08x%08x", h1, h2)
-		end
+		local hash16 = mare.crypto.sha256(raw_id):sub(1, 16)
 		return clip_utf8_bytes(raw_id, 56) .. "#" .. hash16
 	end
 
@@ -335,9 +320,7 @@ function M.create(ctx, svc)
 		if svc.session then
 			local runs, err = records.reconstruct(svc.session)
 			if not runs then
-				if mare and type(mare.log) == "function" then
-					pcall(mare.log, "warn", "workflow history restore failed: " .. tostring(err))
-				end
+				pcall(mare.log, "warn", "workflow history restore failed: " .. tostring(err))
 				if not same_session then
 					history = {}
 					by_id = {}
@@ -371,10 +354,7 @@ function M.create(ctx, svc)
 	end
 
 	local function json_array(t)
-		if mare and mare.json and type(mare.json.array) == "function" then
-			return mare.json.array(t or {})
-		end
-		return t or {}
+		return mare.json.array(t or {})
 	end
 
 	local MAX_SNAPSHOT_RUNS = 20
@@ -386,36 +366,12 @@ function M.create(ctx, svc)
 	local MAX_INSPECT_AGENTS_PER_RUN = 500
 	local MAX_AGENT_TEXT_BYTES = 2048
 
-	local function estimate_size(val, seen)
-		local t = type(val)
-		if t == "string" then
-			return #val + 2
-		elseif t == "number" or t == "boolean" then
-			return 8
-		elseif t ~= "table" then
-			return 4
-		end
-		seen = seen or {}
-		if seen[val] then
-			return 4
-		end
-		seen[val] = true
-		local total = 2
-		for k, v in pairs(val) do
-			total = total + #tostring(k) + 4 + estimate_size(v, seen)
-		end
-		return total
-	end
-
 	local function encoded_size(val)
-		if mare and mare.json and type(mare.json.encode_strict) == "function" then
-			local ok, encoded = pcall(mare.json.encode_strict, val)
-			if ok and type(encoded) == "string" then
-				return #encoded
-			end
-			return MAX_PAYLOAD_BYTES + 1
+		local ok, encoded = pcall(mare.json.encode_strict, val)
+		if ok and type(encoded) == "string" then
+			return #encoded
 		end
-		return estimate_size(val)
+		return MAX_PAYLOAD_BYTES + 1
 	end
 
 	local function copy_usage(u)
@@ -616,11 +572,9 @@ function M.create(ctx, svc)
 			else
 				local sc = tonumber(run.started_clock)
 				if sc and sc == sc and sc ~= math.huge and sc ~= -math.huge then
-					if mare and mare.task and type(mare.task.clock) == "function" then
-						local now_c = tonumber(mare.task.clock())
-						if now_c and now_c == now_c and now_c ~= math.huge and now_c ~= -math.huge then
-							duration_ms = finite_num(math.max(0, math.floor(now_c - sc)))
-						end
+					local now_c = tonumber(mare.task.clock())
+					if now_c and now_c == now_c and now_c ~= math.huge and now_c ~= -math.huge then
+						duration_ms = finite_num(math.max(0, math.floor(now_c - sc)))
 					end
 				end
 			end

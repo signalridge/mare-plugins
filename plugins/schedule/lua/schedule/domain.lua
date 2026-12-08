@@ -72,7 +72,7 @@ return function(ctx, cfg)
 	end
 
 	local function normalize_null(v)
-		if mare and mare.json and v == mare.json.null then
+		if v == mare.json.null then
 			return nil
 		end
 		return v
@@ -302,27 +302,10 @@ return function(ctx, cfg)
 				return V.fail("delivery_cursor_not_found", "Unknown saved receipt cursor")
 			end
 		end
-		local HISTORY_MAX_PAYLOAD_BYTES = 512 * 1024
-		local function encode_history_bytes(payload)
-			local ok_enc, encoded = pcall(mare.json.encode_strict, payload)
-			if ok_enc and type(encoded) == "string" then
-				return #encoded
-			end
-			return HISTORY_MAX_PAYLOAD_BYTES + 1
-		end
-		local function clip_field(s, max_bytes)
-			if type(s) ~= "string" then
-				return s, false
-			end
-			local lib = require("mare_lib")
-			if type(lib.truncate_utf8) == "function" then
-				return lib.truncate_utf8(s, { max_bytes = max_bytes, keep = "head" })
-			end
-			if #s <= max_bytes then
-				return s, false
-			end
-			return s:sub(1, max_bytes), true
-		end
+		local payload_budget = require("schedule.payload_budget")
+		local HISTORY_MAX_PAYLOAD_BYTES = payload_budget.MAX_BYTES
+		local encode_history_bytes = payload_budget.encoded_size
+		local clip_field = payload_budget.clip_str
 		local function shrink_oversized_record(rec, build_payload)
 			for _, field in ipairs({ "prompt", "reason", "error" }) do
 				if

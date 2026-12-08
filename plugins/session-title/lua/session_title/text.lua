@@ -35,7 +35,7 @@ local function unwrap_emphasis(line)
 end
 
 local function project_text(value)
-	if type(value) == "string" and mare and mare.projection and type(mare.projection.project) == "function" then
+	if type(value) == "string" then
 		return mare.projection.project(value)
 	end
 	return value

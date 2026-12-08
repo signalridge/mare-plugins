@@ -9,7 +9,12 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "paths": {
       "@mare-web/panel-sdk": ["./packages/panel-sdk/src/index.ts"],
-      "@mare-web/panel-sdk/provenance": ["./packages/panel-sdk/src/provenance.ts"]
+      "@mare-web/panel-sdk/protocol": ["./packages/panel-sdk/src/protocol.ts"],
+      "@mare-web/panel-sdk/host": ["./packages/panel-sdk/src/host.ts"],
+      "@mare-web/panel-sdk/client": ["./packages/panel-sdk/src/client.ts"],
+      "@mare-web/panel-sdk/theme": ["./packages/panel-sdk/src/theme.ts"],
+      "@mare-web/panel-sdk/provenance": ["./packages/panel-sdk/src/provenance.ts"],
+      "@mare-web/panel-sdk/ui": ["./packages/panel-sdk/src/ui.ts"]
     }
   },
   "include": ["packages/**/*.ts", "plugins/*/web/**/*.ts"]
