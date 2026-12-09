@@ -242,6 +242,8 @@ jobs:
       - name: Verify and test plugin web panels
         if: needs.changes.outputs.code == 'true'
         run: |
+          python3 scripts/verify_panel_sdk.py --self-test
+          python3 scripts/verify_panel_sdk.py
           bun install --frozen-lockfile
           bun run typecheck:panels
           bun run verify:panels

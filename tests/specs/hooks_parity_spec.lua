@@ -540,15 +540,14 @@ describe("hooks parity", function()
 			["/plugin-enum/sub/run.py"] = "print('ok')",
 		})
 
-		-- Missing sha256 fails closed instead of returning plaintext identity.
-		local orig_crypto = mare.crypto
-		local ok_no_sha, err_no_sha = pcall(function()
-			mare.crypto = {}
-			return fp_mod.hash_identity({ "a", "b" })
-		end)
-		mare.crypto = orig_crypto
-		expect.falsy(ok_no_sha)
-		expect.truthy(tostring(err_no_sha):find("sha256", 1, true))
+		-- hash_identity uses mare.crypto.sha256 with length-prefixed framing (not plaintext).
+		local id_ab = fp_mod.hash_identity({ "a", "b" })
+		expect.truthy(id_ab:match("^[0-9a-f]+$") and #id_ab == 64, id_ab)
+		expect.eq(id_ab, mare.crypto.sha256("1:a|1:b"))
+		expect.truthy(fp_mod.hash_identity({ "ab", "c" }) ~= fp_mod.hash_identity({ "a", "bc" }))
+		local empty_root_h, empty_root_err = fp_mod.plugin_content_hash("")
+		expect.falsy(empty_root_h)
+		expect.truthy(empty_root_err:find("non-empty path", 1, true), empty_root_err)
 
 		-- Directory enumeration failures fail closed.
 		mare.fs = setmetatable({

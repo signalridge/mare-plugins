@@ -47,13 +47,6 @@ export interface PanelCallContext {
   binding: PanelBinding;
 }
 
-/**
- * Temporary URL-fragment compat placeholder for pre-v2 `mare-plugins` bundles whose
- * embedded client checks `mare_nonce` (>=32 chars) during mount. The v2 host bridge
- * neither generates nor checks nonces; remove once `mare-plugins#135` rebuilds panels.
- */
-const LEGACY_PANEL_COMPAT_NONCE = "mare_panel_v1_compat_bootstrap_0000";
-
 export interface PanelHostBridgeOptions {
   container?: HTMLElement | null;
   iframe?: HTMLIFrameElement;
@@ -564,7 +557,7 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
   };
 
   win.addEventListener("message", onWindowMessage);
-  iframe.src = `${v2EntryUrl}&mare_nonce=${LEGACY_PANEL_COMPAT_NONCE}`;
+  iframe.src = v2EntryUrl;
   iframe.addEventListener("load", onIframeLoad);
 
   if (options.container && !iframe.isConnected) {

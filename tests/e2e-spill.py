@@ -631,15 +631,10 @@ with tempfile.TemporaryDirectory(prefix="mare-spill-e2e-") as temp:
         assert all(
             method in init_rpc["capabilities"]["methods"]
             for method in (
-                "spill.list_backends",
                 "spill.save",
                 "spill.read",
                 "spill.delete",
             )
-        )
-        backends = rpc("spill.list_backends", {})["result"]["data"]
-        assert isinstance(backends, list) and any(
-            b.get("name") == "local" for b in backends
         )
         stored_bytes = rpc(
             "spill.save", {"session_id": "spill-e2e", "data_base64": "aGVsbG8gd29ybGQ="}

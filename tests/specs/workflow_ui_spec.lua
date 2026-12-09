@@ -429,7 +429,7 @@ describe("workflow ui", function()
 			expect.eq(types_wf:find("WorkflowPanelConfig", 1, true), nil)
 			expect.eq(docs_plugins:find("Progress panel (`panel`)", 1, true), nil)
 
-			-- #103: render_tool renders non-run errors (including schema-invalid / refused / denied) cleanly
+			-- #103: render_tool renders non-run errors (including schema-invalid / error / denied) cleanly
 			local sum = summary.create({ ui = { register_entry_renderer = function() end } }, {})
 			local err_node = mare.json.encode(
 				sum.render_tool(
@@ -441,20 +441,26 @@ describe("workflow ui", function()
 			expect.truthy(err_node:find("demo-flow", 1, true), err_node)
 			expect.truthy(err_node:find("Invalid arguments", 1, true), err_node)
 
-			local denied_compact = mare.json.encode(sum.render_tool({ meta = { name = "demo-flow" } }, {
-				refused = true,
-				details = { denied = true },
+			local status_err_compact = mare.json.encode(sum.render_tool({ meta = { name = "demo-flow" } }, {
+				_mare_result_status = "error",
 				content = 'Invalid arguments: $/meta/phases/0: "x" is not of type "object"',
 			}, false))
-			expect.truthy(denied_compact:find("demo-flow", 1, true), denied_compact)
-			expect.truthy(denied_compact:find("Invalid arguments:", 1, true), denied_compact)
+			expect.truthy(status_err_compact:find("demo-flow", 1, true), status_err_compact)
+			expect.truthy(status_err_compact:find("Invalid arguments:", 1, true), status_err_compact)
 
 			local denied_status = mare.json.encode(sum.render_tool({ meta = { name = "demo-flow" } }, {
-				result_status = "denied",
+				_mare_result_status = "denied",
 				content = { { type = "text", text = "Invalid arguments: $/meta/phases/0" } },
 			}, true))
 			expect.truthy(denied_status:find("demo-flow", 1, true), denied_status)
 			expect.truthy(denied_status:find("Invalid arguments:", 1, true), denied_status)
+
+			local details_denied = mare.json.encode(sum.render_tool({ meta = { name = "demo-flow" } }, {
+				details = { denied = true },
+				content = "Denied by permission policy",
+			}, false))
+			expect.truthy(details_denied:find("demo-flow", 1, true), details_denied)
+			expect.truthy(details_denied:find("Denied by permission policy", 1, true), details_denied)
 		end
 	)
 end)

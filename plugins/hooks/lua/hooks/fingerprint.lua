@@ -17,27 +17,12 @@ function M.hash_identity(parts)
 		encoded[i] = tostring(#s) .. ":" .. s
 	end
 	local text = table.concat(encoded, "|")
-	if not (mare.crypto and type(mare.crypto.sha256) == "function") then
-		error("mare.crypto.sha256 is required for hook fingerprinting", 2)
-	end
 	return mare.crypto.sha256(text)
 end
 
 function M.plugin_content_hash(root)
 	if type(root) ~= "string" or root == "" then
 		return nil, "plugin root must be a non-empty path"
-	end
-	if
-		not (
-			mare.fs
-			and type(mare.fs.stat) == "function"
-			and type(mare.fs.list) == "function"
-			and type(mare.fs.read) == "function"
-			and mare.crypto
-			and type(mare.crypto.sha256) == "function"
-		)
-	then
-		return nil, "plugin fingerprint APIs unavailable"
 	end
 	local normalized = root:gsub("/+$", "")
 	if normalized == "" then

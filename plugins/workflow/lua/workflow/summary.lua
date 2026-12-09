@@ -882,10 +882,12 @@ function M.create(ctx, svc)
 		end
 		if
 			result.is_error == true
-			or result.refused == true
 			or result.cancelled == true
-			or result.result_status == "denied"
 			or result._mare_result_status == "denied"
+			or result._mare_result_status == "error"
+			or result._mare_result_status == "cancelled"
+			or result._mare_result_status == "persist-failed"
+			or result.result_status == "denied"
 			or (details and details.denied == true)
 		then
 			local label = type(args) == "table" and type(args.meta) == "table" and args.meta.name or "workflow"

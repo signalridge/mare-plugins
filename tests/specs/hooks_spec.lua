@@ -1313,6 +1313,37 @@ describe("hooks", function()
 		expect.truthy(cfg[1].powershell_command:find('dir`$(evil)`"', 1, true))
 		expect.falsy(cfg[1].powershell_command:find("'/tmp/dir$(evil)'", 1, true))
 
+		-- PowerShell curly single-quote delimiters and curly quotes inside substituted vars are escaped.
+		setup("claude-code")
+		S.config.sources[1].plugin_root = "/tmp/plug's\u{2018}dir\u{2019}"
+		S.config.sources[1].hooks = {
+			PreToolUse = {
+				{
+					matcher = "*",
+					hooks = {
+						{
+							command = 'pwsh -File \u{2018}${CLAUDE_PLUGIN_ROOT}/hook.ps1\u{2019} \u{201A}${CLAUDE_PROJECT_DIR}\u{201B} ${CLAUDE_PROJECT_DIR} "${CLAUDE_PROJECT_DIR}"',
+							timeout = 5,
+						},
+					},
+				},
+			},
+		}
+		orig_cwd = mare.cwd
+		mare.cwd = "/tmp/ws\u{2018}a\u{2019}b\u{201A}c\u{201B}d; $x"
+		local ps_cfg = require("hooks.config")(S.config)
+		mare.cwd = orig_cwd
+		expect.eq(#ps_cfg, 1)
+		local ps_cmd = ps_cfg[1].powershell_command
+		expect.truthy(
+			ps_cmd:find("\u{2018}/tmp/plug''s\u{2018}\u{2018}dir\u{2019}\u{2019}/hook.ps1\u{2019}", 1, true),
+			ps_cmd
+		)
+		local expected_ws_ps = "/tmp/ws\u{2018}\u{2018}a\u{2019}\u{2019}b\u{201A}\u{201A}c\u{201B}\u{201B}d; $x"
+		expect.truthy(ps_cmd:find("\u{201A}" .. expected_ws_ps .. "\u{201B}", 1, true), ps_cmd)
+		expect.truthy(ps_cmd:find(" '" .. expected_ws_ps .. "' ", 1, true), ps_cmd)
+		expect.truthy(ps_cmd:find('"/tmp/ws\u{2018}a\u{2019}b\u{201A}c\u{201B}d; `$x"', 1, true), ps_cmd)
+
 		setup("claude-code")
 		S.config.sources[1].hooks = {
 			PreToolUse = { { matcher = "*", hooks = { { command = "check", timeout = 5 } } } },
@@ -1948,26 +1979,43 @@ describe("hooks", function()
 		expect.eq(fresh_ok, false)
 		expect.truthy(fresh_err)
 
-		-- Missing mare.state.read / mare.state.update must fail closed, never returning success.
+		-- Malformed nested hooks.disabled or non-table / throwing state.read/update must fail closed.
 		mare.state = {
 			read = function()
-				return {}
+				return { hooks = { disabled = "bad-disabled" } }
+			end,
+			update = function(fn)
+				return fn({ hooks = { disabled = "bad-disabled" } })
 			end,
 		}
-		local st_no_update = st_mod.new()
-		local no_up_ok, no_up_err = st_no_update.set_enabled(cached_cmd, true)
+		local st_bad_disabled = st_mod.new()
+		local no_up_ok, no_up_err = st_bad_disabled.set_enabled(cached_cmd, true)
 		expect.eq(no_up_ok, nil)
-		expect.truthy(no_up_err)
-		local no_up_trust, no_up_trust_err = st_no_update.trust(trust_cmd, true)
+		expect.truthy(no_up_err:find("invalid persisted hooks.disabled state", 1, true), no_up_err)
+		local no_up_trust, no_up_trust_err = st_bad_disabled.trust(trust_cmd, true)
 		expect.eq(no_up_trust, false)
-		expect.truthy(no_up_trust_err)
+		expect.truthy(no_up_trust_err:find("invalid persisted hooks.disabled state", 1, true), no_up_trust_err)
+		local bad_rd_ok, bad_rd_err = st_bad_disabled.is_enabled(cmd)
+		expect.eq(bad_rd_ok, false)
+		expect.truthy(bad_rd_err:find("invalid persisted hooks.disabled state", 1, true), bad_rd_err)
+		expect.eq(st_bad_disabled.is_trusted(trust_cmd), false)
 
-		mare.state = nil
-		local st_no_state = st_mod.new()
-		local no_rd_ok, no_rd_err = st_no_state.is_enabled(cmd)
+		mare.state = {
+			read = function()
+				return "not-a-table"
+			end,
+			update = function()
+				error("disk full", 0)
+			end,
+		}
+		local st_bad_type = st_mod.new()
+		local no_rd_ok, no_rd_err = st_bad_type.is_enabled(cmd)
 		expect.eq(no_rd_ok, false)
-		expect.truthy(no_rd_err)
-		expect.eq(st_no_state.is_trusted(trust_cmd), false)
+		expect.truthy(no_rd_err:find("hook state unavailable", 1, true), no_rd_err)
+		local disk_ok, disk_err = st_bad_type.set_enabled(cached_cmd, true)
+		expect.eq(disk_ok, nil)
+		expect.truthy(disk_err:find("disk full", 1, true), disk_err)
+		expect.eq(st_bad_type.is_trusted(trust_cmd), false)
 	end)
 
 	it("omits internal Lua file:line prefix on non-zero exit and notes sandbox on exit 127 (#88)", function()
@@ -2010,7 +2058,7 @@ describe("hooks", function()
 		expect.truthy(msg:find("hook failed with exit code 127", 1, true))
 		expect.truthy(msg:lower():find("sandbox", 1, true), "exit 127 should mention sandbox visibility: " .. msg)
 
-		-- Raw invalid UTF-8 bytes in stderr must not crash utf8.offset truncation.
+		-- Raw invalid UTF-8 bytes in stderr must not crash utf8.offset truncation and must honor stderr_limit.
 		mare.proc.run = function()
 			return { code = 1, stdout = "", stderr = "\xff\xfe raw-non-utf8 \x80 stderr", dropped = 0 }
 		end
@@ -2023,7 +2071,13 @@ describe("hooks", function()
 			stderr_limit = 12,
 		}, { cwd = "/repo" }, {})
 		expect.falsy(ok_raw)
-		expect.truthy(tostring(err_raw):find("hook failed with exit code 1:", 1, true))
+		local msg_raw = tostring(err_raw)
+		expect.truthy(msg_raw:find("hook failed with exit code 1:", 1, true), msg_raw)
+		local summary_raw = msg_raw:match("^hook failed with exit code 1: (.+)$")
+		expect.truthy(summary_raw, msg_raw)
+		expect.falsy(summary_raw:find("stderr", 1, true), "expected stderr tail to be truncated: " .. msg_raw)
+		local char_count = utf8.len(summary_raw) or #summary_raw
+		expect.truthy(char_count <= 12, "expected truncated stderr <= 12 chars, got " .. tostring(char_count))
 	end)
 
 	it("declares task in inject so background spill sweep on setup works under strict injection", function()

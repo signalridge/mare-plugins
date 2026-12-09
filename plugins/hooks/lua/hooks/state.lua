@@ -3,9 +3,6 @@ local fingerprint = require("hooks.fingerprint")
 local M = {}
 
 local function read_persisted()
-	if not (mare.state and type(mare.state.read) == "function") then
-		return nil, "hook state unavailable"
-	end
 	local ok, st, err = pcall(mare.state.read)
 	if not ok then
 		return nil, tostring(st)
@@ -20,9 +17,6 @@ local function read_persisted()
 end
 
 local function update_persisted(fn)
-	if not (mare.state and type(mare.state.update) == "function") then
-		return false, "hook state unavailable"
-	end
 	local ok, err = pcall(mare.state.update, function(st)
 		if st.hooks ~= nil and type(st.hooks) ~= "table" then
 			error("invalid persisted hooks state", 0)
