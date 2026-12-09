@@ -461,6 +461,13 @@ describe("workflow ui", function()
 			}, false))
 			expect.truthy(details_denied:find("demo-flow", 1, true), details_denied)
 			expect.truthy(details_denied:find("Denied by permission policy", 1, true), details_denied)
+
+			local persist_failed = mare.json.encode(sum.render_tool({ meta = { name = "demo-flow" } }, {
+				_mare_result_status = "persist_failed",
+				content = "Not run: the session can't be saved",
+			}, false))
+			expect.truthy(persist_failed:find("demo-flow", 1, true), persist_failed)
+			expect.truthy(persist_failed:find("the session can't be saved", 1, true), persist_failed)
 		end
 	)
 end)
