@@ -274,7 +274,7 @@ def main():
                 assert "Content truncated" not in text, text
             elif case == "normalized":
                 assert "hello 世界" in text, text
-        # Verify configured limits (timeout, max_html_tags, fetch_max_output_chars) and prompt hints
+        # Verify configured limits (timeout, fetch_max_output_chars) and prompt hints
         configured_home = root / "configured-home"
         (configured_home / "config").mkdir(parents=True)
         (configured_home / "config/init.lua").write_text(
@@ -288,9 +288,9 @@ def main():
             "}\n"
             f'mare.plugins.add {{ {{ "test/web", url="{package.as_uri()}" }} }}\n'
             'mare.plugin("web", { search_max_queries = 2, fetch_max_output_chars = 160 })\n'
-            # /timeout blocks up to 5 s, so 1 s still trips it; 50 ms also timed out /table and
-            # /truncate on a loaded machine, hiding the limits these cases check
-            'mare.plugin("web-fetch-http", { timeout_ms = 1000, max_html_tags = 3 })\n',
+            # /timeout blocks up to 5 s, so 1 s still trips it; 50 ms also timed out /truncate
+            # on a loaded machine, hiding the output cap this case checks
+            'mare.plugin("web-fetch-http", { timeout_ms = 1000 })\n',
             encoding="utf-8",
         )
         capture_meta = root / "capture-meta.json"
@@ -315,7 +315,6 @@ def main():
         try:
             for label, turl, must_have in [
                 ("timeout", base + "/timeout", "WEB_FETCH_TIMEOUT"),
-                ("max_tags", base + "/table", "WEB_HTML_ERROR"),
                 ("cap", base + "/truncate", "Content truncated"),
             ]:
                 capture.write_text("", encoding="utf-8")

@@ -39,7 +39,6 @@ export interface PanelHelloMessage {
   protocol: typeof MARE_PANEL_PROTOCOL;
   v: typeof MARE_PANEL_VERSION;
   type: "HELLO";
-  nonce?: string;
 }
 
 export interface PanelInitMessage {

@@ -10,10 +10,17 @@ lint:
     python3 scripts/lua_typecheck.py --self-test
     python3 tests/test_lua_typecheck.py
     python3 scripts/lua_typecheck.py
+    python3 scripts/verify_panel_sdk.py --self-test
+    python3 scripts/verify_panel_sdk.py
     bun run verify:panels
     test -x node_modules/.bin/tsc || bun install --frozen-lockfile
     bun run typecheck:panels
     bun test tests/web_panels.test.ts
+
+verify:
+    python3 scripts/verify_panel_sdk.py --self-test
+    python3 scripts/verify_panel_sdk.py
+    bun run verify:panels
 
 typecheck *args:
     python3 scripts/lua_typecheck.py {{args}}
@@ -34,6 +41,7 @@ test:
     python3 scripts/lua_api_rules.py --self-test
     python3 tests/test_lua_api_rules.py
     python3 scripts/lua_api_rules.py
+    python3 scripts/verify_panel_sdk.py
     bun run verify:panels
     test -x node_modules/.bin/tsc || bun install --frozen-lockfile
     bun run typecheck:panels
