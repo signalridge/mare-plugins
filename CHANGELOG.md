@@ -2,6 +2,19 @@
 
 All notable changes to mare-plugins will be documented in this file.
 
+## [1.1.1](https://github.com/signalridge/mare-plugins/compare/v1.1.0...v1.1.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* harden workflow deferred tools, schedule ownership checks, hooks navigation trust, and terminal signal capture ([#96](https://github.com/signalridge/mare-plugins/issues/96)) ([da8ea0d](https://github.com/signalridge/mare-plugins/commit/da8ea0dca5519f50d214ec8a1c510875c9d137a9))
+* **panel-sdk,plugins,tests:** remove compat nonce, add panel-sdk SHA-256 lock, and apply post-review fixes ([#144](https://github.com/signalridge/mare-plugins/issues/144)) ([7d6b680](https://github.com/signalridge/mare-plugins/commit/7d6b6801e5fa99bce50245ca116e982b58d751d7))
+* **plugins,panel-sdk:** replace workflow validator with mare.schema, unify v2 panel-sdk, and split oversized modules ([#142](https://github.com/signalridge/mare-plugins/issues/142)) ([9b46ae7](https://github.com/signalridge/mare-plugins/commit/9b46ae7b0f1536ac41c7197f95aa1f71983fa99a))
+* **plugins,themes,docs:** resolve UI rendering, error sanitization, config validation, theme contrast, and doc issues ([#134](https://github.com/signalridge/mare-plugins/issues/134)) ([50be35e](https://github.com/signalridge/mare-plugins/commit/50be35ee416d5154d01e94e345912f6270b39e18)), closes [#101](https://github.com/signalridge/mare-plugins/issues/101) [#102](https://github.com/signalridge/mare-plugins/issues/102) [#104](https://github.com/signalridge/mare-plugins/issues/104) [#106](https://github.com/signalridge/mare-plugins/issues/106) [#107](https://github.com/signalridge/mare-plugins/issues/107) [#108](https://github.com/signalridge/mare-plugins/issues/108) [#109](https://github.com/signalridge/mare-plugins/issues/109) [#110](https://github.com/signalridge/mare-plugins/issues/110) [#111](https://github.com/signalridge/mare-plugins/issues/111) [#112](https://github.com/signalridge/mare-plugins/issues/112) [#113](https://github.com/signalridge/mare-plugins/issues/113) [#114](https://github.com/signalridge/mare-plugins/issues/114) [#118](https://github.com/signalridge/mare-plugins/issues/118) [#119](https://github.com/signalridge/mare-plugins/issues/119) [#122](https://github.com/signalridge/mare-plugins/issues/122) [#123](https://github.com/signalridge/mare-plugins/issues/123) [#125](https://github.com/signalridge/mare-plugins/issues/125) [#126](https://github.com/signalridge/mare-plugins/issues/126) [#128](https://github.com/signalridge/mare-plugins/issues/128)
+* **plugins:** resolve workflow UI error display, hooks/title P0 bugs, and remove tuning/default duplication ([#141](https://github.com/signalridge/mare-plugins/issues/141)) ([bc28293](https://github.com/signalridge/mare-plugins/commit/bc282939aa0ef77b4fc280e80606c347a5c86ee3))
+* **workflow,plugins:** harden subagent ceilings, session isolation, and contract alignment ([#95](https://github.com/signalridge/mare-plugins/issues/95)) ([c91bb48](https://github.com/signalridge/mare-plugins/commit/c91bb483138a8c24d23eb99baf3870d238cac21f))
+* **workflow:** support agent() type option with read-only ceilings ([#93](https://github.com/signalridge/mare-plugins/issues/93)) ([147df8a](https://github.com/signalridge/mare-plugins/commit/147df8a339b323b6f2fdab85af8f18044d7e818c))
+
 ## [1.1.0](https://github.com/signalridge/mare-plugins/compare/v1.0.0...v1.1.0) (2026-12-05)
 
 
