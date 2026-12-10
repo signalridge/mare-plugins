@@ -191,7 +191,6 @@ def validate_web_panels(
         "entry",
         "scope",
         "requires_services",
-        "requires_remote_admin",
         "order",
     }
     seen_ids: set[str] = set()
@@ -241,11 +240,6 @@ def validate_web_panels(
         if "scope" in panel:
             assert panel["scope"] in {"session", "host"}, (
                 f"{ctx}: invalid scope {panel['scope']!r}"
-            )
-
-        if "requires_remote_admin" in panel:
-            assert isinstance(panel["requires_remote_admin"], bool), (
-                f"{ctx}: requires_remote_admin must be boolean"
             )
 
         if "order" in panel:
