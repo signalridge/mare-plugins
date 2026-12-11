@@ -56,8 +56,8 @@ def check_plan(call, **expected):
 
 
 def command_status(call, text):
-    """commands.run returns {result?} on success and raises a coded error on failure;
-    a command returning a {status} table carries it in result.status (e.g. "rejected"),
+    """commands.run returns {result?} on success and a coded error on failure or
+    rejection; a command returning a {status} table carries it in result.status,
     while one returning nothing or a plain outcome on success is completed."""
     reply = call("commands.run", {"line": text})
     assert isinstance(reply, dict) and "ok" not in reply, (text, reply)
@@ -184,7 +184,8 @@ def scenario(answer):
                     events.append(message)
                     if "id" in message:
                         if message["method"] == "ui.select":
-                            assert plan in "\n".join(message["params"].get("body", [])), message
+                            previews = [(i.get("preview") or {}).get("text", "") for i in message["params"].get("items", []) if i.get("preview")]
+                            assert previews and all(plan in text for text in previews), message
                             items = message["params"].get("items", [])
                             seen.append("review")
                             if answer == "steer":
@@ -589,7 +590,9 @@ def effort_commands_scenario():
             assert command_status(call, "/plan effort status") == "completed"
             assert command_status(call, "/plan effort low") == "completed"
             assert agent_get(call)["effort"] == "low"
-            assert command_status(call, "/plan effort bogus") == "rejected"
+            bogus = call("commands.run", {"line": "/plan effort bogus"}, allow_error=True)
+            assert bogus.get("error", {}).get("data", {}).get("code") == "commands.command_failed", bogus
+            assert "unknown effort: bogus" in bogus["error"]["message"], bogus
             # Temporary --session applies now without overwriting persisted "low"
             assert command_status(call, "/plan effort high --session") == "completed"
             assert agent_get(call)["effort"] == "high"

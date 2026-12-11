@@ -58,7 +58,7 @@ class Client:
         elif kind == "turn/completed" and tid:
             self.completed_ids.add(tid)
 
-    def call(self, method, params):
+    def call(self, method, params, expect_error=False):
         self.ident += 1
         wanted = self.ident
         self.process.stdin.write(json.dumps({"jsonrpc": "2.0", "id": wanted, "method": method, "params": params}) + "\n")
@@ -69,6 +69,9 @@ class Client:
             if value.get("method") == "event":
                 self._record_event(value["params"])
             if value.get("id") == wanted:
+                if expect_error:
+                    assert "error" in value, value
+                    return value["error"]
                 assert "error" not in value, value
                 return value.get("result")
 
@@ -301,15 +304,14 @@ try:
     refs = [m for m in messages if m.get("role") == "user" and "goal-notes.txt" in str(m)]
     assert len(refs) == 1 and "trailing reference fact" in str(refs) and "image/png" in str(refs), messages
     assert refs[0]["input_context"]["timezone"] == "Asia/Tokyo", refs
-    rejected_reply = client.call("commands.run", {
+    rejected = client.call("commands.run", {
         "line": "/goal resume",
         "input": {
             "content": [{"type": "text", "text": "/goal resume"},
                         {"type": "file", "path": "unused.txt", "text": "must stay draft"}],
         },
-    })
-    rejected = rejected_reply["result"]
-    assert rejected["status"] == "rejected" and "do not consume attachments" in rejected["reason"], rejected_reply
+    }, expect_error=True)
+    assert rejected["data"]["code"] == "commands.command_failed" and "do not consume attachments" in rejected["message"], rejected
     assert client.goal()["status"] == "paused" and not client.busy()
     assert not any("unused.txt" in str(m) for m in client.messages()), client.messages()
     resubmitted = client.call("commands.run", {
