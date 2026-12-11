@@ -115,9 +115,9 @@ try:
     assert not any(t["record"]["title"]=="WRONG" for t in tasks())
     count=len(tasks())
     invalid=command("create",{"title":"INVALID","prompt":"none","timing":{"kind":"after","after_seconds":1,"every_seconds":60},"target":{"kind":"session","session_id":target}},expect_error=True)
-    assert "Unknown field: every_seconds" in invalid["message"],invalid
+    assert invalid["data"]["code"]=="commands.command_failed" and "Unknown field: every_seconds" in invalid["message"],invalid
     no_child=command("create",{"title":"NO_CHILD_FALLBACK","prompt":"none","timing":{"kind":"after","after_seconds":1},"target":{"kind":"new_once"}},expect_error=True)
-    assert "new/new_once require the public background runtime creation provider" in no_child["message"],no_child
+    assert no_child["data"]["code"]=="commands.command_failed" and "new/new_once require the public background runtime creation provider" in no_child["message"],no_child
     assert len(tasks())==count
     stop();launch(target)
     assert len(tasks())==8 and all(t["status"]=="paused" for t in tasks())
@@ -220,6 +220,7 @@ try:
     bad=rpc("state.compare_exchange",{"namespace":"schedule.tasks","expected_revision":preserved["revision"],"value":{"version":999,"tasks":[]}})
     assert bad["status"]=="ok"
     corrupt=command("list",expect_error=True)
+    assert corrupt["data"]["code"]=="commands.command_failed",corrupt
     assert "Unsupported or corrupt scheduler domain" in corrupt["message"] or "Ambiguous storage failure" in corrupt["message"],corrupt
     latest=snapshot();assert latest["value"]["version"]==999
     restored=rpc("state.compare_exchange",{"namespace":"schedule.tasks","expected_revision":latest["revision"],"value":preserved["value"]});assert restored["status"]=="ok"

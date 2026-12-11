@@ -184,7 +184,8 @@ def scenario(answer):
                     events.append(message)
                     if "id" in message:
                         if message["method"] == "ui.select":
-                            assert any(plan in (i.get("preview") or {}).get("text", "") for i in message["params"].get("items", [])), message
+                            previews = [(i.get("preview") or {}).get("text", "") for i in message["params"].get("items", []) if i.get("preview")]
+                            assert previews and all(plan in text for text in previews), message
                             items = message["params"].get("items", [])
                             seen.append("review")
                             if answer == "steer":
