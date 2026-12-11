@@ -30,7 +30,7 @@ def launch(resume=None):
     threading.Thread(target=reader,daemon=True).start();threading.Thread(target=stderr,daemon=True).start()
     rpc("initialize",{"protocol_version":"3.0","capabilities":{"ui":True}})
 
-def rpc(method,params=None):
+def rpc(method,params=None,expect_error=False):
     global serial
     serial+=1
     process.stdin.write(json.dumps({"jsonrpc":"2.0","id":serial,"method":method,"params":params or {}})+"\n");process.stdin.flush()
@@ -41,14 +41,17 @@ def rpc(method,params=None):
             assert process.poll() is None,"".join(errors)
             continue
         if item.get("id")==serial:
+            if expect_error:
+                assert "error" in item,item
+                return item["error"]
             assert "error" not in item,item
             return item.get("result")
     raise AssertionError((method,"".join(errors)))
 
-def command(action,value=None):
+def command(action,value=None,expect_error=False):
     text="/schedule "+action
     if value is not None: text+=" "+(json.dumps(value) if isinstance(value,dict) else value)
-    return rpc("commands.run",{"line":text})
+    return rpc("commands.run",{"line":text},expect_error)
 
 def sid():
     return rpc("status.get")["session"]["session_id"]
@@ -107,12 +110,15 @@ try:
     before=task("TYPE_every");scheduled=before["record"]["scheduled_at"];anchor=before["pattern"]["anchor_ms"]
     command("edit",{"id":before["record"]["id"],"action":"update","expected_updated_at":before["updated_at"],"patch":{"title":"TYPE_every","prompt":"Changed description"}})
     changed=task("TYPE_every");assert changed["record"]["scheduled_at"]==scheduled and changed["pattern"]["anchor_ms"]==anchor
-    command("edit",{"id":changed["record"]["id"],"action":"update","expected_updated_at":before["updated_at"],"patch":{"title":"WRONG"}})
-    assert not any(t["record"]["title"]=="WRONG" for t in tasks()) and "Task changed; reread before saving" in ui()
+    stale=command("edit",{"id":changed["record"]["id"],"action":"update","expected_updated_at":before["updated_at"],"patch":{"title":"WRONG"}},expect_error=True)
+    assert stale["data"]["code"]=="commands.command_failed" and "Task changed; reread before saving" in stale["message"],stale
+    assert not any(t["record"]["title"]=="WRONG" for t in tasks())
     count=len(tasks())
-    command("create",{"title":"INVALID","prompt":"none","timing":{"kind":"after","after_seconds":1,"every_seconds":60},"target":{"kind":"session","session_id":target}})
-    command("create",{"title":"NO_CHILD_FALLBACK","prompt":"none","timing":{"kind":"after","after_seconds":1},"target":{"kind":"new_once"}})
-    assert len(tasks())==count and "new/new_once require the public background runtime creation provider" in ui()
+    invalid=command("create",{"title":"INVALID","prompt":"none","timing":{"kind":"after","after_seconds":1,"every_seconds":60},"target":{"kind":"session","session_id":target}},expect_error=True)
+    assert "Unknown field: every_seconds" in invalid["message"],invalid
+    no_child=command("create",{"title":"NO_CHILD_FALLBACK","prompt":"none","timing":{"kind":"after","after_seconds":1},"target":{"kind":"new_once"}},expect_error=True)
+    assert "new/new_once require the public background runtime creation provider" in no_child["message"],no_child
+    assert len(tasks())==count
     stop();launch(target)
     assert len(tasks())==8 and all(t["status"]=="paused" for t in tasks())
     rpc("commands.run",{"line":"/domain-capabilities"})
@@ -213,7 +219,8 @@ try:
     preserved=snapshot();expected_count=len(preserved["value"]["tasks"])
     bad=rpc("state.compare_exchange",{"namespace":"schedule.tasks","expected_revision":preserved["revision"],"value":{"version":999,"tasks":[]}})
     assert bad["status"]=="ok"
-    command("list");assert "Unsupported or corrupt scheduler domain" in ui() or "Ambiguous storage failure" in ui()
+    corrupt=command("list",expect_error=True)
+    assert "Unsupported or corrupt scheduler domain" in corrupt["message"] or "Ambiguous storage failure" in corrupt["message"],corrupt
     latest=snapshot();assert latest["value"]["version"]==999
     restored=rpc("state.compare_exchange",{"namespace":"schedule.tasks","expected_revision":latest["revision"],"value":preserved["value"]});assert restored["status"]=="ok"
     stop();launch(target);command("list");assert len(tasks())==expected_count

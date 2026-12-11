@@ -412,11 +412,16 @@ def main():
                 assert web_selection(rpc, "search")["reason"] == "disabled"
                 rpc.result("commands.run", {"line": "/web mode cached"})
                 assert web_selection(rpc, "search")["reason"] == "unavailable"
-                rpc.result("commands.run", {"line": "/web fetch missing-backend"})
-                assert (
-                    web_selection(rpc, "fetch")["reason"]
-                    == "configured_missing"
+                # /web only selects registered backends; an unknown id is a command error
+                missing = rpc.reply(
+                    rpc.send("commands.run", {"line": "/web fetch missing-backend"})
                 )
+                assert_web_error(missing, "commands.command_failed")
+                assert (
+                    "unknown fetch backend: missing-backend"
+                    in missing["error"]["message"]
+                ), missing
+                assert web_selection(rpc, "fetch")["provider_id"] == "http-text"
                 rpc.result("commands.run", {"line": "/web fetch http-text"})
                 assert (
                     web_selection(rpc, "fetch")["provider_id"]
