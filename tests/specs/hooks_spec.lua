@@ -199,7 +199,9 @@ describe("hooks", function()
 		expect.eq(decode("ordinary stdout", "SessionStart").context, "ordinary stdout")
 		expect.eq(decode("ordinary stdout", "UserPromptSubmit").context, "ordinary stdout")
 		expect.eq(decode("  [status] context \n", "SessionStart").context, "[status] context")
-		expect.eq(decode("[]", "SessionStart").context, "[]")
+		local ok_arr, err_arr = pcall(decode, "[]", "SessionStart")
+		expect.falsy(ok_arr)
+		expect.truthy(tostring(err_arr):find("hook output must be an object", 1, true), tostring(err_arr))
 	end)
 
 	it("stages SessionStart disclosures idempotently and reruns on session/changed", function()
@@ -2232,4 +2234,191 @@ describe("hooks", function()
 			assert(ok, err)
 		end
 	)
+
+	it(
+		"includes plugin_root in dedup_key so distinct plugins with identical commands both run while user/project duplicates still dedup (#150)",
+		function()
+			-- 1. Two distinct plugins with identical unbraced $CLAUDE_PLUGIN_ROOT command both execute with distinct env.
+			H.reset()
+			S.skip_proc_assert = true
+			local seen_roots = {}
+			local orig_run = mare.proc.run
+			mare.proc.run = function(opts)
+				seen_roots[#seen_roots + 1] = opts.env and opts.env.CLAUDE_PLUGIN_ROOT or nil
+				return orig_run(opts)
+			end
+			S.config = {
+				sources = {
+					{
+						dialect = "claude-code",
+						plugin_root = "/plugins/alpha",
+						hooks = {
+							PreToolUse = {
+								{
+									matcher = "probe",
+									hooks = { { command = "$CLAUDE_PLUGIN_ROOT/check.sh", timeout = 1 } },
+								},
+							},
+						},
+					},
+					{
+						dialect = "claude-code",
+						plugin_root = "/plugins/beta",
+						hooks = {
+							PreToolUse = {
+								{
+									matcher = "probe",
+									hooks = { { command = "$CLAUDE_PLUGIN_ROOT/check.sh", timeout = 1 } },
+								},
+							},
+						},
+					},
+				},
+			}
+			plugin.apply(ctx, S.config)
+			expect.eq(vote().decision, "allow")
+			expect.eq(S.runs, 2)
+			expect.eq(#seen_roots, 2)
+			expect.eq(seen_roots[1], "/plugins/alpha")
+			expect.eq(seen_roots[2], "/plugins/beta")
+
+			-- 2. Two distinct plugins relying on CLAUDE_PLUGIN_ROOT via env var in identical argv both execute.
+			H.reset()
+			S.skip_proc_assert = true
+			seen_roots = {}
+			orig_run = mare.proc.run
+			mare.proc.run = function(opts)
+				seen_roots[#seen_roots + 1] = opts.env and opts.env.CLAUDE_PLUGIN_ROOT or nil
+				return orig_run(opts)
+			end
+			S.config = {
+				sources = {
+					{
+						dialect = "claude-code",
+						plugin_root = "/plugins/one",
+						hooks = {
+							PreToolUse = {
+								{
+									matcher = "probe",
+									hooks = { { command = "python3", args = { "-c", "import os" }, timeout = 1 } },
+								},
+							},
+						},
+					},
+					{
+						dialect = "claude-code",
+						plugin_root = "/plugins/two",
+						hooks = {
+							PreToolUse = {
+								{
+									matcher = "probe",
+									hooks = { { command = "python3", args = { "-c", "import os" }, timeout = 1 } },
+								},
+							},
+						},
+					},
+				},
+			}
+			plugin.apply(ctx, S.config)
+			expect.eq(vote().decision, "allow")
+			expect.eq(S.runs, 2)
+			expect.eq(#seen_roots, 2)
+			expect.eq(seen_roots[1], "/plugins/one")
+			expect.eq(seen_roots[2], "/plugins/two")
+
+			-- 3. Identical hooks across user and project sources without plugin_root still deduplicate.
+			H.reset()
+			S.skip_proc_assert = true
+			local files = {
+				["/home/.claude/settings.json"] = mare.json.encode_strict({
+					hooks = {
+						PreToolUse = {
+							{ matcher = "probe", hooks = { { command = "shared-check", timeout = 1 } } },
+						},
+					},
+				}),
+				["/work/.claude/settings.json"] = mare.json.encode_strict({
+					hooks = {
+						PreToolUse = {
+							{ matcher = "probe", hooks = { { command = "shared-check", timeout = 1 } } },
+						},
+					},
+				}),
+			}
+			mare.fs = H.make_fs_tree(files)
+			S.config = {
+				sources = {
+					{ dialect = "claude-code", path = "/home/.claude/settings.json" },
+					{ dialect = "claude-code", path = "/work/.claude/settings.json" },
+				},
+			}
+			plugin.apply(ctx, S.config)
+			expect.eq(vote().decision, "allow")
+			expect.eq(S.runs, 1)
+
+			-- 4. Identical hooks within the same plugin across overlapping matcher groups still deduplicate.
+			H.reset()
+			S.skip_proc_assert = true
+			S.config = {
+				sources = {
+					{
+						dialect = "claude-code",
+						plugin_root = "/plugins/same",
+						hooks = {
+							PreToolUse = {
+								{
+									matcher = "Bash",
+									hooks = { { command = "$CLAUDE_PLUGIN_ROOT/check.sh", timeout = 1 } },
+								},
+								{
+									matcher = "bash",
+									hooks = { { command = "$CLAUDE_PLUGIN_ROOT/check.sh", timeout = 1 } },
+								},
+							},
+						},
+					},
+				},
+			}
+			plugin.apply(ctx, S.config)
+			local bash_call = { id = "c-same", name = "bash", arguments = {}, cwd = "/actual" }
+			expect.eq(S.events["tool/before"](bash_call, {}, mare.task.token()).decision, "allow")
+			expect.eq(S.runs, 1)
+		end
+	)
+
+	it("denies sync gate hooks emitting JSON array stdout as invalid structured output (#154)", function()
+		setup("claude-code")
+		for _, bad_out in ipairs({ "{broken", "[]", "[1, 2]", '  [{"decision":"approve"}]  ' }) do
+			S.result = { code = 0, stdout = bad_out, stderr = "", dropped = 0 }
+			local v = vote()
+			expect.eq(v.decision, "deny")
+			expect.truthy(v.reason and v.reason:find("hook output must be an object", 1, true), tostring(v.reason))
+		end
+
+		-- Non-JSON plain text starting with a bracketed tag still parses as plain text allow.
+		S.result = { code = 0, stdout = "  [status] all clear \n", stderr = "", dropped = 0 }
+		expect.eq(vote().decision, "allow")
+
+		-- UserPromptSubmit sync gate hook also denies JSON array stdout.
+		setup("codex")
+		S.config.sources[1].hooks = {
+			UserPromptSubmit = { { hooks = { { command = "check", timeout = 1 } } } },
+		}
+		plugin.apply(ctx, S.config)
+		S.result = { code = 0, stdout = "[1, 2]", stderr = "", dropped = 0 }
+		local prompt_vote = S.events["agent/input-ready"]({
+			input_id = "in-arr",
+			attempt_id = "att-arr",
+			revision = 0,
+			turn_id = "t-arr",
+			content = { { type = "text", text = "hello" } },
+			session = { session_id = "session", session_epoch = "epoch-1" },
+			cancel = mare.task.token(),
+		})
+		expect.eq(prompt_vote.decision, "deny")
+		expect.truthy(
+			prompt_vote.reason and prompt_vote.reason:find("hook output must be an object", 1, true),
+			tostring(prompt_vote.reason)
+		)
+	end)
 end)
