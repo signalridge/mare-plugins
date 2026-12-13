@@ -337,9 +337,130 @@ def test_real_pty_flow():
     if os.name == "nt":
         print("SKIPPED[capability=posix.pty] POSIX PTY driver")
         sys.exit(77)
+    import codecs
     import fcntl
     import select
     import termios
+
+    class VtScreen:
+        """Minimal 34x110 VT100 screen tracker for cell-diffed TUI redraws."""
+
+        def __init__(self, rows=34, cols=110):
+            self.rows = rows
+            self.cols = cols
+            self.grid = [[" "] * cols for _ in range(rows)]
+            self.r = 0
+            self.c = 0
+            self.buf = ""
+            self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
+
+        def _scroll(self):
+            self.grid.pop(0)
+            self.grid.append([" "] * self.cols)
+
+        def feed(self, data: bytes):
+            self.buf += self.decoder.decode(data, False)
+            i = 0
+            s = self.buf
+            n = len(s)
+            while i < n:
+                ch = s[i]
+                if ch == "\x1b":
+                    if i + 1 >= n:
+                        break
+                    nxt = s[i + 1]
+                    if nxt == "[":
+                        j = i + 2
+                        while j < n and not ("@" <= s[j] <= "~"):
+                            j += 1
+                        if j >= n:
+                            break
+                        params_str = s[i + 2 : j]
+                        cmd = s[j]
+                        i = j + 1
+                        self._csi(params_str, cmd)
+                        continue
+                    if nxt == "]":
+                        bel = s.find("\x07", i + 2)
+                        st = s.find("\x1b\\", i + 2)
+                        if bel == -1 and st == -1:
+                            break
+                        if bel != -1 and (st == -1 or bel < st):
+                            i = bel + 1
+                        else:
+                            i = st + 2
+                        continue
+                    i += 2
+                    continue
+                if ch == "\r":
+                    self.c = 0
+                elif ch == "\n":
+                    if self.r + 1 >= self.rows:
+                        self._scroll()
+                    else:
+                        self.r += 1
+                elif ch == "\b":
+                    self.c = max(0, self.c - 1)
+                elif ch >= " ":
+                    if self.c >= self.cols:
+                        self.c = 0
+                        if self.r + 1 >= self.rows:
+                            self._scroll()
+                        else:
+                            self.r += 1
+                    self.grid[self.r][self.c] = ch
+                    self.c += 1
+                i += 1
+            self.buf = s[i:]
+
+        def _csi(self, params_str: str, cmd: str):
+            if params_str.startswith("?") or params_str.startswith(">"):
+                return
+            parts = [int(p) if p.isdigit() else 0 for p in params_str.split(";")] if params_str else [0]
+            p1 = parts[0] if parts else 0
+            p2 = parts[1] if len(parts) > 1 else 0
+            if cmd in ("H", "f"):
+                self.r = max(0, min(self.rows - 1, (p1 or 1) - 1))
+                self.c = max(0, min(self.cols - 1, (p2 or 1) - 1))
+            elif cmd == "A":
+                self.r = max(0, self.r - (p1 or 1))
+            elif cmd == "B":
+                self.r = min(self.rows - 1, self.r + (p1 or 1))
+            elif cmd == "C":
+                self.c = min(self.cols - 1, self.c + (p1 or 1))
+            elif cmd == "D":
+                self.c = max(0, self.c - (p1 or 1))
+            elif cmd == "G":
+                self.c = max(0, min(self.cols - 1, (p1 or 1) - 1))
+            elif cmd == "K":
+                mode = p1
+                if mode == 0:
+                    self.grid[self.r][self.c :] = [" "] * (self.cols - self.c)
+                elif mode == 1:
+                    self.grid[self.r][: self.c + 1] = [" "] * (self.c + 1)
+                elif mode == 2:
+                    self.grid[self.r] = [" "] * self.cols
+            elif cmd == "J":
+                mode = p1
+                if mode == 0:
+                    self.grid[self.r][self.c :] = [" "] * (self.cols - self.c)
+                    for r in range(self.r + 1, self.rows):
+                        self.grid[r] = [" "] * self.cols
+                elif mode in (2, 3):
+                    self.grid = [[" "] * self.cols for _ in range(self.rows)]
+            elif cmd == "L":
+                count = min(p1 or 1, self.rows - self.r)
+                for _ in range(count):
+                    self.grid.pop()
+                    self.grid.insert(self.r, [" "] * self.cols)
+            elif cmd == "M":
+                count = min(p1 or 1, self.rows - self.r)
+                for _ in range(count):
+                    self.grid.pop(self.r)
+                    self.grid.append([" "] * self.cols)
+
+        def text(self) -> str:
+            return "\n".join("".join(row).rstrip() for row in self.grid)
 
     script_path = ROOT_DIR / "pty-btw.json"
     script_path.write_text(
@@ -366,59 +487,58 @@ def test_real_pty_flow():
     )
     os.close(slave)
     output = b""
+    screen = VtScreen(34, 110)
 
     ANSI_CSI = re.compile(rb"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
-    def until(*markers):
+    def read_chunk(timeout=0.1):
         nonlocal output
-        deadline = time.monotonic() + 20.0
-        while True:
-            plain = ANSI_CSI.sub(b"", output)
-            if all(m in plain for m in markers):
-                output = b""
-                return plain.decode("utf-8", "replace")
-            assert time.monotonic() < deadline, plain.decode("utf-8", "replace")
-            ready, _, _ = select.select([master], [], [], 0.1)
-            if ready:
-                output += os.read(master, 65536)
+        ready, _, _ = select.select([master], [], [], timeout)
+        if ready:
+            chunk = os.read(master, 65536)
+            output += chunk
+            screen.feed(chunk)
+            return True
+        return False
 
-    def press_and_redraw(key_bytes):
-        nonlocal output
-        os.write(master, key_bytes)
-        # Wait via select (no sleep) for the terminal redraw after mare processes the key.
-        ready, _, _ = select.select([master], [], [], 5.0)
-        assert ready, f"Timed out waiting for redraw after {key_bytes!r}"
-        output += os.read(master, 65536)
-        while select.select([master], [], [], 0.02)[0]:
-            output += os.read(master, 65536)
+    def until_screen(predicate, timeout=20.0):
+        deadline = time.monotonic() + timeout
+        while True:
+            cur = screen.text()
+            if predicate(cur):
+                return cur
+            assert time.monotonic() < deadline, cur
+            read_chunk(0.1)
+
+    def until(*markers):
+        str_markers = [m.decode("utf-8", "replace") for m in markers]
+        return until_screen(lambda s: all(m in s for m in str_markers))
 
     def submit_and_until(payload, *markers):
         nonlocal output
         not_ready = b"startup is still in progress"
         seen = ANSI_CSI.sub(b"", output).count(not_ready)
         os.write(master, payload + b"\r")
+        str_markers = [m.decode("utf-8", "replace") for m in markers]
         deadline = time.monotonic() + 20.0
         while True:
-            plain = ANSI_CSI.sub(b"", output)
-            if all(m in plain for m in markers):
+            cur_screen = screen.text()
+            if all(m in cur_screen for m in str_markers):
                 output = b""
-                return plain.decode("utf-8", "replace")
+                return cur_screen
+            plain = ANSI_CSI.sub(b"", output)
             cur = plain.count(not_ready)
             if cur > seen:
                 seen = cur
                 # Wait briefly for startup redraws to settle, then resend Enter as the notice instructs.
                 settle_until = time.monotonic() + 0.5
                 while time.monotonic() < settle_until:
-                    ready, _, _ = select.select([master], [], [], 0.05)
-                    if ready:
-                        output += os.read(master, 65536)
+                    if read_chunk(0.05):
                         settle_until = time.monotonic() + 0.5
                 os.write(master, b"\r")
                 continue
-            assert time.monotonic() < deadline, plain.decode("utf-8", "replace")
-            ready, _, _ = select.select([master], [], [], 0.1)
-            if ready:
-                output += os.read(master, 65536)
+            assert time.monotonic() < deadline, cur_screen
+            read_chunk(0.1)
 
     try:
         # Wait for prompt footer before submitting first prompt; retry Enter if two-stage startup is still finishing.
@@ -434,9 +554,10 @@ def test_real_pty_flow():
         os.write(master, b"/retry\r")
         until(b"/retry is not available")
 
-        # /side back discards the side conversation; re-entering /side starts fresh.
+        # /side back discards the side conversation and closes the side widget without redrawing
+        # unchanged bottom status cells; verify via the tracked screen state.
         os.write(master, b"/side back\r")
-        back_screen = until(b"Faux Echo")
+        back_screen = until_screen(lambda s: "SIDE" not in s and "Faux Echo" in s)
         assert "Side parked" not in back_screen, back_screen
 
         os.write(master, b"/side\r")
@@ -444,16 +565,27 @@ def test_real_pty_flow():
         assert "side pty answer 1" not in fresh_side and "answer 1" not in fresh_side, fresh_side
 
         # Press Esc on side editor: returns to main without quitting or "again to exit".
-        press_and_redraw(b"\x1b")
+        os.write(master, b"\x1b")
+        esc_screen = until_screen(lambda s: "SIDE" not in s)
+        assert "again to exit" not in esc_screen, esc_screen
         # Submit /btw inline check right after Esc (fails or nests if Esc hadn't closed side!).
         os.write(master, b"/btw quick inline\r")
         inline_screen = until(b"side pty", b"inline answer")
         assert "again to exit" not in inline_screen, inline_screen
         os.write(master, b"/side close\r")
-        until(b"Ask mare anything")
+        until_screen(lambda s: "SIDE" not in s and "Ask mare anything" in s)
+        output = b""
         os.write(master, b"/exit\r")
         p.wait(timeout=10)
         assert p.returncode == 0
+        while select.select([master], [], [], 0.02)[0]:
+            try:
+                chunk = os.read(master, 65536)
+            except OSError:
+                break
+            if not chunk:
+                break
+            output += chunk
         final_tail = ANSI_CSI.sub(b"", output).decode("utf-8", "replace")
         assert "Rewind the conversation" not in final_tail
         assert "again to exit" not in final_tail

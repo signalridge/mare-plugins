@@ -23,6 +23,7 @@ hooks = [
     "session/switch-completed",
     "compact/completed",
     "app/ready",
+    "reload/completed",
     "plan-mode/changed",
     "app/shutdown",
     "goal/changed",
