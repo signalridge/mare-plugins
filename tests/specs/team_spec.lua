@@ -2240,4 +2240,24 @@ describe("team", function()
 		expect.eq(replayed_cancelled.tasks[t3.id].result, nil)
 		expect.eq(replayed_cancelled.tasks[t3.id].completed_at_ms, nil)
 	end)
+
+	it("emits confirmation notices for /team widget on and /team widget off (#856)", function()
+		local created = tools.team_create.execute({ title = "Widget task" })
+		expect.falsy(created.is_error)
+		expect.truthy(widgets.team.render(80) ~= nil)
+
+		notices = {}
+		commands.team.run("widget off")
+		expect.eq(#notices, 1)
+		expect.eq(notices[1].level, "info")
+		expect.eq(notices[1].msg, "Team widget: off")
+		expect.eq(widgets.team.render(80), nil)
+
+		notices = {}
+		commands.team.run("widget on")
+		expect.eq(#notices, 1)
+		expect.eq(notices[1].level, "info")
+		expect.eq(notices[1].msg, "Team widget: on")
+		expect.truthy(widgets.team.render(80) ~= nil)
+	end)
 end)
