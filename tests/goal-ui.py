@@ -22,7 +22,7 @@ def send(value):
     process.stdin.flush()
 
 
-def request(method, params):
+def request(method, params, expect_error=False):
     global ident
     ident += 1
     wanted = ident
@@ -34,6 +34,9 @@ def request(method, params):
         assert line, process.stderr.read()
         value = json.loads(line)
         if value.get("id") == wanted:
+            if expect_error:
+                assert "error" in value, value
+                return value["error"]
             assert "error" not in value, value
             return value.get("result")
         if value.get("method") == "event" and value.get("params", {}).get("type") == "turn/completed":
@@ -108,14 +111,14 @@ try:
         entries = request("session.list_records", {"kind": "goal/state", "session_id": owner["session_id"]})["data"]
         return entries[-1] if entries else None
 
-    edit_empty = request("commands.run", {"line": "/goal edit"})["result"]
-    assert edit_empty["status"] == "rejected" and "no current goal" in edit_empty["reason"], edit_empty
-    clear_empty = request("commands.run", {"line": "/goal clear"})["result"]
-    assert clear_empty["status"] == "rejected" and "no current goal" in clear_empty["reason"], clear_empty
+    # a rejected command outcome is reported as a commands.run error
+    for line in ("/goal edit", "/goal clear"):
+        rejected = request("commands.run", {"line": line}, expect_error=True)
+        assert rejected["data"]["code"] == "commands.command_failed" and "no current goal" in rejected["message"], rejected
 
     request("commands.run", {"line": "/plan on"})
     selections.append(0)
-    inputs.extend([("UI objective", ""), ("5000", "")])
+    inputs.extend([("UI objective", ""), ("50000", "")])
     request("commands.run", {"line": "/goal"})
     assert request("agent.list_messages", {"session_id": sid})["data"] == [], "plan mode admitted a goal round"
     request("commands.run", {"line": "/plan off"})
@@ -136,16 +139,16 @@ try:
     inputs.extend([("UI objective", "UI objective"), ("", "")])
     request("commands.run", {"line": "/goal edit"})
     assert state()["goal"]["objective"] == "UI objective"
-    assert state()["goal"]["token_budget"] == 5000
+    assert state()["goal"]["token_budget"] == 50000
     # Clearing an editable objective is invalid; it must not silently restore it.
     before = state()
     inputs.append(("", "UI objective"))
     request("commands.run", {"line": "/goal edit"})
     assert state() == before, "an empty edit replaced or silently restored the objective"
-    inputs.extend([("UI revised objective", "UI objective"), ("6000", "")])
+    inputs.extend([("UI revised objective", "UI objective"), ("60000", "")])
     request("commands.run", {"line": "/goal edit"})
     current = state()["goal"]
-    assert current["objective"] == "UI revised objective" and current["token_budget"] == 6000
+    assert current["objective"] == "UI revised objective" and current["token_budget"] == 60000
     assert current["status"] == "paused", "editing paused goal must retain its phase"
     selections.append(None)
     request("commands.run", {"line": "/goal"})
