@@ -2154,4 +2154,90 @@ describe("team", function()
 		commands.team.run("status")
 		expect.eq(notices[#notices].msg, "Team: 1 total (0 active, 1 stale, 0 ready, 0 blocked, 0 completed)")
 	end)
+
+	it("clears stale task.result on force=true reopen in live state and journal replay (#157)", function()
+		local board_mod = require("team.board")
+		local journal_mod = require("team.journal")
+		local cfg = { default_lease_ms = 5000 }
+
+		local function replay_records(recs)
+			local replayed = board_mod.new_board()
+			for _, rec in ipairs(recs) do
+				-- Round-trip through JSON to mirror real persisted session journal storage.
+				local wire = mare.json.decode(mare.json.encode(rec))
+				local ok, err = journal_mod.apply_record(replayed, wire)
+				expect.truthy(ok, err)
+			end
+			return replayed
+		end
+
+		local board = board_mod.new_board()
+		local records = {}
+
+		-- 1. Reopen completed -> pending (force=true), then re-complete without args.result.
+		local rec1 = assert(board_mod.create(board, { title = "Task 1" }, 1000, cfg))
+		local t1 = rec1.task
+		records[#records + 1] = rec1
+		local rec2 = assert(board_mod.complete(board, { id = t1.id, result = "stale-result-1" }, 1100))
+		records[#records + 1] = rec2
+		expect.eq(board.tasks[t1.id].result, "stale-result-1")
+
+		-- Updating a still-completed task preserves result (including legacy records without snapshot.result).
+		local rec_note = assert(board_mod.update(board, { id = t1.id, note = "still done" }, 1150, cfg))
+		records[#records + 1] = rec_note
+		expect.eq(board.tasks[t1.id].result, "stale-result-1")
+		local legacy_note = mare.json.decode(mare.json.encode(rec_note))
+		legacy_note.snapshot.result = nil
+		local legacy_replayed = replay_records({ rec1, rec2, legacy_note })
+		expect.eq(legacy_replayed.tasks[t1.id].result, "stale-result-1")
+
+		-- Reopen to pending -> clears result both live and on journal replay.
+		local rec3 = assert(board_mod.update(board, { id = t1.id, status = "pending", force = true }, 1200, cfg))
+		records[#records + 1] = rec3
+		expect.eq(board.tasks[t1.id].status, "pending")
+		expect.eq(board.tasks[t1.id].result, nil)
+		expect.eq(board_mod.task_view(board, board.tasks[t1.id], 1200).result, nil)
+		local replayed_pending = replay_records(records)
+		expect.eq(replayed_pending.tasks[t1.id].status, "pending")
+		expect.eq(replayed_pending.tasks[t1.id].result, nil)
+
+		-- Re-completing without result keeps result nil rather than reviving stale result.
+		local rec4 = assert(board_mod.complete(board, { id = t1.id }, 1300))
+		records[#records + 1] = rec4
+		expect.eq(board.tasks[t1.id].result, nil)
+		local replayed_recomplete = replay_records(records)
+		expect.eq(replayed_recomplete.tasks[t1.id].result, nil)
+
+		-- 2. Reopen completed -> in_progress (force=true) clears result both live and on journal replay.
+		local r2_1 = assert(board_mod.create(board, { title = "Task 2" }, 2000, cfg))
+		local t2 = r2_1.task
+		records[#records + 1] = r2_1
+		local r2_2 = assert(board_mod.complete(board, { id = t2.id, result = "stale-result-2" }, 2100))
+		records[#records + 1] = r2_2
+		local r2_3 = assert(
+			board_mod.update(board, { id = t2.id, status = "in_progress", owner = "worker-a", force = true }, 2200, cfg)
+		)
+		records[#records + 1] = r2_3
+		expect.eq(board.tasks[t2.id].status, "in_progress")
+		expect.eq(board.tasks[t2.id].result, nil)
+		local replayed_in_prog = replay_records(records)
+		expect.eq(replayed_in_prog.tasks[t2.id].status, "in_progress")
+		expect.eq(replayed_in_prog.tasks[t2.id].result, nil)
+
+		-- 3. Transition completed -> cancelled (force=true) clears result and completed_at_ms.
+		local r3_1 = assert(board_mod.create(board, { title = "Task 3" }, 3000, cfg))
+		local t3 = r3_1.task
+		records[#records + 1] = r3_1
+		local r3_2 = assert(board_mod.complete(board, { id = t3.id, result = "stale-result-3" }, 3100))
+		records[#records + 1] = r3_2
+		local r3_3 = assert(board_mod.update(board, { id = t3.id, status = "cancelled", force = true }, 3200, cfg))
+		records[#records + 1] = r3_3
+		expect.eq(board.tasks[t3.id].status, "cancelled")
+		expect.eq(board.tasks[t3.id].result, nil)
+		expect.eq(board.tasks[t3.id].completed_at_ms, nil)
+		local replayed_cancelled = replay_records(records)
+		expect.eq(replayed_cancelled.tasks[t3.id].status, "cancelled")
+		expect.eq(replayed_cancelled.tasks[t3.id].result, nil)
+		expect.eq(replayed_cancelled.tasks[t3.id].completed_at_ms, nil)
+	end)
 end)

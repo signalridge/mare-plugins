@@ -667,6 +667,7 @@ function M.update(board, args, now, cfg)
 	local next_token = task.lease_token
 	local next_expires = task.lease_expires_at_ms
 	local next_completed_at = task.completed_at_ms
+	local next_result = task.result
 	local becoming_in_progress = next_status == "in_progress" and task.status ~= "in_progress"
 
 	if becoming_in_progress then
@@ -685,14 +686,18 @@ function M.update(board, args, now, cfg)
 		next_token = make_token()
 		next_expires = now + lm
 		next_completed_at = nil
+		next_result = nil
 	elseif next_status == "pending" then
 		next_owner = nil
 		next_token = nil
 		next_expires = nil
 		next_completed_at = nil
+		next_result = nil
 	elseif next_status == "cancelled" then
 		next_token = nil
 		next_expires = nil
+		next_completed_at = nil
+		next_result = nil
 	elseif next_status == "completed" then
 		next_token = nil
 		next_expires = nil
@@ -721,6 +726,7 @@ function M.update(board, args, now, cfg)
 	task.lease_token = next_token
 	task.lease_expires_at_ms = next_expires
 	task.completed_at_ms = next_completed_at
+	task.result = next_result
 
 	if next_status == "completed" and downstream_ids then
 		newly_unblocked = collect_newly_unblocked(board, downstream_ids, was_blocked)
@@ -758,6 +764,7 @@ function M.update(board, args, now, cfg)
 			lease_token = task.lease_token,
 			lease_expires_at_ms = task.lease_expires_at_ms,
 			completed_at_ms = task.completed_at_ms,
+			result = task.result,
 			revision = task.revision,
 			notes = copy_notes(task.notes),
 			updated_at_ms = task.updated_at_ms,

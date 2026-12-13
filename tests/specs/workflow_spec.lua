@@ -4162,4 +4162,42 @@ describe("workflow", function()
 			expect.eq(spawned_specs[2].tools, { "read" })
 		end
 	)
+
+	it("records boolean false as 'false' instead of 'nil' in log() (#160)", function()
+		local cfg = test_cfg({ max_concurrent_agents = 1, stop_grace_ms = 50, sync_timeout_ms = 30000 })
+		local eng = engine_mod.new({
+			ctx = { bus = {
+				emit = function()
+					return true
+				end,
+			} },
+			get_cfg = function()
+				return cfg
+			end,
+			svc = {
+				session = {
+					info = function()
+						return { session_id = "s-log-bool", session_epoch = "g1" }
+					end,
+				},
+			},
+			runner = function()
+				return { ok = true, text = "done" }
+			end,
+		})
+		local res = eng.run({
+			meta = { name = "log-booleans", description = "Boolean log preservation" },
+			script = [[
+				log(false)
+				log(true)
+				log(nil)
+				return "ok"
+			]],
+		})
+		expect.falsy(res.is_error, tostring(res.content))
+		expect.eq(#res.details.run.logs, 3)
+		expect.eq(res.details.run.logs[1].message, "false")
+		expect.eq(res.details.run.logs[2].message, "true")
+		expect.eq(res.details.run.logs[3].message, "nil")
+	end)
 end)

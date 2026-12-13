@@ -907,4 +907,58 @@ setTimeout(() => {
 		H.apply_plugin(env)
 		expect.eq(env.tools.mermaid.summary({ source = "graph TD\nA-->B", format = "png" }), "Mermaid(png: graph TD)")
 	end)
+
+	it("preserves PNG spill and committed record when cancelled right after add_record commits (#156)", function()
+		env = H.make_env()
+		local cancel = mare.task.token()
+		local deleted = {}
+		local orig_delete = mare.spill.delete
+		mare.spill.delete = function(spill_id, opts)
+			deleted[#deleted + 1] = spill_id
+			return orig_delete(spill_id, opts)
+		end
+		local orig_add_record = env.ctx.session.add_record
+		env.ctx.session.add_record = function(self, kind, data, sopts)
+			local saved, err = orig_add_record(self, kind, data, sopts)
+			if kind == "mermaid/artifact" and saved then
+				cancel:cancel()
+			end
+			return saved, err
+		end
+		local _, cfg = H.apply_plugin(env)
+
+		local source = "graph TD\nCommit1-->Commit2"
+		local req = H.render_request({
+			source = source,
+			block_id = "after-cancel-commit",
+			width = 80,
+			height = 24,
+			theme = { code_background = "#111111", appearance = "dark" },
+		})
+		local profile = Profile.new(cfg, {
+			source = req.source,
+			width = req.width,
+			height = req.height,
+			theme = req.theme,
+			capabilities = req.capabilities,
+			zoom_percent = 100,
+		})
+		local tool_res = env.tools.mermaid.execute({ source = source, profile = profile }, { cancel = cancel })
+		expect.falsy(tool_res.is_error, tool_res.content)
+		expect.eq(#deleted, 0)
+		local artifact = assert(tool_res.details and tool_res.details.artifact)
+		local read_back = mare.spill.read_bytes(artifact.spill_id, { session_id = "s1" })
+		expect.truthy(read_back and read_back.size > 0)
+
+		-- Cancellation skips viewer UI registration.
+		env.commands.mermaid.run("")
+		local transcript = assert(env.get_transcript())
+		expect.truthy(mare.json.encode(transcript.node):find("No active Mermaid diagrams", 1, true))
+
+		-- Committed artifact + preserved PNG remain usable by subsequent presenter renders without re-rendering.
+		local runs_before = #env.proc_runs
+		local presented = env.presenters.mermaid.render(req)
+		expect.eq(#env.proc_runs, runs_before)
+		expect.truthy(presented and presented.compact and presented.compact.read_bytes > 0)
+	end)
 end)

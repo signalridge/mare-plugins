@@ -51,10 +51,10 @@ return function(ctx, cfg)
 		end
 		local opts = { persist = not owner.ephemeral, sync = not owner.ephemeral, owner = owner.owner }
 		local ok, saved, err = pcall(ctx.session.add_record, ctx.session, kind, data, opts)
-		if not ok or not saved or not same(owner, cancel) then
+		if not ok or not saved then
 			local detail = not ok and (require("mare_lib").error_message(saved) or saved)
-				or (not saved and (require("mare_lib").error_message(err) or err))
-			return nil, detail or "session changed after write"
+				or (require("mare_lib").error_message(err) or err)
+			return nil, detail or "session record was not acknowledged"
 		end
 		return true
 	end
@@ -216,14 +216,18 @@ return function(ctx, cfg)
 			pcall(mare.spill.delete, artifact.spill_id, { session_id = owner.session_id })
 			return source_text(args.source, "Mermaid artifact persistence failed: " .. tostring(err), true)
 		end
-		remember(entry)
-		viewer:record_active("tool:" .. key, {
-			key = "tool:" .. key,
-			source = args.source,
-			phase = "tool",
-			artifact = entry,
-			profile = profile,
-		})
+		if same(owner, nil) then
+			remember(entry)
+		end
+		if same(owner, tool.cancel) then
+			viewer:record_active("tool:" .. key, {
+				key = "tool:" .. key,
+				source = args.source,
+				phase = "tool",
+				artifact = entry,
+				profile = profile,
+			})
+		end
 		return {
 			content = string.format(
 				"Rendered Mermaid diagram (%dx%d PNG, mmdc %s, spill %s).",

@@ -2440,6 +2440,272 @@ describe("@mare-web/panel-sdk and official web panels", () => {
       dom.restore();
     }
   });
+
+  test("schedule panel hides Pause/Resume for other-session durable tasks and displays target session_id (#158)", async () => {
+    const dom = installMockDom();
+    const controller = new AbortController();
+    try {
+      const ctx: MarePanelContext = {
+        binding: {
+          scope: "session",
+          plugin: "schedule",
+          panel_id: "overview",
+          instance_id: "inst-sched-158",
+          mount_generation: "gen-1",
+          session_id: "sess-a",
+          session_epoch: "epoch-1",
+        },
+        methods: ["schedule.snapshot", "schedule.history", "schedule.toggle_durable", "schedule.control"],
+        theme: null,
+        signal: controller.signal,
+        releaseFocus() {},
+        call: async <T>(method: string) => {
+          if (method === "schedule.snapshot") {
+            return {
+              now_ms: 1000,
+              limits: {},
+              loop_tasks: [],
+              durable: {
+                total: 3,
+                items: [
+                  {
+                    revision: 1,
+                    status: "active",
+                    updated_at: "2026-12-02T00:00:00Z",
+                    target: { kind: "session", session_id: "sess-a" },
+                    record: { id: "d-own", title: "Own Session Job", prompt: "own", kind: "every", scheduled_at: "2026-12-02T01:00:00Z" },
+                  },
+                  {
+                    revision: 1,
+                    status: "paused",
+                    updated_at: "2026-12-02T00:00:00Z",
+                    target: { kind: "session", session_id: "sess-b" },
+                    record: { id: "d-other", title: "Other Session Job", prompt: "other", kind: "every", scheduled_at: "2026-12-02T01:00:00Z" },
+                  },
+                  {
+                    revision: 1,
+                    status: "active",
+                    updated_at: "2026-12-02T00:00:00Z",
+                    target: { kind: "new" },
+                    record: { id: "d-new", title: "Fresh Session Job", prompt: "fresh", kind: "every", scheduled_at: "2026-12-02T01:00:00Z" },
+                  },
+                ],
+              },
+            } as T;
+          }
+          throw new Error("unexpected " + method);
+        },
+        onThemeChange: () => () => {},
+      };
+
+      const cleanup = await mountSchedulePanel(ctx);
+      try {
+        await new Promise((r) => setTimeout(r, 20));
+        const allText = dom.walkNodes().map(dom.textOf).join("\n");
+        expect(allText).toContain("sess-a");
+        expect(allText).toContain("sess-b");
+        expect(allText).toContain("target: new");
+
+        const cards = dom.walkNodes().filter((n) => n.className.split(" ").includes("card"));
+        const ownCard = cards.find((c) => dom.textOf(c).includes("Own Session Job"));
+        const otherCard = cards.find((c) => dom.textOf(c).includes("Other Session Job"));
+        const newCard = cards.find((c) => dom.textOf(c).includes("Fresh Session Job"));
+        expect(ownCard).toBeDefined();
+        expect(otherCard).toBeDefined();
+        expect(newCard).toBeDefined();
+
+        const buttonsIn = (root: MockNode): string[] => {
+          const out: string[] = [];
+          const visit = (n: MockNode) => {
+            if (n.tagName === "button") out.push(n.textContent);
+            for (const ch of n.children) visit(ch);
+          };
+          visit(root);
+          return out;
+        };
+
+        expect(buttonsIn(ownCard!)).toEqual(["History", "Pause"]);
+        expect(buttonsIn(otherCard!)).toEqual(["History"]);
+        expect(buttonsIn(newCard!)).toEqual(["History", "Pause"]);
+      } finally {
+        controller.abort();
+        cleanup();
+      }
+    } finally {
+      dom.restore();
+    }
+  });
+
+  test("schedule panel refreshes expanded delivery history when snapshot record_count or last_delivery advances (#159)", async () => {
+    const dom = installMockDom();
+    const controller = new AbortController();
+    const historyCalls: Array<{ id: string; limit: number; before?: string }> = [];
+    let phase = 1;
+
+    try {
+      const ctx: MarePanelContext = {
+        binding: {
+          scope: "session",
+          plugin: "schedule",
+          panel_id: "overview",
+          instance_id: "inst-sched-159",
+          mount_generation: "gen-1",
+          session_id: "sess-1",
+          session_epoch: "epoch-1",
+        },
+        methods: ["schedule.snapshot", "schedule.history", "schedule.toggle_durable", "schedule.control"],
+        theme: null,
+        signal: controller.signal,
+        releaseFocus() {},
+        call: async <T>(method: string, params?: unknown) => {
+          if (method === "schedule.snapshot") {
+            const deliveryHistory =
+              phase === 1
+                ? {
+                    record_count: 1,
+                    earlier_records_unavailable: false,
+                    earlier_records_pruned: false,
+                    last_delivery: { message_id: "m-1", input_id: "m-1", delivered_at: "2026-12-02T00:01:00Z" },
+                  }
+                : phase === 2
+                  ? {
+                      record_count: 2,
+                      earlier_records_unavailable: false,
+                      earlier_records_pruned: false,
+                      last_delivery: { message_id: "m-2", input_id: "m-2", delivered_at: "2026-12-02T00:02:00Z" },
+                    }
+                  : {
+                      record_count: 2,
+                      earlier_records_unavailable: false,
+                      earlier_records_pruned: true,
+                      last_delivery: { message_id: "m-3", input_id: "m-3", delivered_at: "2026-12-02T00:03:00Z" },
+                    };
+            return {
+              now_ms: 1000 * phase,
+              limits: {},
+              loop_tasks: [],
+              durable: {
+                total: 1,
+                items: [
+                  {
+                    revision: phase,
+                    status: "active",
+                    updated_at: `2026-12-02T00:0${phase}:00Z`,
+                    target: { kind: "session", session_id: "sess-1" },
+                    delivery_history: deliveryHistory,
+                    last_delivery: deliveryHistory.last_delivery,
+                    record: { id: "d-1", title: "Heartbeat", prompt: "ping", kind: "every", scheduled_at: "2026-12-02T01:00:00Z" },
+                  },
+                ],
+              },
+            } as T;
+          }
+          if (method === "schedule.history") {
+            const req = (params as { request: { id: string; limit: number; before?: string } }).request;
+            historyCalls.push(req);
+            if (req.before === "m-1") {
+              return {
+                id: req.id,
+                records: [{ message_id: "m-0", input_id: "m-0", delivered_at: "2026-12-02T00:00:00Z" }],
+                truncated: false,
+                next_before: null,
+              } as T;
+            }
+            if (phase === 1) {
+              return {
+                id: req.id,
+                records: [{ message_id: "m-1", input_id: "m-1", delivered_at: "2026-12-02T00:01:00Z" }],
+                truncated: false,
+                next_before: "m-1",
+              } as T;
+            }
+            if (phase === 2) {
+              return {
+                id: req.id,
+                records: [
+                  { message_id: "m-2", input_id: "m-2", delivered_at: "2026-12-02T00:02:00Z" },
+                  { message_id: "m-1", input_id: "m-1", delivered_at: "2026-12-02T00:01:00Z" },
+                ],
+                truncated: false,
+                next_before: "m-1",
+              } as T;
+            }
+            return {
+              id: req.id,
+              records: [
+                { message_id: "m-3", input_id: "m-3", delivered_at: "2026-12-02T00:03:00Z" },
+                { message_id: "m-2", input_id: "m-2", delivered_at: "2026-12-02T00:02:00Z" },
+              ],
+              truncated: false,
+              next_before: null,
+            } as T;
+          }
+          throw new Error("unexpected " + method);
+        },
+        onThemeChange: () => () => {},
+      };
+
+      const cleanup = await mountSchedulePanel(ctx);
+      try {
+        await new Promise((r) => setTimeout(r, 20));
+        const histBtn = dom.walkNodes().find((n) => n.tagName === "button" && n.textContent === "History");
+        expect(histBtn).toBeDefined();
+        histBtn!.click();
+        await new Promise((r) => setTimeout(r, 20));
+        expect(dom.walkNodes().map(dom.textOf).join("\n")).toContain("m-1");
+
+        const olderBtn = dom.walkNodes().find((n) => n.tagName === "button" && n.textContent === "Load older");
+        expect(olderBtn).toBeDefined();
+        olderBtn!.click();
+        await new Promise((r) => setTimeout(r, 20));
+        expect(dom.walkNodes().map(dom.textOf).join("\n")).toContain("m-0");
+        expect(historyCalls).toEqual([
+          { id: "d-1", limit: 15 },
+          { id: "d-1", limit: 15, before: "m-1" },
+        ]);
+
+        // Unchanged snapshot refresh must not re-fetch history or clobber pagination.
+        const refreshBtn = () => dom.walkNodes().find((n) => n.tagName === "button" && n.textContent === "Refresh");
+        expect(refreshBtn()).toBeDefined();
+        refreshBtn()!.click();
+        await new Promise((r) => setTimeout(r, 20));
+        expect(historyCalls).toHaveLength(2);
+        expect(dom.walkNodes().map(dom.textOf).join("\n")).toContain("m-0");
+
+        // Phase 2: record_count increases (1 -> 2) -> re-fetches first page & resets cursor.
+        phase = 2;
+        refreshBtn()!.click();
+        await new Promise((r) => setTimeout(r, 20));
+        expect(historyCalls).toEqual([
+          { id: "d-1", limit: 15 },
+          { id: "d-1", limit: 15, before: "m-1" },
+          { id: "d-1", limit: 15 },
+        ]);
+        const phase2Text = dom.walkNodes().map(dom.textOf).join("\n");
+        expect(phase2Text).toContain("m-2");
+        expect(phase2Text).not.toContain("m-0");
+        expect(dom.walkNodes().find((n) => n.tagName === "button" && n.textContent === "Load older")).toBeDefined();
+
+        // Phase 3: record_count stays capped at 2, but last_delivery advances (m-2 -> m-3) -> re-fetches first page.
+        phase = 3;
+        refreshBtn()!.click();
+        await new Promise((r) => setTimeout(r, 20));
+        expect(historyCalls).toEqual([
+          { id: "d-1", limit: 15 },
+          { id: "d-1", limit: 15, before: "m-1" },
+          { id: "d-1", limit: 15 },
+          { id: "d-1", limit: 15 },
+        ]);
+        expect(dom.walkNodes().map(dom.textOf).join("\n")).toContain("m-3");
+        expect(dom.walkNodes().find((n) => n.tagName === "button" && n.textContent === "Load older")).toBeUndefined();
+      } finally {
+        controller.abort();
+        cleanup();
+      }
+    } finally {
+      dom.restore();
+    }
+  });
 });
 
 interface MockNode {

@@ -584,7 +584,10 @@ function M.run(opts)
 			return callbacks.phase(title)
 		end,
 		log = function(payload)
-			local msg = type(payload) == "table" and payload.msg or nil
+			local msg = nil
+			if type(payload) == "table" then
+				msg = payload.msg
+			end
 			return callbacks.log(msg)
 		end,
 		__wf_check_items = function(count)
