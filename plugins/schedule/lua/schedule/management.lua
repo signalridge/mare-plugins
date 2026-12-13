@@ -387,8 +387,13 @@ return function(ctx, domain, engine)
 			elseif body and body ~= "" then
 				local decoded, err = mare.json.decode_lossless(body)
 				if not decoded then
-					mare.ui.notify(tostring(err), "error")
-					return { status = "rejected", reason = tostring(err) }
+					local msg = ("Invalid JSON for /schedule %s: %s. Usage: /schedule %s <JSON object>"):format(
+						action,
+						tostring(err),
+						action
+					)
+					mare.ui.notify(msg, "error")
+					return { status = "rejected", reason = msg }
 				end
 				args = decoded
 			end

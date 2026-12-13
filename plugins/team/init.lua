@@ -749,6 +749,7 @@ return {
 					elseif trimmed == "widget on" or trimmed == "widget off" then
 						show_widget = trimmed == "widget on"
 						on_change()
+						pcall(mare.ui.notify, "Team widget: " .. (show_widget and "on" or "off"), "info")
 					else
 						pcall(mare.ui.notify, "Usage: /team [status|clear|widget on|off]", "warning")
 					end

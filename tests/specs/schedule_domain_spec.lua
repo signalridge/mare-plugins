@@ -917,4 +917,48 @@ describe("schedule durable domain", function()
 			fn()
 		end
 	end)
+
+	it("omits internal error codes and wraps JSON parse errors with usage guidance in /schedule (#859)", function()
+		-- Programmatic domain.create still returns structured internal codes.
+		local r_unknown, e_unknown = domain.create(nil, nil, { prompt = "hi", interval = "5m" })
+		expect.falsy(r_unknown)
+		expect.eq(e_unknown.code, "invalid_selector")
+		expect.eq(e_unknown.message, "Unknown field: interval")
+
+		local r_empty, e_empty = domain.create(nil, nil, {})
+		expect.falsy(r_empty)
+		expect.eq(e_empty.code, "invalid_rule")
+		expect.eq(e_empty.message, "title must be text")
+
+		-- User-facing /schedule command omits invalid_selector: / invalid_rule: prefixes.
+		env.ui_notices = {}
+		local rej_unknown = env.cmds.schedule.run('create {"prompt":"hi","interval":"5m"}')
+		expect.eq(rej_unknown.status, "rejected")
+		expect.eq(rej_unknown.reason, "Unknown field: interval")
+		expect.eq(#env.ui_notices, 1)
+		expect.eq(env.ui_notices[1].level, "error")
+		expect.eq(env.ui_notices[1].msg, "Unknown field: interval")
+		expect.falsy(env.ui_notices[1].msg:find("invalid_selector", 1, true))
+
+		env.ui_notices = {}
+		local rej_empty = env.cmds.schedule.run("create {}")
+		expect.eq(rej_empty.status, "rejected")
+		expect.eq(rej_empty.reason, "title must be text")
+		expect.eq(#env.ui_notices, 1)
+		expect.eq(env.ui_notices[1].level, "error")
+		expect.eq(env.ui_notices[1].msg, "title must be text")
+		expect.falsy(env.ui_notices[1].msg:find("invalid_rule", 1, true))
+
+		-- Invalid JSON wraps raw parser error with friendly usage guidance without hiding detail.
+		env.ui_notices = {}
+		local rej_json = env.cmds.schedule.run("create notjson")
+		expect.eq(rej_json.status, "rejected")
+		expect.eq(#env.ui_notices, 1)
+		expect.eq(env.ui_notices[1].level, "error")
+		local notice = env.ui_notices[1].msg
+		expect.eq(rej_json.reason, notice)
+		expect.truthy(notice:find("Invalid JSON", 1, true), notice)
+		expect.truthy(notice:find("Usage: /schedule create", 1, true), notice)
+		expect.truthy(notice:find("expected ident", 1, true), notice)
+	end)
 end)

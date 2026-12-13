@@ -64,7 +64,7 @@ local function format_status(commands, state)
 end
 
 local function notify(text, level)
-	mare.ui.notify(text, level or "info")
+	pcall(mare.ui.notify, text, level or "info")
 end
 
 local function reject(reason)
@@ -118,8 +118,7 @@ return function(ctx, commands, state, on_state_change)
 					return reject("unknown hook handler: " .. tostring(target))
 				end
 				if cmd.unsupported_type then
-					local r = inactive_rejection(cmd)
-					return reject(r.reason)
+					return reject(inactive_rejection(cmd).reason)
 				end
 				if action == "toggle" then
 					local enabled, err = state.toggle(cmd)
@@ -162,7 +161,7 @@ return function(ctx, commands, state, on_state_change)
 				return { status = "completed" }
 			end
 			if not mare.ui or type(mare.ui.select) ~= "function" then
-				return { status = "rejected", reason = "hooks menu requires interactive UI" }
+				return reject("hooks menu requires interactive UI")
 			end
 			local items = {}
 			for i, cmd in ipairs(commands) do
@@ -180,23 +179,20 @@ return function(ctx, commands, state, on_state_change)
 			if not index then
 				local reason = tab_or_reason
 				if reason == "unavailable" or reason == "disconnected" or reason == "invalid_ui_answer" then
-					return { status = "rejected", reason = "hooks menu unavailable (" .. tostring(reason) .. ")" }
+					return reject("hooks menu unavailable (" .. tostring(reason) .. ")")
 				end
 				return { status = "cancelled" }
 			end
 			local chosen = commands[index]
 			if not chosen then
-				return { status = "rejected", reason = "invalid hook selection" }
+				return reject("invalid hook selection")
 			end
 			if chosen.unsupported_type then
-				local rej = inactive_rejection(chosen)
-				notify(rej.reason, "warning")
-				return rej
+				return reject(inactive_rejection(chosen).reason)
 			end
 			local enabled, err = state.toggle(chosen)
 			if enabled == nil then
-				notify(tostring(err), "warning")
-				return { status = "rejected", reason = tostring(err) }
+				return reject(tostring(err))
 			end
 			notify_state_change()
 			notify("Hook " .. chosen.label .. (enabled and " enabled" or " disabled"), "info")

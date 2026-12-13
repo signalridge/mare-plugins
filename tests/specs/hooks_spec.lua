@@ -2494,4 +2494,63 @@ describe("hooks", function()
 			tostring(cancelled_vote.reason)
 		)
 	end)
+
+	it("notifies exactly once on /hooks trust, /hooks bogus, and UI menu rejections (#856)", function()
+		setup("codex")
+		S.config.sources[1].hooks = {
+			PreToolUse = {
+				{ matcher = "*", hooks = { { command = "check", timeout = 1 } } },
+			},
+		}
+		plugin.apply(ctx, S.config)
+
+		local cases = {
+			{ arg = "trust", expected = "usage: /hooks" },
+			{ arg = "trust nonexistent", expected = "unknown hook handler: nonexistent" },
+			{ arg = "bogus", expected = "usage: /hooks" },
+		}
+		for _, c in ipairs(cases) do
+			S.notifications = {}
+			local rej = S.commands_reg.hooks.run(c.arg)
+			expect.eq(rej.status, "rejected")
+			expect.truthy(rej.reason and rej.reason:find(c.expected, 1, true), tostring(rej.reason))
+			expect.eq(#S.notifications, 1)
+			expect.eq(S.notifications[1].level, "warning")
+			expect.eq(S.notifications[1].text, rej.reason)
+		end
+
+		-- Non-interactive or unavailable select must also surface its rejection reason once.
+		local orig_select = mare.ui.select
+		local ok, err = pcall(function()
+			mare.ui.select = nil
+			S.notifications = {}
+			local no_ui = S.commands_reg.hooks.run("")
+			expect.eq(no_ui.status, "rejected")
+			expect.eq(#S.notifications, 1)
+			expect.eq(S.notifications[1].level, "warning")
+			expect.eq(S.notifications[1].text, no_ui.reason)
+
+			mare.ui.select = function()
+				return nil, "unavailable"
+			end
+			S.notifications = {}
+			local unavail = S.commands_reg.hooks.run("")
+			expect.eq(unavail.status, "rejected")
+			expect.eq(#S.notifications, 1)
+			expect.eq(S.notifications[1].level, "warning")
+			expect.eq(S.notifications[1].text, unavail.reason)
+
+			mare.ui.select = function()
+				return 999
+			end
+			S.notifications = {}
+			local bad_idx = S.commands_reg.hooks.run("")
+			expect.eq(bad_idx.status, "rejected")
+			expect.eq(#S.notifications, 1)
+			expect.eq(S.notifications[1].level, "warning")
+			expect.eq(S.notifications[1].text, bad_idx.reason)
+		end)
+		mare.ui.select = orig_select
+		assert(ok, err)
+	end)
 end)
