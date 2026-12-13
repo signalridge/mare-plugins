@@ -5,6 +5,7 @@ import {
   MARE_PANEL_PROTOCOL,
   MARE_PANEL_VERSION,
   buildPanelEntryUrl,
+  createPanelHostBridge,
   formatRelativeTimeMs,
   mountMarePanel,
   mountPanel,
@@ -2704,6 +2705,159 @@ describe("@mare-web/panel-sdk and official web panels", () => {
       }
     } finally {
       dom.restore();
+    }
+  });
+
+  test("panel-sdk host rejects duplicate in-flight call IDs and guards pendingCalls settlement (mare-web#132)", async () => {
+    const windowListeners: Record<string, Array<(ev: MessageEvent) => void>> = {};
+    const fakeWindow = {
+      addEventListener(type: string, fn: (ev: MessageEvent) => void) {
+        windowListeners[type] ??= [];
+        windowListeners[type]!.push(fn);
+      },
+      removeEventListener(type: string, fn: (ev: MessageEvent) => void) {
+        const list = windowListeners[type];
+        if (!list) return;
+        const idx = list.indexOf(fn);
+        if (idx >= 0) list.splice(idx, 1);
+      },
+    } as unknown as Window;
+
+    const attrs: Record<string, string> = {};
+    const fakeContentWindow = {} as Window;
+    const fakeIframe = {
+      src: "",
+      referrerPolicy: "",
+      isConnected: false,
+      contentWindow: fakeContentWindow,
+      setAttribute(k: string, v: string) {
+        attrs[k] = v;
+      },
+      getAttribute(k: string) {
+        return attrs[k] ?? null;
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      remove() {},
+    } as unknown as HTMLIFrameElement;
+
+    const fakeDoc = {
+      activeElement: null,
+      contains: () => false,
+    } as unknown as Document;
+
+    const calls: Array<{ signal: AbortSignal; resolve: (val: unknown) => void }> = [];
+    const bridge = createPanelHostBridge({
+      iframe: fakeIframe,
+      windowObj: fakeWindow,
+      documentObj: fakeDoc,
+      entryUrl: "/plugins/todo/index.html",
+      exactParentOrigin: "https://localhost:4321",
+      connectionGeneration: 1,
+      viewGeneration: 1,
+      disposeAckTimeoutMs: 25,
+      binding: {
+        scope: "session",
+        plugin: "todo",
+        panel_id: "checklist",
+        instance_id: "inst-dup",
+        mount_generation: "gen-dup",
+        session_id: "sess-1",
+        session_epoch: "epoch-1",
+      },
+      methods: ["todo.snapshot"],
+      onCall: (_method, _params, ctx) =>
+        new Promise((resolve) => {
+          calls.push({ signal: ctx.signal, resolve });
+        }),
+    });
+
+    const ch = new MessageChannel();
+    const received: Array<Record<string, unknown>> = [];
+    ch.port1.onmessage = (ev: MessageEvent) => {
+      const data = ev.data as Record<string, unknown>;
+      received.push(data);
+      if (data.type === "INIT") {
+        ch.port1.postMessage({
+          protocol: MARE_PANEL_PROTOCOL,
+          v: MARE_PANEL_VERSION,
+          type: "READY",
+        });
+      }
+    };
+    ch.port1.start();
+
+    try {
+      for (const listener of windowListeners.message ?? []) {
+        listener({
+          data: { protocol: MARE_PANEL_PROTOCOL, v: MARE_PANEL_VERSION, type: "HELLO" },
+          origin: "null",
+          source: fakeContentWindow,
+          ports: [ch.port2],
+        } as unknown as MessageEvent);
+      }
+      await bridge.ready;
+
+      ch.port1.postMessage({
+        protocol: MARE_PANEL_PROTOCOL,
+        v: MARE_PANEL_VERSION,
+        type: "CALL",
+        id: "dup-1",
+        method: "todo.snapshot",
+        params: { seq: 1 },
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      expect(calls.length).toBe(1);
+      const firstCall = calls[0]!;
+      expect(firstCall.signal.aborted).toBe(false);
+
+      // Duplicate in-flight call id must be rejected with duplicate_call_id and must not replace first call.
+      ch.port1.postMessage({
+        protocol: MARE_PANEL_PROTOCOL,
+        v: MARE_PANEL_VERSION,
+        type: "CALL",
+        id: "dup-1",
+        method: "todo.snapshot",
+        params: { seq: 2 },
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      expect(calls.length).toBe(1);
+      const dupErr = received.find((m) => m.type === "ERROR" && m.id === "dup-1") as
+        | { error?: { code?: string } }
+        | undefined;
+      expect(dupErr?.error?.code).toBe("duplicate_call_id");
+      expect(firstCall.signal.aborted).toBe(false);
+
+      // CANCEL aborts first call; reusing id starts second call; stale settlement of first must not clear second.
+      ch.port1.postMessage({
+        protocol: MARE_PANEL_PROTOCOL,
+        v: MARE_PANEL_VERSION,
+        type: "CANCEL",
+        id: "dup-1",
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      expect(firstCall.signal.aborted).toBe(true);
+
+      ch.port1.postMessage({
+        protocol: MARE_PANEL_PROTOCOL,
+        v: MARE_PANEL_VERSION,
+        type: "CALL",
+        id: "dup-1",
+        method: "todo.snapshot",
+        params: { seq: 3 },
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      expect(calls.length).toBe(2);
+      const secondCall = calls[1]!;
+
+      firstCall.resolve({ stale: true });
+      await new Promise((r) => setTimeout(r, 15));
+      expect(received.some((m) => m.type === "RESULT" && m.id === "dup-1")).toBe(false);
+
+      await bridge.dispose("test_done");
+      expect(secondCall.signal.aborted).toBe(true);
+    } finally {
+      ch.port1.close();
     }
   });
 });

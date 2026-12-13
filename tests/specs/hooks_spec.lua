@@ -8,6 +8,13 @@ local expect = mare.test.expect
 
 local S, ctx, plugin, call, setup, vote = H.S, H.ctx, H.plugin, H.call, H.setup, H.vote
 
+local function before_envelope()
+	return setmetatable(
+		{ type = "tool/before", session_id = "session", session_epoch = "epoch-1" },
+		{ __metatable = "mare.EventEnvelope" }
+	)
+end
+
 describe("hooks", function()
 	local real_log = mare.log
 	mare.test.after_each(function()
@@ -37,7 +44,7 @@ describe("hooks", function()
 		expect.truthy(S.captured.tool_input.other)
 
 		local cancel = mare.task.token()
-		expect.eq(S.events["tool/before"](call, {}, { cancel = cancel }).decision, "allow")
+		expect.eq(S.events["tool/before"](call, {}, cancel, before_envelope()).decision, "allow")
 		expect.eq(S.proc_opts.cancel, cancel)
 		expect.eq(vote().decision, "allow")
 		expect.eq(S.runs, 3)
@@ -982,7 +989,7 @@ describe("hooks", function()
 		}
 		plugin.apply(ctx, S.config)
 		local bash_call = { id = "c-bash", name = "bash", arguments = {}, cwd = "/actual" }
-		expect.eq(S.events["tool/before"](bash_call, {}, mare.task.token()).decision, "allow")
+		expect.eq(S.events["tool/before"](bash_call, {}, mare.task.token(), before_envelope()).decision, "allow")
 		expect.eq(S.runs, 1)
 	end)
 
@@ -1355,7 +1362,7 @@ describe("hooks", function()
 		plugin.apply(ctx, S.config)
 		S.runs = 0
 		local dispatcher_call = { id = "c-wrap", name = "call_tool", arguments = { name = "probe", arguments = {} } }
-		expect.eq(S.events["tool/before"](dispatcher_call, {}, {}), nil)
+		expect.eq(S.events["tool/before"](dispatcher_call, {}, nil, before_envelope()), nil)
 		expect.eq(S.events["tool/approval"](dispatcher_call, {}, {}), nil)
 		local post_res = { content = "ok" }
 		expect.eq(
@@ -2381,7 +2388,7 @@ describe("hooks", function()
 			}
 			plugin.apply(ctx, S.config)
 			local bash_call = { id = "c-same", name = "bash", arguments = {}, cwd = "/actual" }
-			expect.eq(S.events["tool/before"](bash_call, {}, mare.task.token()).decision, "allow")
+			expect.eq(S.events["tool/before"](bash_call, {}, mare.task.token(), before_envelope()).decision, "allow")
 			expect.eq(S.runs, 1)
 		end
 	)
@@ -2419,6 +2426,72 @@ describe("hooks", function()
 		expect.truthy(
 			prompt_vote.reason and prompt_vote.reason:find("hook output must be an object", 1, true),
 			tostring(prompt_vote.reason)
+		)
+	end)
+
+	it("wires Core tool/before arg-3 cancel token into PreToolUse and ignores EventEnvelope (#152)", function()
+		setup("claude-code")
+
+		-- 1. New Core 4-arg shape: (call, info, cancel_token, event_envelope).
+		local cancel = mare.task.token()
+		local env4 = before_envelope()
+		expect.eq(S.events["tool/before"](call, {}, cancel, env4).decision, "allow")
+		expect.eq(S.proc_opts.cancel, cancel)
+		expect.eq(env4.spill_path, nil)
+
+		-- 2. Old Mare 1.1.0 3-arg shape: (call, info, event_envelope) must not treat EventEnvelope as a cancel token.
+		local env3 = before_envelope()
+		expect.eq(S.events["tool/before"](call, {}, env3).decision, "allow")
+		expect.eq(S.proc_opts.cancel, nil)
+		expect.eq(env3.spill_path, nil)
+
+		-- 3. New Core non-turn 4-arg shape: (call, info, nil, event_envelope).
+		local env_nil = before_envelope()
+		expect.eq(S.events["tool/before"](call, {}, nil, env_nil).decision, "allow")
+		expect.eq(S.proc_opts.cancel, nil)
+		expect.eq(env_nil.spill_path, nil)
+
+		-- 4. Test double implementing :is_cancelled() works cleanly.
+		local double_tok = {
+			is_cancelled = function()
+				return false
+			end,
+		}
+		expect.eq(S.events["tool/before"](call, {}, double_tok, before_envelope()).decision, "allow")
+		expect.eq(S.proc_opts.cancel, double_tok)
+
+		-- 5. End-to-end cooperative cancellation against real mare.proc.run with a cancelled mare.Token.
+		H.reset()
+		mare.proc.run = H.orig.proc_run
+		mare.proc.shell = H.orig.proc_shell
+		S.config = {
+			sources = {
+				{
+					dialect = "claude-code",
+					hooks = {
+						PreToolUse = {
+							{
+								matcher = "probe",
+								hooks = { { type = "command", command = "echo ok", timeout = 5 } },
+							},
+						},
+					},
+				},
+			},
+		}
+		plugin.apply(ctx, S.config)
+		local cancelled = mare.task.token()
+		cancelled:cancel()
+		local cancelled_vote = S.events["tool/before"]({
+			id = "cancel-1",
+			name = "probe",
+			cwd = mare.cwd,
+			arguments = {},
+		}, {}, cancelled, before_envelope())
+		expect.eq(cancelled_vote.decision, "deny")
+		expect.truthy(
+			cancelled_vote.reason and cancelled_vote.reason:find("cancelled", 1, true),
+			tostring(cancelled_vote.reason)
 		)
 	end)
 end)
