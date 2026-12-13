@@ -235,6 +235,14 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
       return;
     }
 
+    if (pendingCalls.has(id)) {
+      postError(
+        id,
+        new PanelSdkError("duplicate_call_id", `Call id '${id}' is already in flight`),
+      );
+      return;
+    }
+
     if (typeof method !== "string" || !allowedMethods.has(method)) {
       postError(
         id,
@@ -258,7 +266,7 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
       .then(() => options.onCall(method, msg.params, callCtx))
       .then(
         (result) => {
-          if (state !== "ready" || !pendingCalls.has(id) || callController.signal.aborted) {
+          if (state !== "ready" || pendingCalls.get(id) !== callController || callController.signal.aborted) {
             return;
           }
           pendingCalls.delete(id);
@@ -275,7 +283,7 @@ export function createPanelHostBridge(options: PanelHostBridgeOptions): PanelHos
           }
         },
         (err) => {
-          if (state !== "ready" || !pendingCalls.has(id) || callController.signal.aborted) {
+          if (state !== "ready" || pendingCalls.get(id) !== callController || callController.signal.aborted) {
             return;
           }
           pendingCalls.delete(id);

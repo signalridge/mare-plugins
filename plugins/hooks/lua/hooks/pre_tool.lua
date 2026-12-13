@@ -3,6 +3,10 @@ local spill = require("hooks.spill")
 local queue = require("hooks.queue")
 local session_owner = require("hooks.session_owner")
 
+local function is_cancel_token(value)
+	return (type(value) == "userdata" or type(value) == "table") and type(value.is_cancelled) == "function"
+end
+
 return function(ctx, run, register, turn)
 	local items = {}
 	local has_participant = ctx.agent and require("mare_lib").callable(ctx.agent.step_participant)
@@ -29,7 +33,7 @@ return function(ctx, run, register, turn)
 		items = kept
 	end
 
-	register("tool/before", function(call, _, operation)
+	register("tool/before", function(call, _, cancel)
 		if call and call.name == "call_tool" then
 			return nil
 		end
@@ -41,6 +45,7 @@ return function(ctx, run, register, turn)
 			tool_input = call.arguments,
 			tool_use_id = call.id,
 		}
+		local operation = is_cancel_token(cancel) and { cancel = cancel } or nil
 		local vote = run("PreToolUse", call.name, payload, operation)
 		local cur_id, cur_gen = session_owner(ctx)
 		if cur_id ~= owner_id or cur_gen ~= owner_gen then
