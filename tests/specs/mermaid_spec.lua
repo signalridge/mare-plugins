@@ -797,6 +797,16 @@ const code = process.env.MARE_ADAPTER_SRC;
 const tmpRoot = process.env.MARE_SIG_TMP;
 const stdin = new EventEmitter();
 const fakeProcess = new EventEmitter();
+let finished = false;
+const finish = () => {
+  if (finished) return;
+  finished = true;
+  clearTimeout(fallbackTimer);
+  const remaining = fs.readdirSync(tmpRoot);
+  process.stdout.write(JSON.stringify({ killedSignal, exitedCode: fakeProcess.exitedCode, remaining }));
+  process.exit(0);
+};
+const fallbackTimer = setTimeout(finish, 2000);
 Object.assign(fakeProcess, {
   platform: 'linux',
   execPath: '/usr/bin/node',
@@ -806,7 +816,7 @@ Object.assign(fakeProcess, {
   stdout: { write: () => {} },
   stderr: { write: () => {} },
   exitCode: 0,
-  exit: (c) => { fakeProcess.exitedCode = c; },
+  exit: (c) => { fakeProcess.exitedCode = c; finish(); },
 });
 let childCount = 0;
 let killedSignal = null;
@@ -848,11 +858,6 @@ stdin.emit('data', Buffer.from(JSON.stringify({
   max_heap_mb: 512,
 })));
 stdin.emit('end');
-setTimeout(() => {
-  const remaining = fs.readdirSync(tmpRoot);
-  process.stdout.write(JSON.stringify({ killedSignal, exitedCode: fakeProcess.exitedCode, remaining }));
-  process.exit(0);
-}, 50);
 ]=]
 		local sig_tmp = mare.paths.state .. "/mermaid-sig-tmp-" .. mare.crypto.random_hex(4)
 		mare.fs.mkdir(sig_tmp)
