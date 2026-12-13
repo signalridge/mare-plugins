@@ -535,7 +535,7 @@ return function(cfg, opts)
 				plugin_content_hash = plugin_content_hash,
 				fingerprint_error = fingerprint_error,
 				hash = cmd_hash,
-				dedup_key = source.dialect .. "\0legacy\0" .. table.concat(argv, "\0"),
+				dedup_key = source.dialect .. "\0legacy\0" .. (plugin_root or "") .. "\0" .. table.concat(argv, "\0"),
 				group_id = si .. ":Stop:notify",
 				matcher = nil,
 				literal = nil,
@@ -721,6 +721,8 @@ return function(cfg, opts)
 								.. (legacy_notify and "legacy" or "std")
 								.. "\0"
 								.. (runs_async and "async" or "sync")
+								.. "\0"
+								.. (plugin_root or "")
 								.. "\0"
 								.. hash_input,
 							group_id = si .. ":" .. event .. ":" .. gi,

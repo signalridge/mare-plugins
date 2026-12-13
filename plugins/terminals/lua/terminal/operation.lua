@@ -40,6 +40,7 @@ local function poll_operation(cfg, caps, r, op, token, op_cancel)
 		end
 		if
 			not op.cancelled
+			and not op.background
 			and now - op.started >= cfg.poll_interval_ms * 2
 			and quiet
 			and foreground
@@ -57,7 +58,12 @@ local function poll_operation(cfg, caps, r, op, token, op_cancel)
 		local idle_limit = cfg.idle_silence_ms
 			+ (view.prompt_generation > op.generation and cfg.handoff_grace_ms or 0)
 			+ (tail_pending and cfg.prompt_tail_grace_ms or 0)
-		if not op.cancelled and (op.empty or r.buffer.finish > op.initial_cursor) and idle_for >= idle_limit then
+		if
+			not op.cancelled
+			and not op.background
+			and (op.empty or r.buffer.finish > op.initial_cursor)
+			and idle_for >= idle_limit
+		then
 			op.reason = "inferred_idle"
 			break
 		end
@@ -216,12 +222,14 @@ return function(ctx, cfg, registry, caps, normalize_cfg)
 			}
 		end
 		function op:read(read_opts)
-			local delta, cursor, dropped = self.buffer:delta(
-				self.cursor,
-				math.min((read_opts or {}).max_bytes or cfg.read_max_bytes, cfg.read_max_bytes)
-			)
-			self.cursor = cursor
-			return { text = delta, dropped = dropped and 1 or 0, done = self.done or false }
+			local max_bytes = math.min((read_opts or {}).max_bytes or cfg.read_max_bytes, cfg.read_max_bytes)
+			local text, next_pos, dropped = self.buffer:read_at(self.cursor, max_bytes)
+			self.cursor = next_pos
+			return {
+				text = text,
+				dropped = dropped,
+				done = self.done == true and self.cursor >= self.buffer.finish,
+			}
 		end
 		function op:read_at(offset, read_opts)
 			local max_bytes = math.min((read_opts or {}).max_bytes or cfg.read_max_bytes, cfg.read_max_bytes)

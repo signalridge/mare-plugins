@@ -3768,4 +3768,302 @@ describe("terminal", function()
 		expect.eq(dirty.read_max_bytes, 4096)
 		expect.eq(dirty.handoff_grace_ms, 50)
 	end)
+
+	it("keeps background operations running past idle_silence_ms and stdin_read until exit or kill (#149)", function()
+		local orig_clock = mare.task.clock
+		local orig_sleep = mare.task.sleep
+		local fake_clock = 1000
+		local _restore <close> = setmetatable({}, {
+			__close = function()
+				mare.task.clock = orig_clock
+				mare.task.sleep = orig_sleep
+			end,
+		})
+		mare.task.clock = function()
+			return fake_clock
+		end
+		mare.task.sleep = function(ms, tok)
+			if tok and tok:is_cancelled() then
+				return
+			end
+			fake_clock = fake_clock + ms
+			orig_sleep(0)
+		end
+
+		local ocfg = copy_cfg()
+		ocfg.poll_interval_ms = 5
+		ocfg.idle_silence_ms = 20
+		ocfg.handoff_grace_ms = 5
+		ocfg.prompt_tail_grace_ms = 5
+		ocfg.timeout_ms = 500
+		local op_ctx = {
+			spawn = function(_, fn)
+				return mare.task.spawn(fn)
+			end,
+		}
+		local ops = Operation(op_ctx, ocfg, {}, { foreground = true, foreground_signals = true })
+
+		-- 1. Silent background command (e.g. `sleep 30`) with echoed input must NOT settle as inferred_idle (code 0).
+		local sleep_gen, sleep_tail = 1, ""
+		local sleep_fg = { pgid = 200, input_waiting = false }
+		local sleep_rec = {
+			busy = false,
+			closing = false,
+			eof = false,
+			shell_pgid = 100,
+			last_output = fake_clock,
+			buffer = Buffer.new(64 * 1024, 100),
+		}
+		sleep_rec.pty = {
+			view = function()
+				return { prompt_generation = sleep_gen, tail = sleep_tail, command_exit_code = 0 }
+			end,
+			foreground = function()
+				return sleep_fg
+			end,
+			write = function(_, data)
+				-- PTY echoes command text, advancing r.buffer.finish past op.initial_cursor.
+				sleep_rec.buffer:append(data)
+				sleep_rec.last_output = fake_clock
+			end,
+			signal = function() end,
+		}
+		local bg_sleep = ops:start(sleep_rec, "sleep 30\r", ocfg.timeout_ms, mare.task.token(), { background = true })
+		local mid_sleep = bg_sleep:wait({ timeout_ms = 100 })
+		expect.eq(mid_sleep.state, "running")
+		expect.eq(mid_sleep.wait_reason, nil)
+		expect.eq(mid_sleep.code, nil)
+		expect.eq(sleep_rec.busy, true)
+		expect.eq(sleep_rec.operation, bg_sleep)
+
+		-- Real command completion (shell prompt returns) settles the background operation cleanly.
+		sleep_gen = 2
+		sleep_tail = "mare> "
+		sleep_fg = { pgid = 100, input_waiting = false }
+		local done_sleep = bg_sleep:wait({})
+		expect.eq(done_sleep.state, "exited")
+		expect.eq(done_sleep.wait_reason, "prompt")
+		expect.eq(done_sleep.code, 0)
+		expect.eq(sleep_rec.busy, false)
+
+		-- 2. Background command waiting on stdin must NOT settle as stdin_read (code 0).
+		local stdin_gen, stdin_tail = 1, ""
+		local stdin_fg = { pgid = 201, input_waiting = true }
+		local stdin_signals = {}
+		local stdin_rec = {
+			busy = false,
+			closing = false,
+			eof = false,
+			shell_pgid = 100,
+			last_output = fake_clock,
+			buffer = Buffer.new(64 * 1024, 100),
+		}
+		stdin_rec.pty = {
+			view = function()
+				return { prompt_generation = stdin_gen, tail = stdin_tail }
+			end,
+			foreground = function()
+				return stdin_fg
+			end,
+			write = function(_, data)
+				stdin_rec.buffer:append(data)
+				stdin_rec.last_output = fake_clock
+			end,
+			signal = function(_, sig)
+				stdin_signals[#stdin_signals + 1] = sig
+				stdin_gen = 2
+				stdin_tail = "mare> "
+				stdin_fg = { pgid = 100, input_waiting = false }
+			end,
+		}
+		local bg_stdin = ops:start(stdin_rec, "read ans\r", ocfg.timeout_ms, mare.task.token(), { background = true })
+		local mid_stdin = bg_stdin:wait({ timeout_ms = 100 })
+		expect.eq(mid_stdin.state, "running")
+		expect.eq(mid_stdin.wait_reason, nil)
+		expect.eq(mid_stdin.code, nil)
+
+		bg_stdin:kill()
+		local killed_stdin = bg_stdin:wait({})
+		expect.eq(killed_stdin.state, "exited")
+		expect.eq(killed_stdin.cancelled, true)
+		expect.eq(killed_stdin.code, nil)
+		expect.eq(stdin_signals[1], "SIGINT")
+
+		-- 3. Foreground sends still settle via inferred_idle and stdin_read as before.
+		local fg_idle_rec = {
+			busy = false,
+			closing = false,
+			eof = false,
+			shell_pgid = 100,
+			last_output = fake_clock,
+			buffer = Buffer.new(64 * 1024, 100),
+		}
+		fg_idle_rec.pty = {
+			view = function()
+				return { prompt_generation = 1, tail = "" }
+			end,
+			foreground = function()
+				return { pgid = 202, input_waiting = false }
+			end,
+			write = function(_, data)
+				fg_idle_rec.buffer:append(data)
+				fg_idle_rec.last_output = fake_clock
+			end,
+		}
+		local fg_idle = ops:start(fg_idle_rec, "sleep 30\r", ocfg.timeout_ms, mare.task.token())
+		local fg_idle_st = fg_idle:wait({})
+		expect.eq(fg_idle_st.wait_reason, "inferred_idle")
+
+		local fg_stdin_rec = {
+			busy = false,
+			closing = false,
+			eof = false,
+			shell_pgid = 100,
+			last_output = fake_clock,
+			buffer = Buffer.new(64 * 1024, 100),
+		}
+		fg_stdin_rec.pty = {
+			view = function()
+				return { prompt_generation = 1, tail = "" }
+			end,
+			foreground = function()
+				return { pgid = 203, input_waiting = true }
+			end,
+			write = function(_, data)
+				fg_stdin_rec.buffer:append(data)
+				fg_stdin_rec.last_output = fake_clock
+			end,
+		}
+		local fg_stdin = ops:start(fg_stdin_rec, "read ans\r", ocfg.timeout_ms, mare.task.token())
+		local fg_stdin_st = fg_stdin:wait({})
+		expect.eq(fg_stdin_st.wait_reason, "stdin_read")
+	end)
+
+	it("reads operation output sequentially with exact dropped byte counts and unread-aware done (#153)", function()
+		local orig_clock = mare.task.clock
+		local orig_sleep = mare.task.sleep
+		local fake_clock = 1000
+		local _restore <close> = setmetatable({}, {
+			__close = function()
+				mare.task.clock = orig_clock
+				mare.task.sleep = orig_sleep
+			end,
+		})
+		mare.task.clock = function()
+			return fake_clock
+		end
+		mare.task.sleep = function(ms, tok)
+			if tok and tok:is_cancelled() then
+				return
+			end
+			fake_clock = fake_clock + ms
+			orig_sleep(0)
+		end
+
+		local op_ctx = {
+			spawn = function(_, fn)
+				return mare.task.spawn(fn)
+			end,
+		}
+
+		-- 1. Multi-chunk sequential read (> max_bytes) preserves unread bytes and keeps done=false until drained.
+		local cfg1 = copy_cfg()
+		cfg1.poll_interval_ms = 5
+		cfg1.handoff_grace_ms = 5
+		cfg1.prompt_tail_grace_ms = 5
+		cfg1.buffer_bytes = 256
+		cfg1.read_max_bytes = 64
+		local ops1 = Operation(op_ctx, cfg1, {}, { foreground = false, foreground_signals = false })
+		local gen1 = 1
+		local rec1 = {
+			busy = false,
+			closing = false,
+			eof = false,
+			last_output = fake_clock,
+			buffer = Buffer.new(256, 100),
+			pty = {
+				view = function()
+					return { prompt_generation = gen1, tail = gen1 == 2 and "mare> " or "" }
+				end,
+				foreground = function()
+					return nil
+				end,
+				write = function() end,
+			},
+		}
+		local op1 = ops1:start(rec1, "echo seq\r", 200, mare.task.token(), { background = true })
+		op1.buffer:append("0123456789abcdef")
+		gen1 = 2
+		expect.eq(op1:wait({}).state, "exited")
+		expect.eq(op1:status().unread, 16)
+
+		local c1 = op1:read({ max_bytes = 5 })
+		expect.eq(c1.text, "01234")
+		expect.eq(c1.dropped, 0)
+		expect.eq(c1.done, false)
+		expect.eq(op1:status().unread, 11)
+
+		local c2 = op1:read({ max_bytes = 5 })
+		expect.eq(c2.text, "56789")
+		expect.eq(c2.dropped, 0)
+		expect.eq(c2.done, false)
+		expect.eq(op1:status().unread, 6)
+
+		local c3 = op1:read({ max_bytes = 10 })
+		expect.eq(c3.text, "abcdef")
+		expect.eq(c3.dropped, 0)
+		expect.eq(c3.done, true)
+		expect.eq(op1:status().unread, 0)
+
+		local c4 = op1:read({ max_bytes = 10 })
+		expect.eq(c4.text, "")
+		expect.eq(c4.dropped, 0)
+		expect.eq(c4.done, true)
+
+		-- 2. Ring buffer overflow reports actual dropped byte count, not boolean-derived 1.
+		local cfg2 = copy_cfg()
+		cfg2.poll_interval_ms = 5
+		cfg2.handoff_grace_ms = 5
+		cfg2.prompt_tail_grace_ms = 5
+		cfg2.buffer_bytes = 64
+		cfg2.read_max_bytes = 16
+		local ops2 = Operation(op_ctx, cfg2, {}, { foreground = false, foreground_signals = false })
+		local gen2 = 1
+		local rec2 = {
+			busy = false,
+			closing = false,
+			eof = false,
+			last_output = fake_clock,
+			buffer = Buffer.new(64, 100),
+			pty = {
+				view = function()
+					return { prompt_generation = gen2, tail = gen2 == 2 and "mare> " or "" }
+				end,
+				foreground = function()
+					return nil
+				end,
+				write = function() end,
+			},
+		}
+		local op2 = ops2:start(rec2, "echo overflow\r", 200, mare.task.token(), { background = true })
+		-- 26 bytes into a 16-byte operation buffer drops the first 10 bytes ("abcdefghij").
+		op2.buffer:append("abcdefghijklmnopqrstuvwxyz")
+		local o1 = op2:read({ max_bytes = 6 })
+		expect.eq(o1.text, "klmnop")
+		expect.eq(o1.dropped, 10)
+		expect.eq(o1.done, false)
+
+		gen2 = 2
+		expect.eq(op2:wait({}).state, "exited")
+
+		local o2 = op2:read({ max_bytes = 6 })
+		expect.eq(o2.text, "qrstuv")
+		expect.eq(o2.dropped, 0)
+		expect.eq(o2.done, false)
+
+		local o3 = op2:read({ max_bytes = 16 })
+		expect.eq(o3.text, "wxyz")
+		expect.eq(o3.dropped, 0)
+		expect.eq(o3.done, true)
+	end)
 end)

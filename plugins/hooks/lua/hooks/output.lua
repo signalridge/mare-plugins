@@ -10,13 +10,14 @@ local function optional_string(v, what)
 end
 return function(text, event)
 	text = text:match("^%s*(.-)%s*$")
-	if text:sub(1, 1) ~= "{" then
+	local first = text:sub(1, 1)
+	local v = (first == "{" or first == "[") and mare.json.decode_lossless(text) or nil
+	if first ~= "{" and v == nil then
 		return {
 			decision = "allow",
 			context = (event == "SessionStart" or event == "UserPromptSubmit") and text ~= "" and text or nil,
 		}
 	end
-	local v = mare.json.decode_lossless(text)
 	fields(v, {
 		decision = true,
 		reason = true,
