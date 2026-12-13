@@ -59,6 +59,10 @@ for asset in (ROOT / "themes").glob("*.lua"):
             "low contrast",
         )
     assert contrast(palette["text"], palette["selection"]) >= 5, asset.name
+    if asset.name == "one-halfdark.lua":
+        assert "<string>OneHalfDark</string>" in source, (
+            "one-halfdark.lua must declare OneHalfDark in tmTheme <key>name</key>"
+        )
 
 if os.name == "nt":
     print("themes palette contrast checks passed (POSIX PTY snapshot suite skipped on Windows)")

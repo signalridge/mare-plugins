@@ -81,7 +81,7 @@ return {
 			if #s > 1 and not s:match("^[A-Za-z]:/$") then
 				s = s:gsub("/+$", "")
 			end
-			if mare and mare.os == "windows" then
+			if mare.os == "windows" then
 				s = s:lower()
 			end
 			return s
