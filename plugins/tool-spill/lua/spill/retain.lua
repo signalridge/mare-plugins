@@ -115,12 +115,22 @@ return function(result, budget, cfg, storage, llm, call)
 		return result
 	end
 
-	-- Replayed text/blocks have lost in-memory flags. Recover persisted suffix before budgeting.
-	local replay_body, replay_blocks, persisted
+	-- Replayed text/blocks have lost in-memory flags. Recover persisted suffix before budgeting,
+	-- but only when storage confirms the candidate handle belongs to this session.
+	local replay_body, replay_blocks, persisted, locator
 	if type(content) == "string" then
-		replay_body, persisted = notice_format.split(content)
+		replay_body, persisted, locator = notice_format.split(content)
 	elseif type(content) == "table" then
-		replay_blocks, persisted = notice_format.split_blocks(content)
+		replay_blocks, persisted, locator = notice_format.split_blocks(content)
+	end
+	if persisted then
+		local ok_probe, page = false, nil
+		if type(locator) == "string" and type(storage.read) == "function" then
+			ok_probe, page = pcall(storage.read, locator, { session_id = budget.session_id, offset = 1, limit = 1 })
+		end
+		if not (ok_probe and page ~= nil) then
+			replay_body, replay_blocks, persisted = nil, nil, nil
+		end
 	end
 
 	local has_image, text_parts, total_text_bytes, total_text_lines, total_images = budget_mod.inspect_content(content)

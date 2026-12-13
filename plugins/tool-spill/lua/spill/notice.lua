@@ -97,7 +97,7 @@ function M.split(text)
 	if not count or count > 9007199254740991 or tostring(count):find("e") then
 		return nil
 	end
-	return text:sub(1, start - 1):gsub("\n$", ""), candidate
+	return text:sub(1, start - 1):gsub("\n$", ""), candidate, locator
 end
 
 function M.split_blocks(blocks)
@@ -108,7 +108,7 @@ function M.split_blocks(blocks)
 	if type(last) ~= "table" or last.type ~= "text" or type(last.text) ~= "string" then
 		return nil
 	end
-	local body, persisted = M.split(last.text)
+	local body, persisted, locator = M.split(last.text)
 	if not persisted then
 		return nil
 	end
@@ -119,7 +119,7 @@ function M.split_blocks(blocks)
 	if body ~= "" then
 		copy[#copy + 1] = { type = "text", text = body }
 	end
-	return copy, persisted
+	return copy, persisted, locator
 end
 
 return M

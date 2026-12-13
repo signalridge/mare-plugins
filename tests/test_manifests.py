@@ -2,10 +2,12 @@
 
 import json
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -795,6 +797,31 @@ class ManifestCheckerTests(unittest.TestCase):
 
         (types_dir / "alpha.lua").write_text("---@meta\n-- drifted\n", encoding="utf-8")
         self.assert_rejected("drifted from")
+
+    def test_repo_manifests_and_readmes_require_mare_1_1_0_or_newer(self):
+        def parse_floor(req: str) -> tuple[int, int, int]:
+            match = re.fullmatch(r">=\s*(\d+)\.(\d+)\.(\d+)", req.strip())
+            self.assertIsNotNone(match, f"expected >=X.Y.Z floor, got {req!r}")
+            assert match is not None
+            return tuple(int(part) for part in match.groups())
+
+        manifests = [
+            REPO_ROOT / MANIFEST,
+            *sorted((REPO_ROOT / "plugins").glob(f"*/{MANIFEST}")),
+        ]
+        self.assertGreater(len(manifests), 1)
+        for path in manifests:
+            data = tomllib.loads(path.read_text(encoding="utf-8"))
+            self.assertGreaterEqual(
+                parse_floor(data["requires"]),
+                (1, 1, 0),
+                f"{path}: requires {data['requires']!r} is below Mare 1.1.0",
+            )
+        for readme_name in ("README.md", "README.zh-CN.md"):
+            first_lines = "\n".join(
+                (REPO_ROOT / readme_name).read_text(encoding="utf-8").splitlines()[:5]
+            )
+            self.assertIn(">= 1.1.0", first_lines, f"{readme_name} must document Mare >= 1.1.0")
 
 
 if __name__ == "__main__":

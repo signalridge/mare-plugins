@@ -397,6 +397,9 @@ function M.apply_record(board, rec)
 			t.lease_token = s.lease_token
 			t.lease_expires_at_ms = s.lease_expires_at_ms
 			t.completed_at_ms = s.completed_at_ms
+			if s.result ~= nil or t.status ~= "completed" then
+				t.result = s.result
+			end
 			t.revision = s.revision or (t.revision + 1)
 			t.notes = copy_notes(s.notes)
 			t.updated_at_ms = s.updated_at_ms or t.updated_at_ms

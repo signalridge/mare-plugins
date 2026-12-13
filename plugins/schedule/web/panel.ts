@@ -46,6 +46,13 @@ interface DurableSchedule {
     kind: string;
     session_id?: string;
   };
+  delivery_history?: {
+    record_count?: number;
+    earlier_records_unavailable?: boolean;
+    earlier_records_pruned?: boolean;
+    last_delivery?: DeliveryHistoryRecord | null;
+  };
+  last_delivery?: DeliveryHistoryRecord | null;
   status: "active" | "paused" | "ended";
   updated_at: string;
   last_error?: { code?: string; message?: string; at?: string } | string | null;
@@ -90,6 +97,30 @@ function formatScheduleError(err: DurableSchedule["last_error"]): string | null 
   return `${code}${msg}${at}`;
 }
 
+function deliverySignature(item: DurableSchedule | undefined): string {
+  if (!item) return "";
+  const recordCount = item.delivery_history?.record_count ?? null;
+  const last = item.delivery_history?.last_delivery ?? item.last_delivery ?? null;
+  return JSON.stringify({
+    record_count: recordCount,
+    last_delivery: last
+      ? {
+          message_id: last.message_id ?? null,
+          input_id: last.input_id ?? null,
+          delivered_at: last.delivered_at ?? null,
+          scheduled_at: last.scheduled_at ?? null,
+        }
+      : null,
+  });
+}
+
+function canToggleDurableTarget(item: DurableSchedule, sessionId: string | undefined): boolean {
+  return (
+    item.target?.kind !== "session" ||
+    (typeof sessionId === "string" && item.target.session_id === sessionId)
+  );
+}
+
 function scheduleBadge(status: string): string {
   switch (status) {
     case "active":
@@ -114,6 +145,7 @@ export async function mountSchedulePanel(ctx: MarePanelContext) {
   };
   let activeTab: ScheduleTab = "all";
   let expandedId: string | null = null;
+  let expandedDeliverySig: string | null = null;
   let expandedHistory: DeliveryHistoryRecord[] = [];
   let historyTruncated = false;
   let historyNextBefore: string | null = null;
@@ -130,6 +162,7 @@ export async function mountSchedulePanel(ctx: MarePanelContext) {
     onRefresh: () => void refresh(),
   });
 
+  const boundSessionId = ctx.binding.scope === "session" ? ctx.binding.session_id : undefined;
   const canControlLoop = hasPanelMethod(ctx, "schedule.control");
   const canToggleDurable = hasPanelMethod(ctx, "schedule.toggle_durable");
   const canHistory = hasPanelMethod(ctx, "schedule.history");
@@ -153,7 +186,7 @@ export async function mountSchedulePanel(ctx: MarePanelContext) {
   };
 
   const toggleDurable = async (item: DurableSchedule): Promise<void> => {
-    if (!canToggleDurable || mutating) return;
+    if (!canToggleDurable || mutating || !canToggleDurableTarget(item, boundSessionId)) return;
     mutating = true;
     actionError = null;
     render();
@@ -171,24 +204,20 @@ export async function mountSchedulePanel(ctx: MarePanelContext) {
     }
   };
 
-  const inspectDurable = async (id: string): Promise<void> => {
-    if (expandedId === id) {
-      historySeq += 1;
-      expandedId = null;
-      expandedHistory = [];
-      historyTruncated = false;
-      historyNextBefore = null;
-      historyLoading = false;
-      render();
-      return;
-    }
+  const loadFirstHistoryPage = async (
+    id: string,
+    opts?: { clearExisting?: boolean; clearActionError?: boolean },
+  ): Promise<void> => {
     const reqSeq = ++historySeq;
-    expandedId = id;
-    expandedHistory = [];
+    if (opts?.clearExisting) {
+      expandedHistory = [];
+    }
     historyTruncated = false;
     historyNextBefore = null;
     historyLoading = Boolean(canHistory);
-    actionError = null;
+    if (opts?.clearActionError) {
+      actionError = null;
+    }
     render();
     if (canHistory) {
       try {
@@ -216,6 +245,24 @@ export async function mountSchedulePanel(ctx: MarePanelContext) {
     if (!ctx.signal.aborted && expandedId === id && reqSeq === historySeq) {
       render();
     }
+  };
+
+  const inspectDurable = async (id: string): Promise<void> => {
+    if (expandedId === id) {
+      historySeq += 1;
+      expandedId = null;
+      expandedDeliverySig = null;
+      expandedHistory = [];
+      historyTruncated = false;
+      historyNextBefore = null;
+      historyLoading = false;
+      render();
+      return;
+    }
+    expandedId = id;
+    const item = (snapshot.durable?.items ?? []).find((i) => i.record.id === id);
+    expandedDeliverySig = deliverySignature(item);
+    await loadFirstHistoryPage(id, { clearExisting: true, clearActionError: true });
   };
 
   const loadOlderHistory = async (): Promise<void> => {
@@ -414,7 +461,12 @@ export async function mountSchedulePanel(ctx: MarePanelContext) {
                   el("div", { className: "row" }, [
                     el("div", { className: "row-wrap muted mono" }, [
                       el("span", { text: `next: ${item.record.scheduled_at}` }),
-                      item.target?.kind && el("span", { text: `target: ${item.target.kind}` }),
+                      item.target?.kind &&
+                        el("span", {
+                          text: item.target.session_id
+                            ? `target: ${item.target.kind} (${item.target.session_id})`
+                            : `target: ${item.target.kind}`,
+                        }),
                     ]),
                     el("div", { className: "row-wrap" }, [
                       canHistory &&
@@ -427,6 +479,7 @@ export async function mountSchedulePanel(ctx: MarePanelContext) {
                         }),
                       canToggleDurable &&
                         item.status !== "ended" &&
+                        canToggleDurableTarget(item, boundSessionId) &&
                         el("button", {
                           key: `toggle:${item.record.id}`,
                           className: "btn btn-sm btn-accent",
@@ -558,14 +611,28 @@ export async function mountSchedulePanel(ctx: MarePanelContext) {
     if (ctx.signal.aborted || loading) return;
     loading = true;
     renderHeader();
+    let reloadHistoryId: string | null = null;
     try {
       const next = await callPanelMethod<ScheduleSnapshot>(ctx, "schedule.snapshot", {});
       if (ctx.signal.aborted) return;
       snapshot = next;
-      if (expandedId && !(next.durable?.items ?? []).some((i) => i.record.id === expandedId)) {
-        historySeq += 1;
-        expandedId = null;
-        expandedHistory = [];
+      if (expandedId) {
+        const nextExpanded = (next.durable?.items ?? []).find((i) => i.record.id === expandedId);
+        if (!nextExpanded) {
+          historySeq += 1;
+          expandedId = null;
+          expandedDeliverySig = null;
+          expandedHistory = [];
+          historyTruncated = false;
+          historyNextBefore = null;
+          historyLoading = false;
+        } else if (canHistory) {
+          const nextSig = deliverySignature(nextExpanded);
+          if (expandedDeliverySig !== nextSig) {
+            expandedDeliverySig = nextSig;
+            reloadHistoryId = expandedId;
+          }
+        }
       }
       refreshError = null;
     } catch (err) {
@@ -574,6 +641,9 @@ export async function mountSchedulePanel(ctx: MarePanelContext) {
     } finally {
       loading = false;
       if (!ctx.signal.aborted) render();
+    }
+    if (reloadHistoryId && !ctx.signal.aborted && expandedId === reloadHistoryId) {
+      await loadFirstHistoryPage(reloadHistoryId, { clearExisting: false, clearActionError: false });
     }
   };
 

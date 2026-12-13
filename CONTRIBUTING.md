@@ -7,11 +7,11 @@
 - [lua-language-server](https://github.com/LuaLS/lua-language-server) (`lua-language-server`, pinned to `3.19.2` in CI, for strict contract checking in `scripts/lua_typecheck.py`)
 - Python 3 (`python3`)
 - Lua 5.4 (`lua`)
-- A `mare` 1.0.0+ binary (for `run-specs.sh` and E2E suites)
+- A `mare` 1.1.0+ binary (for `run-specs.sh` and E2E suites)
 
 ## Manifest Conventions
 
-- The root `mare-plugin.toml` and each `plugins/<name>/mare-plugin.toml` must declare `name`, `version` (matching `.release-please-manifest.json["."]`), `requires` (`>=1.0.0`), `description`, and `category`.
+- The root `mare-plugin.toml` and each `plugins/<name>/mare-plugin.toml` must declare `name`, `version` (matching `.release-please-manifest.json["."]`), `requires` (`>=1.1.0`), `description`, and `category`.
 - Plugin directory names must match their manifest `name` (without `.`).
 
 ## Verification Before Opening a PR
