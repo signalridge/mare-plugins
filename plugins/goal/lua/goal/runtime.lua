@@ -1,6 +1,25 @@
 -- Independent implementation of the goal round driver.
 -- Mare adaptations: public admission claims; domain revisions separate from
 -- durable usage journal sequence; source=goal alone never authorizes a round claim.
+local APP_READY_KEY = "goal.app_ready"
+
+local function host_ready()
+	local app_ns = (mare --[[@as { app?: { ready?: fun(): boolean } }]]).app
+	if type(app_ns) == "table" and type(app_ns.ready) == "function" then
+		local ok, ready = pcall(app_ns.ready)
+		if ok then
+			return ready == true
+		end
+	end
+	return type(mare.g) == "table" and mare.g[APP_READY_KEY] == true
+end
+
+local function remember_app_ready()
+	if type(mare.g) == "table" then
+		mare.g[APP_READY_KEY] = true
+	end
+end
+
 return function(ctx, store, serial, policy, cfg)
 	local M = {
 		stopped = false,
@@ -13,6 +32,16 @@ return function(ctx, store, serial, policy, cfg)
 		pending_reference_delivery = nil,
 	}
 	local pending = false
+	local ready_pending = false
+	local function mark_ready()
+		ready_pending = false
+		if M.disposed or M.host_shutdown then
+			return
+		end
+		remember_app_ready()
+		M.ready = true
+		M.kick()
+	end
 	local function snapshot()
 		return store.get(), store.revision, store.owner()
 	end
@@ -547,6 +576,29 @@ return function(ctx, store, serial, policy, cfg)
 			M.stopped = true
 			mare.ui.notify("Goal recovery requires /goal resume after checking interrupted work and usage", "warning")
 		end
+		if not M.ready and not ready_pending and host_ready() then
+			local lib = require("mare_lib")
+			local kernel = nil
+			if lib.callable(ctx.get) then
+				local ok_k, k = pcall(ctx.get, ctx, "kernel")
+				if ok_k then
+					kernel = k
+				end
+			end
+			if lib.callable(ctx.spawn) and kernel and lib.callable(kernel.reload_barrier) then
+				ready_pending = true
+				local ok_spawn = pcall(ctx.spawn, ctx, function()
+					pcall(kernel.reload_barrier, kernel)
+					mark_ready()
+				end)
+				if not ok_spawn then
+					ready_pending = false
+				end
+			else
+				remember_app_ready()
+				M.ready = true
+			end
+		end
 		M.kick()
 	end
 	local function guarded(fn, abort)
@@ -725,10 +777,8 @@ return function(ctx, store, serial, policy, cfg)
 	ctx:on("compact/completed", drain_pending)
 	ctx:on("turn/completed", guarded(M.finish, false))
 	ctx:on("session/changed", M.restore)
-	ctx:on("app/ready", function()
-		M.ready = true
-		M.kick()
-	end)
+	ctx:on("app/ready", mark_ready)
+	ctx:on("reload/completed", mark_ready)
 	local function plan_state_gated(s)
 		return type(s) == "table" and (s.active == true or s.pending == true)
 	end
@@ -826,6 +876,7 @@ return function(ctx, store, serial, policy, cfg)
 		M.stopped = true
 		M.host_shutdown = true
 		M.ready = false
+		ready_pending = false
 	end)
 	ctx:effect(function()
 		return function()

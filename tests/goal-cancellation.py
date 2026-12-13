@@ -361,7 +361,7 @@ try:
 finally:
     client.close()
 
-client = Client("reload", [PAUSE, {"text": "explicitly resumed reloaded goal paused"}])
+client = Client("reload", [PAUSE, {"text": "reloaded goal auto-continued and paused"}])
 try:
     client.call("events.subscribe", {"session_id": client.session_id, "include": ["goal-probe/*", "turn/*", "agent/*"]})
     client.call("commands.run", {"line": "/plan on"})
@@ -381,9 +381,36 @@ try:
         )
     )
     assert client.goal()["status"] == "active"
+    assert not any(event["type"] == "turn/started" for event in client.events), "goal started while plan_mode active"
     client.call("commands.run", {"line": "/plan off"})
-    assert not any(event["type"] == "turn/started" for event in client.events), "reload silently rearmed continuation"
-    client.call("commands.run", {"line": "/goal resume"})
+    client.wait_settled()
+    goal = client.goal()
+    assert goal["status"] == "paused" and goal["rounds_started"] == 1 and goal["audit_rounds"] == 1, goal
+finally:
+    client.close()
+
+client = Client("full-reload", [PAUSE, {"text": "full-reloaded goal auto-continued and paused"}])
+try:
+    client.call("events.subscribe", {"session_id": client.session_id, "include": ["goal-probe/*", "turn/*", "agent/*"]})
+    client.call("commands.run", {"line": "/plan on"})
+    client.call("commands.run", {"line": "/goal full reload an idle active goal"})
+    client.events.clear()
+    client.started_order.clear()
+    client.started_seen.clear()
+    client.waited_ids.clear()
+    client.completed_ids.clear()
+    client.call("commands.run", {"line": "/reload"})
+    client.wait(
+        lambda: isinstance(
+            (client.call("agent.get", {"session_id": client.session_id}).get("activity") or {})
+            .get("extra", {})
+            .get("goal"),
+            dict,
+        )
+    )
+    assert client.goal()["status"] == "active"
+    assert not any(event["type"] == "turn/started" for event in client.events), "goal started while plan_mode active"
+    client.call("commands.run", {"line": "/plan off"})
     client.wait_settled()
     goal = client.goal()
     assert goal["status"] == "paused" and goal["rounds_started"] == 1 and goal["audit_rounds"] == 1, goal

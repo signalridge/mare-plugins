@@ -58,6 +58,7 @@ describe("goal", function()
 	local orig_exec, orig_exec_current
 	local orig_input_ns
 	local orig_ui_notify, orig_ui_select, orig_ui_input
+	local orig_app_ns, orig_goal_app_ready
 
 	before_each(function()
 		records, fail, switched = {}, false, false
@@ -73,6 +74,13 @@ describe("goal", function()
 		orig_ui_notify = mare.ui.notify
 		orig_ui_select = mare.ui.select
 		orig_ui_input = mare.ui.input
+		orig_app_ns = (mare --[[@as { app?: any }]]).app
+		if type(mare.g) == "table" then
+			orig_goal_app_ready = mare.g["goal.app_ready"]
+			mare.g["goal.app_ready"] = nil
+		else
+			orig_goal_app_ready = nil
+		end
 
 		mare.task.now = function()
 			return 1000
@@ -155,6 +163,11 @@ describe("goal", function()
 		mare.ui.notify = orig_ui_notify
 		mare.ui.select = orig_ui_select
 		mare.ui.input = orig_ui_input
+		local mare_any = mare --[[@as { app?: any }]]
+		mare_any.app = orig_app_ns
+		if type(mare.g) == "table" then
+			mare.g["goal.app_ready"] = orig_goal_app_ready
+		end
 	end)
 
 	it("enforces journal CAS, tombstone, write failure, corrupt latest, and owner fence", function()
@@ -2624,5 +2637,148 @@ describe("goal", function()
 		local paused, err = rt.status("paused", true)
 		expect.truthy(paused, tostring(err))
 		expect.eq(paused.status, "paused")
+	end)
+
+	it("resumes auto-continuation of restored active goals after /reload and reload_config (#166)", function()
+		local function make_reload_harness(opts)
+			opts = opts or {}
+			local saved = make_goal("reload-goal")
+			saved.last_reason = "disposed"
+			local journal_records = {
+				{ version = 2, revision = 1, cleared = false, goal = saved },
+			}
+			local listeners, svcs, prompts = {}, {}, {}
+			local barrier_token = opts.with_barrier and mare.task.token() or nil
+			local barrier_entered = false
+			local g_ctx = {
+				session = {
+					info = function()
+						return { session_id = "reload-sess", session_epoch = "reload-gen" }
+					end,
+					identity = function()
+						return "owner:reload-sess:reload-gen"
+					end,
+					available = function()
+						return true
+					end,
+					list_records = function()
+						return { data = journal_records }
+					end,
+					add_record = function(_, _, value)
+						journal_records[#journal_records + 1] = value
+						return { durable = true }
+					end,
+				},
+				agent = {
+					get = function()
+						return { busy = false, queued = 0 }
+					end,
+					list_queue = function()
+						return { data = {} }
+					end,
+					prompt = function(_, text, popts)
+						prompts[#prompts + 1] = { text = text, opts = popts }
+						return { status = "started", turn_id = "auto-reload-" .. tostring(#prompts) }
+					end,
+					cancel = function() end,
+					register_activity = function() end,
+				},
+				context = { invalidate = function() end, section = function() end },
+				ui = { invalidate = function() end },
+				commands = { register = function() end },
+				tools = { register = function() end },
+				policy = { voter = function() end },
+				bus = { emit = function() end },
+				on = function(_, name, fn)
+					listeners[name] = listeners[name] or {}
+					listeners[name][#listeners[name] + 1] = fn
+				end,
+				provide = function(_, name, svc)
+					svcs[name] = svc
+				end,
+				after = function()
+					return { cancel = function() end }
+				end,
+				effect = function() end,
+				inject = function() end,
+				get = function(_, name)
+					if name == "kernel" and barrier_token then
+						return {
+							reload_barrier = function()
+								barrier_entered = true
+								barrier_token:wait()
+							end,
+						}
+					end
+					return nil
+				end,
+				spawn = function(_, fn)
+					return mare.task.spawn(fn)
+				end,
+			}
+			local function fire(name, ev)
+				for _, fn in ipairs(listeners[name] or {}) do
+					fn(ev)
+				end
+			end
+			return {
+				ctx = g_ctx,
+				svcs = svcs,
+				prompts = prompts,
+				fire = fire,
+				barrier_token = barrier_token,
+				barrier_entered = function()
+					return barrier_entered
+				end,
+			}
+		end
+
+		-- 1. Full /reload on v1.1.0 without app/ready: reload/completed arms M.ready and kicks.
+		local h1 = make_reload_harness()
+		plugin.apply(h1.ctx, { default_max_rounds = 16, blocked_after_consecutive_rounds = 3 })
+		expect.eq(#h1.prompts, 0)
+		expect.eq(h1.svcs.goals:get().goal.activation, "disarmed")
+		h1.fire("reload/completed", { reloaded = { "goal" } })
+		expect.eq(h1.svcs.goals:get().goal.activation, "armed")
+		expect.eq(#h1.prompts, 1)
+
+		-- 2. Config-change reload (/reload config) on v1.1.0: mare.g remembers readiness and waits
+		--    for kernel:reload_barrier() before arming M.ready and kicking (no reload/completed).
+		local h2 = make_reload_harness({ with_barrier = true })
+		plugin.apply(h2.ctx, { default_max_rounds = 16, blocked_after_consecutive_rounds = 3 })
+		mare.task.sleep(0)
+		expect.truthy(h2.barrier_entered())
+		expect.eq(#h2.prompts, 0)
+		expect.eq(h2.svcs.goals:get().goal.activation, "disarmed")
+		h2.barrier_token:cancel()
+		mare.task.sleep(10)
+		expect.eq(h2.svcs.goals:get().goal.activation, "armed")
+		expect.eq(#h2.prompts, 1)
+
+		-- 3. Future Core #1053 (mare.app.ready): false keeps cold startup gated; true arms reload even
+		--    when mare.g["goal.app_ready"] was cleared/absent.
+		if type(mare.g) == "table" then
+			mare.g["goal.app_ready"] = nil
+		end
+		local mare_any = mare --[[@as { app?: any }]]
+		mare_any.app = {
+			ready = function()
+				return false
+			end,
+		}
+		local h3 = make_reload_harness()
+		plugin.apply(h3.ctx, { default_max_rounds = 16, blocked_after_consecutive_rounds = 3 })
+		expect.eq(#h3.prompts, 0)
+		expect.eq(h3.svcs.goals:get().goal.activation, "disarmed")
+
+		mare_any.app = {
+			ready = function()
+				return true
+			end,
+		}
+		local h4 = make_reload_harness()
+		plugin.apply(h4.ctx, { default_max_rounds = 16, blocked_after_consecutive_rounds = 3 })
+		expect.eq(h4.svcs.goals:get().goal.activation, "armed")
+		expect.eq(#h4.prompts, 1)
 	end)
 end)

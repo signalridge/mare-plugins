@@ -442,8 +442,13 @@ def run_enabled(binary, env, base, home, work_a, work_b):
         while a.wait_response(a.request("status.get", {}))["state"] != "idle":
             assert time.monotonic() < deadline, "A did not settle after abort"
             time.sleep(0.05)
-        # Invalidate B's receiving session before answering ask_held: must not deliver into new session.
-        b.wait_response(b.request("session.create", {}))
+        # Invalidate B's receiving session before answering ask_held: must not deliver into
+        # either the closed session or the new session (multi-session RPC keeps prior sessions
+        # open across session.create until session.close).
+        old_b_sid = b.sid()
+        new_b = b.wait_response(b.request("session.create", {}))
+        if new_b.get("session_id") != old_b_sid:
+            b.wait_response(b.request("session.close", {"session_id": old_b_sid}))
         b.send({"jsonrpc": "2.0", "id": ask_held["id"], "result": {"index": 0}})
         b.wait_response(b.request("status.get", {}))
         assert all(v.get("method") != "ui.select" for v in b.messages), (
