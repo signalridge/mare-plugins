@@ -19,15 +19,17 @@ describe("spill", function()
 	mare.test.after_each(function()
 		mare.log = real_log
 	end)
-	local orig_text_tokens, orig_spill
+	local orig_text_tokens, orig_text_retain, orig_spill
 
 	before_each(function()
 		orig_text_tokens = mare.text.tokens
+		orig_text_retain = mare.text.retain
 		orig_spill = mare.spill
 	end)
 
 	after_each(function()
 		mare.text.tokens = orig_text_tokens
+		mare.text.retain = orig_text_retain
 		mare.spill = orig_spill
 	end)
 
@@ -1222,5 +1224,30 @@ describe("spill", function()
 		expect.falsy(small_res.truncated)
 		expect.eq(small_res.output_notice, nil)
 		expect.eq(small_res.content, small_spoofed)
+	end)
+
+	it("delegates non-token trim_text_body directly to mare.text.retain without Lua fallback", function()
+		expect.eq(budget.retain_text_bytes_lines, nil)
+		local seen = nil
+		mare.text.retain = function(text, opts)
+			seen = { text = text, opts = opts }
+			return "kept\n" .. opts.suffix, true
+		end
+		local out = budget.trim_text_body("hello world", "[notice]", nil, 64, 4, nil)
+		expect.eq(out, "kept")
+		expect.eq(seen.text, "hello world")
+		expect.eq(seen.opts.max_bytes, 64)
+		expect.eq(seen.opts.max_lines, 4)
+		expect.eq(seen.opts.suffix, "[notice]")
+
+		mare.text.retain = function(_, opts)
+			return opts.suffix, true
+		end
+		expect.eq(budget.trim_text_body("hello world", "[notice]", nil, 64, 4, nil), "")
+
+		mare.text.retain = nil
+		expect.error(function()
+			budget.trim_text_body("hello world", "[notice]", nil, 64, 4, nil)
+		end)
 	end)
 end)

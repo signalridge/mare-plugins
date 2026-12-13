@@ -108,81 +108,13 @@ function M.retain_text_tokens(text, notice, max_tokens, max_bytes, max_lines, me
 	return body
 end
 
-function M.retain_text_bytes_lines(text, notice, max_bytes, max_lines)
-	if #notice > max_bytes or count_lines(notice) > max_lines then
-		error("output budget cannot fit recovery notice")
-	end
-	local avail_bytes = max_bytes - (#notice + 1)
-	local avail_lines = max_lines - count_lines(notice)
-	if avail_bytes <= 0 or avail_lines <= 0 then
-		return notice
-	end
-	local om_worst = notice_format.format_omission(#text, 0)
-	local content_bytes = avail_bytes - #om_worst - 2
-	if content_bytes <= 0 or avail_lines <= 1 then
-		if #om_worst + 1 + #notice <= max_bytes and count_lines(om_worst) + count_lines(notice) <= max_lines then
-			return om_worst .. "\n" .. notice
-		end
-		return notice
-	end
-	local head_bytes = math.ceil(content_bytes * 0.6)
-	local tail_bytes = content_bytes - head_bytes
-	local head = utf8_prefix(text, head_bytes)
-	local tail = utf8_suffix(text:sub(#head + 1), tail_bytes)
-	local function build(h, t)
-		local ob = #text - #h - #t
-		local parts = {}
-		if h ~= "" then
-			parts[#parts + 1] = h
-		end
-		if ob > 0 then
-			parts[#parts + 1] = notice_format.format_omission(ob, 0)
-		end
-		if t ~= "" then
-			parts[#parts + 1] = t
-		end
-		parts[#parts + 1] = notice
-		return table.concat(parts, "\n")
-	end
-	local out = build(head, tail)
-	while #out > max_bytes or count_lines(out) > max_lines do
-		if #head == 0 and #tail == 0 then
-			if #om_worst + 1 + #notice <= max_bytes and count_lines(om_worst) + count_lines(notice) <= max_lines then
-				return om_worst .. "\n" .. notice
-			end
-			return notice
-		end
-		if #tail >= #head and #tail > 0 then
-			local nl = tail:find("\n", 1, true)
-			if count_lines(out) > max_lines and nl then
-				tail = tail:sub(nl + 1)
-			else
-				tail = utf8_suffix(tail, math.floor(#tail / 2))
-			end
-		else
-			local last_nl = head:match(".*()\n")
-			if count_lines(out) > max_lines and last_nl and last_nl > 1 then
-				head = head:sub(1, last_nl - 1)
-			else
-				head = utf8_prefix(head, math.floor(#head / 2))
-			end
-		end
-		out = build(head, tail)
-	end
-	return out
-end
-
 function M.trim_text_body(text, notice, max_tokens, bytes, lines, measure_fn)
 	if max_tokens ~= nil then
 		return M.retain_text_tokens(text, notice, max_tokens, bytes, lines, measure_fn)
 	end
-	if _G.mare and _G.mare.text and _G.mare.text.retain then
-		local preview = _G.mare.text.retain(text, { max_bytes = bytes, max_lines = lines, suffix = notice })
-		-- The core owns the final notice reservation, so return the preview body without a duplicate notice.
-		return preview:sub(1, -#notice - 1):gsub("\n$", "")
-	end
-	local plain = M.retain_text_bytes_lines(text, notice, bytes, lines)
-	return plain:sub(1, -#notice - 1):gsub("\n$", "")
+	local preview = mare.text.retain(text, { max_bytes = bytes, max_lines = lines, suffix = notice })
+	-- The core owns the final notice reservation, so return the preview body without a duplicate notice.
+	return preview:sub(1, -#notice - 1):gsub("\n$", "")
 end
 
 local function collect_head_blocks(blocks, head_tokens, head_bytes, measured, measure_fn)
