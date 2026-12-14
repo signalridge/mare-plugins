@@ -291,11 +291,7 @@ function M.classify_wait_outcome(wait_ok, res)
 end
 
 function M.default_spawn_runner(spawn_opts, opts)
-	local spawn_fn = mare and mare.subagent and mare.subagent.start
-	if type(spawn_fn) ~= "function" then
-		return { ok = false, status = "failed", error = "mare.subagent.start is unavailable" }
-	end
-	local ok, handle_or_err = pcall(spawn_fn, spawn_opts)
+	local ok, handle_or_err = pcall(mare.subagent.start, spawn_opts)
 	if not ok then
 		return { ok = false, status = "failed", error = tostring(handle_or_err) }
 	end

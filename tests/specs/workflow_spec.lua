@@ -4200,4 +4200,95 @@ describe("workflow", function()
 		expect.eq(res.details.run.logs[2].message, "true")
 		expect.eq(res.details.run.logs[3].message, "nil")
 	end)
+
+	it("calls v1.1.0-guaranteed mare.o, mare.subagent.start, and mare.subagent.tool_allowed directly (#170)", function()
+		local policy_mod = require("workflow.policy")
+		local runner_mod = require("workflow.runner")
+
+		-- 1. policy.resolve_effective_stop_grace reads mare.o directly without mare/mare.o guard.
+		local orig_o = mare.o
+		local orig_subagent = mare.subagent
+		local _restore <close> = setmetatable({}, {
+			__close = function()
+				mare.o = orig_o
+				mare.subagent = orig_subagent
+			end,
+		})
+		mare.o = { plugins = { tools = { cancel_grace_ms = 800 } } }
+		expect.eq(policy_mod.resolve_effective_stop_grace({ stop_grace_ms = 3000 }, {}), 400)
+		mare.o = nil
+		expect.error(function()
+			policy_mod.resolve_effective_stop_grace({ stop_grace_ms = 3000 }, {})
+		end)
+		mare.o = orig_o
+
+		-- 2. runner.default_spawn_runner calls mare.subagent.start directly without unavailable guard.
+		mare.subagent = { start = nil }
+		local r = runner_mod.default_spawn_runner({ prompt = "x" }, {})
+		expect.falsy(r.ok)
+		expect.eq(r.status, "failed")
+		expect.falsy(r.error == "mare.subagent.start is unavailable")
+
+		-- 3. engine calls mare.subagent.tool_allowed directly when checking call_tool fallback.
+		mare.subagent = {
+			start = orig_subagent.start,
+			tool_allowed = nil,
+		}
+		local eng = engine_mod.new({
+			ctx = {
+				tools = {
+					list = function()
+						return {
+							data = {
+								{ name = "read", exposure = "always" },
+								{ name = "tool_search", exposure = "always" },
+								{ name = "call_tool", exposure = "always" },
+							},
+						}
+					end,
+					get = function(_, name)
+						if name == "read" or name == "tool_search" or name == "call_tool" then
+							return { name = name, exposure = "always" }
+						end
+						return nil
+					end,
+					is_disabled = function()
+						return false
+					end,
+					discovery_sources = function()
+						return { "mcp:cold" }
+					end,
+				},
+			},
+			get_cfg = function()
+				return test_cfg({ max_concurrent_agents = 1, stop_grace_ms = 50, sync_timeout_ms = 5000 })
+			end,
+			svc = {
+				llm = {
+					current = function()
+						return { ref = "anthropic/claude-native", tool_update = "addition_only" }
+					end,
+					resolve = function(_, ref)
+						return { ref = ref, tool_update = "addition_only" }
+					end,
+				},
+				subagent = {
+					list_types = function()
+						return { data = { { name = "general" } } }
+					end,
+				},
+			},
+			runner = function()
+				return { ok = true, text = "ok" }
+			end,
+		})
+		local res = eng.run({
+			meta = { name = "direct-tool-allowed", description = "Require mare.subagent.tool_allowed" },
+			script = [[ return agent("run", { tools = { "read", "tool_search", "mcp__cold__fetch" } }) ]],
+		}, {
+			declared_tools = { "read", "tool_search" },
+		})
+		expect.truthy(res.is_error)
+		expect.truthy(tostring(res.content):find("tool_allowed", 1, true) ~= nil)
+	end)
 end)

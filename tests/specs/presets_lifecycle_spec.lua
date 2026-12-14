@@ -169,47 +169,29 @@ describe("presets lifecycle", function()
 		expect.eq(conc_gen.constraint(), nil)
 	end)
 
-	it("falls back to pure-coroutine yield when mare.task.channel is absent", function()
+	it("delegates lock serialization directly to mare.task.channel without coroutine-yield fallback (#170)", function()
 		mare.task.channel = nil
-		local fallback_conc = H.fixture(async_defs, nil, { models = async_models })
-		fallback_conc.on_set_model = function(ref)
+		local no_fallback = H.fixture(async_defs, nil, { models = async_models })
+		no_fallback.on_set_model = function(ref)
 			if ref == "model-a" then
 				coroutine.yield("yield-model-a")
 			end
 		end
 
 		local co_a = coroutine.create(function()
-			return fallback_conc.service.select(nil, nil, "a")
+			return no_fallback.service.select(nil, nil, "a")
 		end)
 		local co_b = coroutine.create(function()
-			return fallback_conc.service.select(nil, nil, "b")
+			return no_fallback.service.select(nil, nil, "b")
 		end)
 
 		local ok_a, y_a = coroutine.resume(co_a)
 		expect.truthy(ok_a)
 		expect.eq(y_a, "yield-model-a")
 
-		local ok_b = coroutine.resume(co_b)
-		expect.truthy(ok_b)
-		expect.eq(coroutine.status(co_b), "suspended")
-		expect.eq(fallback_conc.model.ref, "model-a")
-		expect.eq(fallback_conc.service.current().id, nil)
-
-		local ok_a2, res_a = coroutine.resume(co_a)
-		expect.truthy(ok_a2)
-		expect.eq(res_a, true)
-		expect.eq(coroutine.status(co_a), "dead")
-		expect.eq(fallback_conc.service.current().id, "a")
-		expect.eq(fallback_conc.model.ref, "model-a")
-
-		local ok_b2, res_b = coroutine.resume(co_b)
-		expect.truthy(ok_b2)
-		expect.eq(res_b, true)
-		expect.eq(coroutine.status(co_b), "dead")
-		expect.eq(fallback_conc.service.current().id, "b")
-		expect.eq(fallback_conc.model.ref, "model-b")
-		expect.truthy(fallback_conc:prompt():find("PROMPT_B", 1, true))
-		expect.eq(fallback_conc.constraint()[1], "bash")
+		local ok_b, err_b = coroutine.resume(co_b)
+		expect.falsy(ok_b)
+		expect.truthy(tostring(err_b):find("channel", 1, true) ~= nil)
 	end)
 
 	it("persists default and staged across reload/restart and auto-applies on new sessions only", function()

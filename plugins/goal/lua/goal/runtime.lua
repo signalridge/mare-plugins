@@ -11,13 +11,11 @@ local function host_ready()
 			return ready == true
 		end
 	end
-	return type(mare.g) == "table" and mare.g[APP_READY_KEY] == true
+	return mare.g[APP_READY_KEY] == true
 end
 
 local function remember_app_ready()
-	if type(mare.g) == "table" then
-		mare.g[APP_READY_KEY] = true
-	end
+	mare.g[APP_READY_KEY] = true
 end
 
 return function(ctx, store, serial, policy, cfg)
@@ -577,27 +575,12 @@ return function(ctx, store, serial, policy, cfg)
 			mare.ui.notify("Goal recovery requires /goal resume after checking interrupted work and usage", "warning")
 		end
 		if not M.ready and not ready_pending and host_ready() then
-			local lib = require("mare_lib")
-			local kernel = nil
-			if lib.callable(ctx.get) then
-				local ok_k, k = pcall(ctx.get, ctx, "kernel")
-				if ok_k then
-					kernel = k
-				end
-			end
-			if lib.callable(ctx.spawn) and kernel and lib.callable(kernel.reload_barrier) then
-				ready_pending = true
-				local ok_spawn = pcall(ctx.spawn, ctx, function()
-					pcall(kernel.reload_barrier, kernel)
-					mark_ready()
-				end)
-				if not ok_spawn then
-					ready_pending = false
-				end
-			else
-				remember_app_ready()
-				M.ready = true
-			end
+			ready_pending = true
+			local kernel = assert(ctx:get("kernel"))
+			ctx:spawn(function()
+				kernel:reload_barrier()
+				mark_ready()
+			end)
 		end
 		M.kick()
 	end
@@ -824,13 +807,8 @@ return function(ctx, store, serial, policy, cfg)
 			return function()
 				plan_teardown_epoch = plan_teardown_epoch + 1
 				local epoch = plan_teardown_epoch
-				local lib = require("mare_lib")
 				local function plan_still_up()
-					if not lib.callable(ctx.get) then
-						return false
-					end
-					local ok_pm, pm_svc = pcall(ctx.get, ctx, "plan_mode")
-					return ok_pm and pm_svc ~= nil
+					return ctx:get("plan_mode") ~= nil
 				end
 				if not M.plan then
 					M.plan = false
@@ -855,20 +833,11 @@ return function(ctx, store, serial, policy, cfg)
 						"warning"
 					)
 				end
-				if lib.callable(ctx.spawn) then
-					pcall(ctx.spawn, ctx, function()
-						if lib.callable(ctx.get) then
-							local ok_k, kernel = pcall(ctx.get, ctx, "kernel")
-							if ok_k and kernel and lib.callable(kernel.reload_barrier) then
-								pcall(kernel.reload_barrier, kernel)
-							end
-						end
-						mare.task.sleep(0)
-						maybe_warn()
-					end)
-				else
+				ctx:spawn(function()
+					assert(ctx:get("kernel")):reload_barrier()
+					mare.task.sleep(0)
 					maybe_warn()
-				end
+				end)
 			end
 		end)
 	end)

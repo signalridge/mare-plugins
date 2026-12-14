@@ -415,7 +415,6 @@ function M.new(deps)
 			end
 		end
 
-		local tool_allowed = mare and mare.subagent and mare.subagent.tool_allowed or nil
 		if
 			allow ~= nil
 			and parent_is_native
@@ -423,7 +422,7 @@ function M.new(deps)
 			and not denied.call_tool
 			and not (is_disabled_fn and is_disabled_fn(tools_api, "call_tool"))
 			and (cli_tools_allow == nil or cli_tools_allow.call_tool)
-			and (not tool_allowed or tool_allowed("call_tool"))
+			and mare.subagent.tool_allowed("call_tool")
 			and get_tool_fn
 			and get_tool_fn(tools_api, "call_tool") ~= nil
 			and not allow_set.call_tool

@@ -346,7 +346,7 @@ local function release_lock(s)
 		local next_waiter = table.remove(s.lock_waiters, 1)
 		if not next_waiter.cancelled then
 			next_waiter.granted = true
-			if not next_waiter.tx or next_waiter.tx:send(true) then
+			if next_waiter.tx:send(true) then
 				return
 			end
 			next_waiter.granted = false
@@ -366,19 +366,10 @@ local function with_serial_lock(s, fn)
 		end
 	end)
 	if s.lock_held then
-		if mare and mare.task and type(mare.task.channel) == "function" then
-			local rx
-			mine.tx, rx = mare.task.channel()
-			s.lock_waiters[#s.lock_waiters + 1] = mine
-			rx:recv()
-		elseif coroutine.isyieldable() then
-			s.lock_waiters[#s.lock_waiters + 1] = mine
-			while not mine.granted do
-				coroutine.yield()
-			end
-		else
-			return nil, "Preset selection already in progress"
-		end
+		local rx
+		mine.tx, rx = mare.task.channel()
+		s.lock_waiters[#s.lock_waiters + 1] = mine
+		rx:recv()
 	else
 		s.lock_held = true
 		mine.granted = true
