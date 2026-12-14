@@ -1,5 +1,9 @@
 # peers news
 
+## 1.1.1
+
+- Call `mare.os` directly, align `render` content-block formatting, and raise `requires` to `>=1.1.1`.
+
 ## 1.1.0
 
 - Enforce host-session capability isolation for read-only peer views and align with strict LuaLS contracts.

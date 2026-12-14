@@ -1,5 +1,10 @@
 # schedule news
 
+## 1.1.1
+
+- Filter panel Pause/Resume actions to the current session, refresh expanded delivery history, and sync panel-sdk v2 without compatibility nonces.
+- Enforce session/readonly/ephemeral `store.target` validation on updates/deletes, wrap `/schedule` JSON parse errors, and raise `requires` to `>=1.1.1`.
+
 ## 1.1.0
 
 - Add co-located official web panel (`dist/` + `mare.panel/1`) with projection and session-scoped `toggle_durable` RPC support.

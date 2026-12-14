@@ -1,5 +1,9 @@
 # tool-spill news
 
+## 1.1.1
+
+- Probe `storage.read` before skipping `storage.save` on spill-notice-shaped output, call `mare.text.retain` directly, sanitize spill errors, and require `mare >=1.1.1`.
+
 ## 1.1.0
 
 - Align spill budget and schema helpers with Mare 1.1.0 plugin contracts and strict LuaLS type checks.

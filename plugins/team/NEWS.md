@@ -1,5 +1,10 @@
 # team news
 
+## 1.1.1
+
+- Clear stale `task.result` when reopening tasks, emit confirmation notices for `/team widget on|off`, fix `local _` scoping in `reconcile_locked`, and sync panel-sdk v2.
+- Raise `requires` floor to `>=1.1.1`.
+
 ## 1.1.0
 
 - Add co-located official web panel (`dist/` + `mare.panel/1`) with snapshot/projection RPC support and remove unsupported `lease_ms` schema bounds.

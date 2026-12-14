@@ -1,5 +1,9 @@
 # btw news
 
+## 1.1.1
+
+- Raise `requires` floor to `>=1.1.1` and align helper modules with current Mare 1.1.1 contracts.
+
 ## 1.1.0
 
 - Align callbacks and internal helpers with Mare 1.1.0 plugin contracts and strict LuaLS type checks.
