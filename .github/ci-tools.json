@@ -1,12 +1,12 @@
 {
-  "stylua": "2.6.0",
+  "stylua": "2.7.0",
   "bun": "1.4.5",
   "ast_grep": {
-    "version": "0.51.3",
-    "sha256": "22803eb0c5bf83164fb7fd76d4721d355ecf0c8466ef47342c1ec7d80897ca47"
+    "version": "0.51.4",
+    "sha256": "d45e3e09868fe7feda84a8d3ea507529c651b5a251e4a39b628a4030180b02e1"
   },
   "lua_language_server": {
-    "version": "3.19.2",
-    "sha256": "93ad326b10f6c00911dd8c450fa098332dbd8f9f45d1052f5636a2d54479b947"
+    "version": "3.19.4",
+    "sha256": "a43117ea088ff99c5b312e57c2d491d5fe4d31c9014550778d95aee1e356a558"
   }
 }
