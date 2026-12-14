@@ -207,51 +207,95 @@ describe("ask_user_question", function()
 		expect.truthy(tool.description:find("empty answers with a note means dismissed", 1, true))
 
 		expect.eq(schema.additionalProperties, false)
+		expect.eq(schema.properties.questions.minItems, 1)
+		expect.eq(schema.properties.questions.maxItems, 4)
 		expect.eq(schema.properties.questions.items.additionalProperties, false)
+		expect.eq(schema.properties.questions.items.properties.id.minLength, 1)
+		expect.eq(schema.properties.questions.items.properties.id.maxLength, 64)
+		expect.eq(schema.properties.questions.items.properties.header.maxLength, 12)
+		expect.eq(schema.properties.questions.items.properties.question.maxLength, 2000)
+		expect.eq(schema.properties.questions.items.properties.options.minItems, 2)
+		expect.eq(schema.properties.questions.items.properties.options.maxItems, 4)
 		expect.eq(schema.properties.questions.items.properties.options.items.additionalProperties, false)
+		expect.eq(schema.properties.questions.items.properties.options.items.properties.label.maxLength, 120)
+		expect.eq(schema.properties.questions.items.properties.options.items.properties.description.maxLength, 1000)
+		expect.eq(schema.properties.questions.items.properties.options.items.properties.preview.maxLength, 10000)
 
-		local bad_inputs = {
-			"not a table",
-			{},
+		local compiled = mare.schema.compile(tool.parameters)
+		local q_no_opts = base_q()
+		q_no_opts.options = nil
+
+		local bad_schema_args = {
+			{ questions = "not a table" },
+			{ questions = mare.json.array({}) },
 			{
-				base_q({ id = "1" }),
-				base_q({ id = "2" }),
-				base_q({ id = "3" }),
-				base_q({ id = "4" }),
-				base_q({ id = "5" }),
+				questions = {
+					base_q({ id = "1" }),
+					base_q({ id = "2" }),
+					base_q({ id = "3" }),
+					base_q({ id = "4" }),
+					base_q({ id = "5" }),
+				},
 			},
+			{ questions = { base_q({ id = "" }) } },
+			{ questions = { base_q({ id = string.rep("x", 65) }) } },
+			{ questions = { base_q({ header = string.rep("h", 13) }) } },
+			{ questions = { base_q({ header = "\xff" }) } },
+			{ questions = { base_q({ multi_select = "yes" }) } },
+			{ questions = { base_q({ options = { { label = "Only", description = "1" } } }) } },
+			{ questions = { base_q({ options = mare.json.array({}) }) } },
+			{ questions = { "not-a-table" } },
+			{ questions = { base_q({ options = { "a", "b" } }) } },
+			{ questions = { [1] = base_q({ id = "1" }), [3] = base_q({ id = "3" }) } },
+			{
+				questions = {
+					base_q({
+						options = {
+							{ label = "A", description = "1" },
+							{ label = "B", description = "2" },
+							{ label = "C", description = "3" },
+							{ label = "D", description = "4" },
+							{ label = "E", description = "5" },
+						},
+					}),
+				},
+			},
+			{
+				questions = {
+					base_q({
+						options = {
+							{ label = "A", description = "1", preview = string.rep("p", 10001) },
+							{ label = "B", description = "2" },
+						},
+					}),
+				},
+			},
+			{
+				questions = {
+					base_q({
+						options = {
+							{ label = "A", description = "1", recommended = "yes" },
+							{ label = "B", description = "2" },
+						},
+					}),
+				},
+			},
+			{ questions = { q_no_opts } },
+		}
+		for _, bad in ipairs(bad_schema_args) do
+			expect.error(function()
+				compiled:validate(bad)
+			end)
+		end
+
+		local bad_semantic = {
+			"not a table",
 			{ base_q(), base_q() },
 			{ base_q({ id = "   " }) },
-			{ base_q({ header = string.rep("h", 13) }) },
 			{ base_q({ header = "\xff" }) },
-			{ base_q({ multi_select = "yes" }) },
-			{ base_q({ options = { { label = "Only", description = "1" } } }) },
-			{ base_q({ options = {} }) },
-			{ "not-a-table" },
-			{ base_q({ options = { "a", "b" } }) },
-			{ [1] = base_q({ id = "1" }), [3] = base_q({ id = "3" }) },
-			{
-				base_q({
-					options = {
-						{ label = "A", description = "1" },
-						{ label = "B", description = "2" },
-						{ label = "C", description = "3" },
-						{ label = "D", description = "4" },
-						{ label = "E", description = "5" },
-					},
-				}),
-			},
 			{ base_q({ options = { { label = "A", description = "1" }, { label = "A", description = "2" } } }) },
 			{ base_q({ options = { { label = "A", description = "1" }, { label = " A ", description = "2" } } }) },
 			{ base_q({ options = { { label = "A", description = "1" }, { label = "  Other ", description = "2" } } }) },
-			{
-				base_q({
-					options = {
-						{ label = "A", description = "1", preview = string.rep("p", 10001) },
-						{ label = "B", description = "2" },
-					},
-				}),
-			},
 			{
 				base_q({
 					options = {
@@ -260,34 +304,20 @@ describe("ask_user_question", function()
 					},
 				}),
 			},
-			{
-				base_q({
-					options = {
-						{ label = "A", description = "1", recommended = "yes" },
-						{ label = "B", description = "2" },
-					},
-				}),
-			},
 		}
-		for _, bad in ipairs(bad_inputs) do
+		for _, bad in ipairs(bad_semantic) do
 			expect.error(function()
 				validate(bad)
 			end)
 		end
 
-		local q_no_opts = base_q()
-		q_no_opts.options = nil
-		expect.error(function()
-			validate({ q_no_opts })
-		end)
-
-		local bad_res = tool.execute({ questions = {} })
+		local bad_res = tool.execute({ questions = { base_q(), base_q() } })
 		expect.truthy(bad_res.is_error)
-		expect.truthy(bad_res.content:find("1–4 questions", 1, true))
+		expect.truthy(bad_res.content:find("duplicate question id", 1, true))
 
 		local nil_res = tool.execute(nil)
 		expect.truthy(nil_res.is_error)
-		expect.truthy(nil_res.content:find("1–4 questions", 1, true))
+		expect.truthy(nil_res.content:find("questions", 1, true))
 	end)
 
 	it("refuses child mode, missing UI responder, and review disconnect", function()
@@ -956,40 +986,52 @@ describe("ask_user_question", function()
 	end)
 
 	it("strips Lua file:line prefix from question validation errors", function()
-		local err_res = tool.execute({ questions = {} }, { cancel = mare.task.token() })
+		local err_res = tool.execute({ questions = { base_q({ id = "   " }) } }, { cancel = mare.task.token() })
 		expect.eq(err_res.is_error, true)
 		expect.falsy(err_res.content:find("%.lua:%d+:"))
-		expect.truthy(err_res.content:find("questions", 1, true))
+		expect.truthy(err_res.content:find("id", 1, true))
 	end)
 
 	it("names exact failing fields and limits in validation errors (#126)", function()
+		local compiled = mare.schema.compile(tool.parameters)
 		local long_id = string.rep("x", 65)
-		local r_id = tool.execute({ questions = { base_q({ id = long_id }) } }, { cancel = mare.task.token() })
-		expect.eq(r_id.is_error, true)
-		expect.truthy(r_id.content:find("id", 1, true))
-		expect.truthy(r_id.content:find("64", 1, true))
+		local ok_id, err_id = pcall(compiled.validate, compiled, { questions = { base_q({ id = long_id }) } })
+		expect.falsy(ok_id)
+		expect.truthy(tostring(err_id):find("id", 1, true))
+		expect.truthy(tostring(err_id):find("64", 1, true))
 
-		local r_header = tool.execute(
-			{ questions = { base_q({ header = "Database choice" }) } },
-			{ cancel = mare.task.token() }
-		)
-		expect.eq(r_header.is_error, true)
-		expect.truthy(r_header.content:find("header", 1, true))
-		expect.truthy(r_header.content:find("12", 1, true))
+		local ok_header, err_header =
+			pcall(compiled.validate, compiled, { questions = { base_q({ header = "Database choice" }) } })
+		expect.falsy(ok_header)
+		expect.truthy(tostring(err_header):find("header", 1, true))
+		expect.truthy(tostring(err_header):find("12", 1, true))
 
-		local r_label = tool.execute({
+		local ok_label, err_label = pcall(compiled.validate, compiled, {
 			questions = {
 				base_q({
 					options = {
-						{ label = string.rep("a", 121) },
-						{ label = "Beta" },
+						{ label = string.rep("a", 121), description = "First" },
+						{ label = "Beta", description = "Second" },
+					},
+				}),
+			},
+		})
+		expect.falsy(ok_label)
+		expect.truthy(tostring(err_label):find("label", 1, true))
+		expect.truthy(tostring(err_label):find("120", 1, true))
+
+		local r_blank = tool.execute({
+			questions = {
+				base_q({
+					options = {
+						{ label = "   ", description = "First" },
+						{ label = "Beta", description = "Second" },
 					},
 				}),
 			},
 		}, { cancel = mare.task.token() })
-		expect.eq(r_label.is_error, true)
-		expect.truthy(r_label.content:find("option.label", 1, true))
-		expect.truthy(r_label.content:find("120", 1, true))
+		expect.eq(r_blank.is_error, true)
+		expect.truthy(r_blank.content:find("option.label", 1, true))
 	end)
 
 	it("omits checkboxes on single-select and supports Space toggle on multi_select (#101)", function()
