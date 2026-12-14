@@ -577,4 +577,27 @@ describe("codemode", function()
 			expect.truthy(notifications[#notifications].msg:find("No scripts running", 1, true))
 		end
 	)
+
+	it("delegates summary truncation directly to mare.text.cut without Lua fallback (#170)", function()
+		local orig_cut = mare.text.cut
+		local _restore <close> = setmetatable({}, {
+			__close = function()
+				mare.text.cut = orig_cut
+			end,
+		})
+
+		local seen = nil
+		mare.text.cut = function(text, limit, opts)
+			seen = { text = text, limit = limit, opts = opts }
+			return "cut-stub"
+		end
+		expect.eq(view.summary("codemode", { input = string.rep("x", 60) }), "codemode(cut-stub...)")
+		expect.eq(seen.limit, 45)
+		expect.eq(seen.opts.unit, "chars")
+
+		mare.text.cut = nil
+		expect.error(function()
+			view.summary("codemode", { input = string.rep("x", 60) })
+		end)
+	end)
 end)

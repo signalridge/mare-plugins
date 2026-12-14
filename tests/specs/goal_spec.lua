@@ -2702,11 +2702,13 @@ describe("goal", function()
 				effect = function() end,
 				inject = function() end,
 				get = function(_, name)
-					if name == "kernel" and barrier_token then
+					if name == "kernel" then
 						return {
 							reload_barrier = function()
-								barrier_entered = true
-								barrier_token:wait()
+								if barrier_token then
+									barrier_entered = true
+									barrier_token:wait()
+								end
 							end,
 						}
 					end
@@ -2778,7 +2780,16 @@ describe("goal", function()
 		}
 		local h4 = make_reload_harness()
 		plugin.apply(h4.ctx, { default_max_rounds = 16, blocked_after_consecutive_rounds = 3 })
+		mare.task.sleep(0)
 		expect.eq(h4.svcs.goals:get().goal.activation, "armed")
 		expect.eq(#h4.prompts, 1)
+
+		-- 4. Direct v1.1.0 API usage: restore() requires ctx:get("kernel") and ctx:spawn directly
+		--    without a dead else branch bypassing reload_barrier (#170).
+		local h5 = make_reload_harness()
+		h5.ctx.spawn = nil
+		expect.error(function()
+			plugin.apply(h5.ctx, { default_max_rounds = 16, blocked_after_consecutive_rounds = 3 })
+		end)
 	end)
 end)

@@ -12,14 +12,7 @@ local function first_code_line(input)
 		if trimmed ~= "" and not trimmed:match("^%-%-%s*@exec:") then
 			local len = utf8.len(trimmed)
 			if (len or #trimmed) > SUMMARY_MAX_CHARS then
-				local cut = mare
-					and mare.text
-					and mare.text.cut
-					and mare.text.cut(trimmed, SUMMARY_MAX_CHARS - 3, { unit = "chars" })
-				if type(cut) == "string" then
-					return cut .. "..."
-				end
-				return trimmed:sub(1, SUMMARY_MAX_CHARS - 3) .. "..."
+				return mare.text.cut(trimmed, SUMMARY_MAX_CHARS - 3, { unit = "chars" }) .. "..."
 			end
 			return trimmed
 		end

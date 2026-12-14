@@ -372,7 +372,7 @@ function M.resolve_effective_stop_grace(cfg, exec_opts)
 	if exec_opts and exec_opts.background then
 		return raw_grace
 	end
-	local tools_cfg = mare and mare.o and mare.o.plugins and mare.o.plugins.tools
+	local tools_cfg = mare.o.plugins and mare.o.plugins.tools
 	local core_grace = tonumber(exec_opts and exec_opts.core_cancel_grace_ms)
 		or (type(tools_cfg) == "table" and tonumber(tools_cfg.cancel_grace_ms))
 		or 2000
