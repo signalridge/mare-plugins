@@ -1,5 +1,10 @@
 # terminals news
 
+## 1.1.1
+
+- Guard `inferred_idle` / `stdin_read` settlement so background sends do not exit early and switch `op:read()` to sequential `buffer:read_at` with unread-aware `done`.
+- Capture actual exit codes in `op:status()`, sync panel-sdk v2, and raise `requires` to `>=1.1.1`.
+
 ## 1.1.0
 
 - Add co-located official web panel (`dist/` + `mare.panel/1`) with snapshot, inspection, and signal RPC projections.

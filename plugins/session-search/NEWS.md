@@ -1,5 +1,9 @@
 # session-search news
 
+## 1.1.1
+
+- Support content-block `render` formatting cleanly and raise `requires` to `>=1.1.1`.
+
 ## 1.1.0
 
 - Apply `search_timeout_ms` dynamically on each search and align with strict LuaLS contracts.

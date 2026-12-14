@@ -1,5 +1,9 @@
 # codemode news
 
+## 1.1.1
+
+- Validate `timeout_ms` in `-- @exec:` pragmas, sanitize error/cell content in tool outputs, and raise `requires` to `>=1.1.1`.
+
 ## 1.1.0
 
 - Clarify `parallel()` descriptor shape in tool documentation and align schema contracts and helper cleanups.

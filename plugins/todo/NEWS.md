@@ -1,5 +1,9 @@
 # todo news
 
+## 1.1.1
+
+- Rebuild the official `todo` web panel bundle with panel-sdk v2 and raise `requires` to `>=1.1.1`.
+
 ## 1.1.0
 
 - Add co-located official web panel (`dist/` + `mare.panel/1`) with session-scoped snapshot RPC projections.

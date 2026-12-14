@@ -1,5 +1,10 @@
 # workflow news
 
+## 1.1.1
+
+- Support `agent(prompt, { type = ... })` with read-only `explore`/`plan` ceilings, align deferred tool expansion with Core subagents, and replace custom schema validation with `mare.schema.compile_output`.
+- Surface `Invalid arguments` / refusal errors in compact UI views, preserve `false` in `log(false)`, remove redundant fallback defaults, rebuild panel v2, and require `mare >=1.1.1`.
+
 ## 1.1.0
 
 - Add co-located official web panel (`dist/` + `mare.panel/1`) with snapshot and inspection RPC projections.

@@ -1,5 +1,10 @@
 # ask_user_question news
 
+## 1.1.1
+
+- Move parameter string length and array item count bounds into `mare.schema` and strip Lua file/line prefixes from validation errors.
+- Hide checkboxes on single-select prompts, preserve compact `60x15` multi-select layout, support content-block `render` output, and require `mare >=1.1.1`.
+
 ## 1.1.0
 
 - Focus the first unanswered question on the Review tab and align strict LuaLS annotations and helper cleanups.

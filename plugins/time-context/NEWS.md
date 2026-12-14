@@ -1,5 +1,9 @@
 # time-context news
 
+## 1.1.1
+
+- Align helper defaults with Mare 1.1.1 contracts and raise `requires` to `>=1.1.1`.
+
 ## 1.1.0
 
 - Align internal helpers with Mare 1.1.0 plugin contracts and strict LuaLS type checks.

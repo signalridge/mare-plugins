@@ -1,5 +1,9 @@
 # toolbelt news
 
+## 1.1.1
+
+- Align module structure with Mare 1.1.1 contracts and raise `requires` to `>=1.1.1`.
+
 ## 1.1.0
 
 - Make path normalization platform-aware (preserving POSIX backslashes and Windows UNC roots) and align schema contracts.

@@ -1,5 +1,9 @@
 # session-title news
 
+## 1.1.1
+
+- Preserve U+200D ZWJ sequences during title normalization and raise `requires` to `>=1.1.1`.
+
 ## 1.1.0
 
 - Error instead of falling back when an explicit model fails to resolve and align with Mare 1.1.0 contracts.

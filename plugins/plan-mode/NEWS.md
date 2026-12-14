@@ -1,5 +1,9 @@
 # plan-mode news
 
+## 1.1.1
+
+- Block `subagent_cancel` under the plan-mode tool gate, omit oversized review bodies on `40x10` viewports, align `render` content-block handling, and require `mare >=1.1.1`.
+
 ## 1.1.0
 
 - Gate `todo_write` cleanly under plan mode, align `workflow.tool_name` option subscriptions, and preserve externally owned scoped effort settings.

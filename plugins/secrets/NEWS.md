@@ -1,5 +1,9 @@
 # secrets news
 
+## 1.1.1
+
+- Use scrollable `/secrets` overlays with RPC `ui.notify` fallback, align module splits with v1.1.1 contracts, and raise `requires` to `>=1.1.1`.
+
 ## 1.1.0
 
 - Harden projection-safe secret handling and session capability isolation for Mare 1.1.0.

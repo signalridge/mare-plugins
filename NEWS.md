@@ -1,5 +1,11 @@
 # mare-plugins news
 
+## 1.1.1
+
+- Raise minimum `requires` floor to `>=1.1.1` across the root manifest and all 20 bundled plugins, removing redundant v1.1.0-guaranteed Core API fallback guards.
+- Move `ask_user_question` length and array item bounds into `mare.schema`, enforce `mare.schema.compile_output` in `workflow`, and sync `packages/panel-sdk` with unified v2 panels.
+- Fix background idle settlement and sequential `op:read` in `terminals`, `tool/before` cancellation and `plugin_root` deduplication in `hooks`, `/reload` goal continuation in `goal`, and compact/UI error display across plugins.
+
 ## 1.1.0
 
 - Align all 20 bundled plugins with Mare 1.1.0 (`v1.1.0`) contracts and strict LuaLS type checking.
