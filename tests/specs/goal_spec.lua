@@ -26,6 +26,18 @@ local goal_state = require("goal.state")
 local function state_factory(ctx, ...)
 	return goal_state(support.adapt_mock(ctx, true), ...)
 end
+local function with_kernel_task(ctx)
+	ctx.get = function(_, name)
+		if name == "kernel" then
+			return { reload_barrier = function() end }
+		end
+		return nil
+	end
+	ctx.spawn = function(_, fn)
+		return mare.task.spawn(fn)
+	end
+	return ctx
+end
 local runtime_factory = require("goal.runtime")
 local interface_factory = require("goal.interface")
 local service_factory = require("goal.service")
@@ -963,7 +975,7 @@ describe("goal", function()
 			local resume_calls = {}
 			local enqueue_throws = false
 			local pm_teardown = nil
-			local g_ctx = s.adapt_mock({
+			local g_ctx = with_kernel_task(s.adapt_mock({
 				session = {
 					info = function()
 						return {
@@ -1016,7 +1028,7 @@ describe("goal", function()
 				ui = {
 					invalidate = function() end,
 				},
-			}, true)
+			}, true))
 			g_ctx.inject = function(self, tags, fn)
 				if type(fn) == "function" then
 					local scope = {
@@ -1122,7 +1134,7 @@ describe("goal", function()
 			local listeners = {}
 			local pm_state = { active = true, pending = false }
 			local g_services = {}
-			local g_ctx = {
+			local g_ctx = with_kernel_task({
 				session = {
 					info = function()
 						return info
@@ -1183,7 +1195,7 @@ describe("goal", function()
 						})
 					end
 				end,
-			}
+			})
 			local function fire(name, ev)
 				for _, fn in ipairs(listeners[name] or {}) do
 					fn(ev)
@@ -1893,7 +1905,7 @@ describe("goal", function()
 			local agent_busy = false
 			local cached_prompt = nil
 			local invalidate_calls = 0
-			local g_ctx = {
+			local g_ctx = with_kernel_task({
 				session = {
 					info = function()
 						return {
@@ -1974,7 +1986,7 @@ describe("goal", function()
 				end,
 				effect = function() end,
 				inject = function() end,
-			}
+			})
 			local function fire(name, ev)
 				for _, fn in ipairs(listeners[name] or {}) do
 					fn(ev)
@@ -2309,7 +2321,7 @@ describe("goal", function()
 		mare.ui.notify = function(msg, level)
 			notices[#notices + 1] = { msg = msg, level = level }
 		end
-		local g_ctx = {
+		local g_ctx = with_kernel_task({
 			session = {
 				info = function()
 					return {
@@ -2363,7 +2375,7 @@ describe("goal", function()
 			end,
 			effect = function() end,
 			inject = function() end,
-		}
+		})
 		plugin.apply(g_ctx, { default_max_rounds = 16, blocked_after_consecutive_rounds = 3 })
 		local goals = assert(svcs.goals)
 		goals:create(nil, "Pause idempotency check")
@@ -2392,7 +2404,7 @@ describe("goal", function()
 	it("marks automatic goal turns as notifications with concise summary display_text (#88)", function()
 		local listeners, svcs = {}, {}
 		local records = {}
-		local g_ctx = {
+		local g_ctx = with_kernel_task({
 			session = {
 				info = function()
 					return {
@@ -2442,7 +2454,7 @@ describe("goal", function()
 			end,
 			effect = function() end,
 			inject = function() end,
-		}
+		})
 		plugin.apply(g_ctx, { default_max_rounds = 16, blocked_after_consecutive_rounds = 3 })
 		svcs.goals:create(nil, "Refactor module cleanly without leaking JSON")
 
@@ -2496,7 +2508,7 @@ describe("goal", function()
 		local function run_summary_check(objective)
 			local listeners, svcs = {}, {}
 			local records = {}
-			local g_ctx = {
+			local g_ctx = with_kernel_task({
 				session = {
 					info = function()
 						return {
@@ -2546,7 +2558,7 @@ describe("goal", function()
 				end,
 				effect = function() end,
 				inject = function() end,
-			}
+			})
 			plugin.apply(g_ctx, { default_max_rounds = 16, blocked_after_consecutive_rounds = 3 })
 			svcs.goals:create(nil, objective)
 			local transformed = nil
