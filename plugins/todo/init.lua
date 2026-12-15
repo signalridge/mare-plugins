@@ -54,7 +54,7 @@ return {
 	},
 	apply = function(ctx, cfg)
 		local model, view = require("todo.model"), require("todo.view")
-		local state = { todos = nil, collapsed = true }
+		local state = { todos = nil, collapsed = false }
 		local pending_clear
 		local last_owner
 		local function read_owner()
@@ -251,7 +251,7 @@ return {
 			end,
 		})
 		ctx.ui:widget("todo", {
-			slot = "below-editor",
+			slot = "above-editor",
 			order = 300,
 			render = function(width, height)
 				return view.widget(state, width, height)
@@ -274,7 +274,7 @@ return {
 			end,
 		})
 		ctx:on("session/changed", function()
-			state.collapsed = true
+			state.collapsed = false
 			restore()
 		end)
 		ctx:on("option/changed", function(ev)
