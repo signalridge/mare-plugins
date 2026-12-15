@@ -2,7 +2,7 @@ name = "todo"
 version = "1.1.1"
 description = "Task checklists and progress for multi-step work."
 category = "agent"
-requires = ">=1.1.1"
+requires = ">=1.1.2"
 keywords = ["tasks", "todo", "checklist", "progress"]
 license = "MIT"
 
