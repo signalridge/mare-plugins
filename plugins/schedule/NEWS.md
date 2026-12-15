@@ -1,5 +1,9 @@
 # schedule news
 
+## 1.1.2
+
+- Raise `requires` floor to `>=1.1.2` for Mare `v1.1.2` compatibility.
+
 ## 1.1.1
 
 - Filter panel Pause/Resume actions to the current session, refresh expanded delivery history, and sync panel-sdk v2 without compatibility nonces.

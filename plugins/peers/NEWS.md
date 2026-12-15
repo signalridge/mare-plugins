@@ -1,5 +1,9 @@
 # peers news
 
+## 1.1.2
+
+- Raise `requires` floor to `>=1.1.2` for Mare `v1.1.2` compatibility.
+
 ## 1.1.1
 
 - Call `mare.os` directly, align `render` content-block formatting, and raise `requires` to `>=1.1.1`.

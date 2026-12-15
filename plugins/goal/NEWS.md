@@ -1,5 +1,9 @@
 # goal news
 
+## 1.1.2
+
+- Raise `requires` floor to `>=1.1.2` for Mare `v1.1.2` compatibility.
+
 ## 1.1.1
 
 - Resume auto-continuation of restored active goals across `/reload` and `/reload config` using `mare.app.ready()` and `reload/completed`.

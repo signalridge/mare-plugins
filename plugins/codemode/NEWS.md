@@ -1,5 +1,9 @@
 # codemode news
 
+## 1.1.2
+
+- Raise `requires` floor to `>=1.1.2` for Mare `v1.1.2` compatibility.
+
 ## 1.1.1
 
 - Validate `timeout_ms` in `-- @exec:` pragmas, sanitize error/cell content in tool outputs, and raise `requires` to `>=1.1.1`.

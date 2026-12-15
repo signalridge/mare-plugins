@@ -1,5 +1,9 @@
 # workflow news
 
+## 1.1.2
+
+- Raise `requires` floor to `>=1.1.2` for Mare `v1.1.2` compatibility.
+
 ## 1.1.1
 
 - Support `agent(prompt, { type = ... })` with read-only `explore`/`plan` ceilings, align deferred tool expansion with Core subagents, and replace custom schema validation with `mare.schema.compile_output`.

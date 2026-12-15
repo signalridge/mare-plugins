@@ -1,5 +1,9 @@
 # mermaid news
 
+## 1.1.2
+
+- Raise `requires` floor to `>=1.1.2` for Mare `v1.1.2` compatibility.
+
 ## 1.1.1
 
 - Preserve committed PNG spills after cancellation post-`add_record`, refine SIGTERM process cleanup in tests, and raise `requires` to `>=1.1.1`.

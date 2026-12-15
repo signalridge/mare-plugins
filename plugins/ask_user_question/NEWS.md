@@ -1,5 +1,9 @@
 # ask_user_question news
 
+## 1.1.2
+
+- Raise `requires` floor to `>=1.1.2` for Mare `v1.1.2` compatibility.
+
 ## 1.1.1
 
 - Move parameter string length and array item count bounds into `mare.schema` and strip Lua file/line prefixes from validation errors.

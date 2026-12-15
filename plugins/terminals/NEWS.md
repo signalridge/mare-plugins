@@ -1,5 +1,9 @@
 # terminals news
 
+## 1.1.2
+
+- Raise `requires` floor to `>=1.1.2` for Mare `v1.1.2` compatibility.
+
 ## 1.1.1
 
 - Guard `inferred_idle` / `stdin_read` settlement so background sends do not exit early and switch `op:read()` to sequential `buffer:read_at` with unread-aware `done`.

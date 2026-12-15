@@ -1,5 +1,9 @@
 # todo news
 
+## 1.1.2
+
+- Render the todo widget above the editor and expanded by default (`#176`), and raise `requires` to `>=1.1.2`.
+
 ## 1.1.1
 
 - Rebuild the official `todo` web panel bundle with panel-sdk v2 and raise `requires` to `>=1.1.1`.

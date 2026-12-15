@@ -1,5 +1,9 @@
 # time-context news
 
+## 1.1.2
+
+- Raise `requires` floor to `>=1.1.2` for Mare `v1.1.2` compatibility.
+
 ## 1.1.1
 
 - Align helper defaults with Mare 1.1.1 contracts and raise `requires` to `>=1.1.1`.

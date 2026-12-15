@@ -1,5 +1,10 @@
 # mare-plugins news
 
+## 1.1.2
+
+- Bump minimum `requires` floor to `>=1.1.2` across the root manifest and all 20 bundled plugins to align with Mare `v1.1.2`.
+- Render the `todo` widget above the editor and expanded by default (`#176`).
+
 ## 1.1.1
 
 - Raise minimum `requires` floor to `>=1.1.1` across the root manifest and all 20 bundled plugins, removing redundant v1.1.0-guaranteed Core API fallback guards.
