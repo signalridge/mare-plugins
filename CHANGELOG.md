@@ -2,6 +2,13 @@
 
 All notable changes to mare-plugins will be documented in this file.
 
+## [1.1.2](https://github.com/signalridge/mare-plugins/compare/v1.1.1...v1.1.2) (2026-12-15)
+
+
+### Bug Fixes
+
+* **todo:** render widget above-editor and expanded by default ([#176](https://github.com/signalridge/mare-plugins/issues/176)) ([85e415b](https://github.com/signalridge/mare-plugins/commit/85e415b28ff6b0e2130cf91d17e0242abdba9ec0))
+
 ## [1.1.1](https://github.com/signalridge/mare-plugins/compare/v1.1.0...v1.1.1) (2026-12-14)
 
 
