@@ -14,18 +14,6 @@ return function(ctx, domain, engine, plan_mode_of)
 			lifetime:cancel()
 		end
 	end)
-	local function schedule_ctx_matches(sched, reservation_id)
-		if type(sched) ~= "table" then
-			return false
-		end
-		if sched.reservation_id == reservation_id then
-			return true
-		end
-		if type(sched.reservation_ids) == "table" then
-			return table.find(sched.reservation_ids, reservation_id) ~= nil
-		end
-		return false
-	end
 	local function reservation_ids_for(sched)
 		local set = {}
 		if type(sched) ~= "table" then
@@ -43,27 +31,47 @@ return function(ctx, domain, engine, plan_mode_of)
 		end
 		return set
 	end
-	local function find_committed_input(reservation_id, session_id)
+	local function find_committed_inputs(reservation_ids, session_id)
+		local matches = {}
+		local remaining = 0
+		for _ in pairs(reservation_ids) do
+			remaining = remaining + 1
+		end
+		if remaining == 0 then
+			return matches
+		end
+
+		local function record_match(sched, input_id)
+			if type(input_id) ~= "string" or input_id == "" or type(sched) ~= "table" then
+				return
+			end
+			local id_set = reservation_ids_for(sched)
+			local receipt
+			for rid in pairs(id_set) do
+				if reservation_ids[rid] and not matches[rid] then
+					if not receipt then
+						receipt = { status = "queued", durable = true, input_id = input_id, session_id = session_id }
+					end
+					matches[rid] = { receipt = receipt, sched = sched }
+					remaining = remaining - 1
+				end
+			end
+		end
+
 		local qres = ctx.agent:list_queue()
 		for _, entry in ipairs((qres and qres.data) or {}) do
-			local id = entry.input_id
-			local sched = entry.input_context and entry.input_context.schedule
-			if schedule_ctx_matches(sched, reservation_id) and type(id) == "string" and id ~= "" then
-				return { status = "queued", durable = true, input_id = id, session_id = session_id }, sched
+			record_match(entry.input_context and entry.input_context.schedule, entry.input_id)
+			if remaining == 0 then
+				return matches
 			end
 		end
 		if require("mare_lib").callable(ctx.agent.messages) then
 			local msgs = ctx.agent:messages()
 			for i = #msgs, 1, -1 do
 				local msg = msgs[i]
-				local sched = msg.input_context and msg.input_context.schedule
-				if
-					schedule_ctx_matches(sched, reservation_id)
-					and type(msg.input_id) == "string"
-					and msg.input_id ~= ""
-				then
-					return { status = "queued", durable = true, input_id = msg.input_id, session_id = session_id },
-						sched
+				record_match(msg.input_context and msg.input_context.schedule, msg.input_id)
+				if remaining == 0 then
+					return matches
 				end
 			end
 		end
@@ -73,61 +81,52 @@ return function(ctx, domain, engine, plan_mode_of)
 				local entry = entries[i]
 				if entry.type == "message" and type(entry.message) == "table" then
 					local msg = entry.message
-					local sched = msg.input_context and msg.input_context.schedule
-					if
-						schedule_ctx_matches(sched, reservation_id)
-						and type(msg.input_id) == "string"
-						and msg.input_id ~= ""
-					then
-						return {
-							status = "queued",
-							durable = true,
-							input_id = msg.input_id,
-							session_id = session_id,
-						},
-							sched
+					record_match(msg.input_context and msg.input_context.schedule, msg.input_id)
+					if remaining == 0 then
+						return matches
 					end
 				elseif entry.type == "custom" and entry.kind == "agent/queue" and type(entry.data) == "table" then
 					for _, name in ipairs({ "steer", "follow_up" }) do
 						for _, item in ipairs(entry.data[name] or {}) do
-							local sched = item.input_context and item.input_context.schedule
-							local item_id = item.input_id
-							if
-								schedule_ctx_matches(sched, reservation_id)
-								and type(item_id) == "string"
-								and item_id ~= ""
-							then
-								return {
-									status = "queued",
-									durable = true,
-									input_id = item_id,
-									session_id = session_id,
-								},
-									sched
+							record_match(item.input_context and item.input_context.schedule, item.input_id)
+							if remaining == 0 then
+								return matches
 							end
 						end
 					end
 				end
 			end
 		end
-		return nil
+		return matches
 	end
 	local function reconcile(catalog)
 		local info = ctx.session:info()
 		if info.ephemeral or info.readonly or info.unstable or ctx.session:switching() then
 			return false
 		end
-		local changed, handled = false, {}
+		local pending_tasks, pending_ids = {}, {}
 		for _, task in ipairs(catalog) do
 			local reserved = task.reservation
 			if
 				reserved
-				and not handled[reserved.id]
 				and (reserved.phase == "unknown" or (reserved.phase == "submitting" and not in_flight[reserved.id]))
 				and reserved.target.session_id == info.session_id
 			then
-				local receipt, sched = find_committed_input(reserved.id, info.session_id)
-				if receipt then
+				pending_tasks[#pending_tasks + 1] = task
+				pending_ids[reserved.id] = true
+			end
+		end
+		if #pending_tasks == 0 then
+			return false
+		end
+		local matches = find_committed_inputs(pending_ids, info.session_id)
+		local changed, handled, persist_err = false, {}, nil
+		for _, task in ipairs(pending_tasks) do
+			local reserved = task.reservation
+			if not handled[reserved.id] then
+				local found = matches[reserved.id]
+				if found then
+					local receipt, sched = found.receipt, found.sched
 					local id_set = reservation_ids_for(sched)
 					id_set[reserved.id] = true
 					local pairs = {}
@@ -145,8 +144,11 @@ return function(ctx, domain, engine, plan_mode_of)
 					end
 				else
 					handled[reserved.id] = true
-					local persist_err = require("mare_lib").callable(ctx.agent.persist_error)
-						and ctx.agent:persist_error()
+					if persist_err == nil then
+						persist_err = (
+							require("mare_lib").callable(ctx.agent.persist_error) and ctx.agent:persist_error()
+						) or false
+					end
 					if not persist_err and engine.reconcile_absent(task.record.id, reserved.id) then
 						cooldown[task.record.id] = nil
 						changed = true

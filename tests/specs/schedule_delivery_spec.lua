@@ -691,4 +691,181 @@ describe("schedule durable delivery", function()
 		expect.eq(#after_view.delivery_history.records, 1)
 		expect.eq(after_view.delivery_history.records[1].message_id, "in-rearm")
 	end)
+
+	it("coalesces multiple unresolved reservations into a single reconcile scan pass", function()
+		local t_queue = assert(domain.create(nil, nil, {
+			title = "Unresolved queue",
+			prompt = "Check q",
+			timing = { kind = "every", every_seconds = 3600 },
+			target = { kind = "session", session_id = "sess-1" },
+		}))
+		local t_msg = assert(domain.create(nil, nil, {
+			title = "Unresolved messages",
+			prompt = "Check m",
+			timing = { kind = "every", every_seconds = 3600 },
+			target = { kind = "session", session_id = "sess-1" },
+		}))
+		local t_entry = assert(domain.create(nil, nil, {
+			title = "Unresolved entries",
+			prompt = "Check e",
+			timing = { kind = "every", every_seconds = 3600 },
+			target = { kind = "session", session_id = "sess-1" },
+		}))
+		local t_absent = assert(domain.create(nil, nil, {
+			title = "Unresolved absent",
+			prompt = "Check a",
+			timing = { kind = "every", every_seconds = 3600 },
+			target = { kind = "session", session_id = "sess-1" },
+		}))
+
+		local function fail_into_unknown(task_id, commit_fn)
+			env.enqueue_behavior = function(opts)
+				if commit_fn then
+					commit_fn(opts)
+				end
+				error("lost ack")
+			end
+			local _, err = domain.run(nil, nil, { id = task_id })
+			expect.truthy(err)
+			expect.eq(err.code, "delivery_unknown")
+		end
+
+		fail_into_unknown(t_queue.record.id, function(opts)
+			env.sequence = env.sequence + 1
+			env.queued[#env.queued + 1] = {
+				input_id = "in-coal-q-" .. env.sequence,
+				lane = "follow_up",
+				input_context = env.clone(opts.input_context),
+			}
+		end)
+		fail_into_unknown(t_msg.record.id, function(opts)
+			env.sequence = env.sequence + 1
+			env.messages[#env.messages + 1] = {
+				role = "user",
+				input_id = "in-coal-m-" .. env.sequence,
+				input_context = env.clone(opts.input_context),
+			}
+		end)
+		fail_into_unknown(t_entry.record.id, function(opts)
+			env.sequence = env.sequence + 1
+			env.session_entries[#env.session_entries + 1] = {
+				type = "message",
+				message = {
+					role = "user",
+					input_id = "in-coal-e-" .. env.sequence,
+					input_context = env.clone(opts.input_context),
+				},
+			}
+		end)
+		fail_into_unknown(t_absent.record.id, nil)
+		env.enqueue_behavior = nil
+
+		local counts = { list_queue = 0, messages = 0, entries = 0 }
+		local orig_list_queue = env.ctx.agent.list_queue
+		local orig_messages = env.ctx.agent.messages
+		local orig_entries = env.ctx.session.entries
+		env.ctx.agent.list_queue = function(self, ...)
+			counts.list_queue = counts.list_queue + 1
+			return orig_list_queue(self, ...)
+		end
+		env.ctx.agent.messages = function(self, ...)
+			counts.messages = counts.messages + 1
+			return orig_messages(self, ...)
+		end
+		env.ctx.session.entries = function(self, ...)
+			counts.entries = counts.entries + 1
+			return orig_entries(self, ...)
+		end
+
+		drive()
+
+		-- reconcile() must scan list_queue, messages, and entries at most once across all 4 reservations
+		-- (drive() + resume() perform 3 additional list_queue() reads after reconcile).
+		expect.eq(counts.entries, 1)
+		expect.eq(counts.messages, 1)
+		expect.eq(counts.list_queue, 4)
+
+		local v_q = assert(domain.view(nil, nil, { id = t_queue.record.id }))
+		local v_m = assert(domain.view(nil, nil, { id = t_msg.record.id }))
+		local v_e = assert(domain.view(nil, nil, { id = t_entry.record.id }))
+		local v_a = assert(domain.view(nil, nil, { id = t_absent.record.id }))
+		expect.eq(v_q.reservation, nil)
+		expect.truthy(v_q.last_delivery.message_id:find("in-coal-q-", 1, true))
+		expect.eq(v_m.reservation, nil)
+		expect.truthy(v_m.last_delivery.message_id:find("in-coal-m-", 1, true))
+		expect.eq(v_e.reservation, nil)
+		expect.truthy(v_e.last_delivery.message_id:find("in-coal-e-", 1, true))
+		expect.eq(v_a.reservation, nil)
+		expect.eq(v_a.recovery_required, false)
+		expect.eq(#v_a.delivery_history.records, 0)
+
+		-- When all unresolved reservations resolve in list_queue(), messages() and entries() are skipped entirely.
+		env.now = env.now + 60000
+		env.queued = {}
+		env.messages = {}
+		env.session_entries = {}
+		fail_into_unknown(t_queue.record.id, function(opts)
+			env.sequence = env.sequence + 1
+			env.queued[#env.queued + 1] = {
+				input_id = "in-fast-q-" .. env.sequence,
+				lane = "follow_up",
+				input_context = env.clone(opts.input_context),
+			}
+		end)
+		fail_into_unknown(t_msg.record.id, function(opts)
+			env.sequence = env.sequence + 1
+			env.queued[#env.queued + 1] = {
+				input_id = "in-fast-q-" .. env.sequence,
+				lane = "follow_up",
+				input_context = env.clone(opts.input_context),
+			}
+		end)
+		env.enqueue_behavior = nil
+		counts = { list_queue = 0, messages = 0, entries = 0 }
+		drive()
+		expect.eq(counts.entries, 0)
+		expect.eq(counts.messages, 0)
+		expect.eq(counts.list_queue, 4)
+
+		-- Batched reservation_ids inside a custom agent/queue session entry reconcile both tasks in one entries() scan.
+		env.now = env.now + 60000
+		env.queued = {}
+		fail_into_unknown(t_entry.record.id)
+		fail_into_unknown(t_absent.record.id)
+		env.enqueue_behavior = nil
+		local res_e = assert(domain.view(nil, nil, { id = t_entry.record.id })).reservation.id
+		local res_a = assert(domain.view(nil, nil, { id = t_absent.record.id })).reservation.id
+		env.session_entries[#env.session_entries + 1] = {
+			type = "custom",
+			kind = "agent/queue",
+			data = {
+				steer = {},
+				follow_up = {
+					{
+						input_id = "in-batch-entry-1",
+						input_context = {
+							schedule = {
+								batched = true,
+								reservation_id = res_e,
+								reservation_ids = { res_e, res_a },
+							},
+						},
+					},
+				},
+			},
+		}
+		counts = { list_queue = 0, messages = 0, entries = 0 }
+		drive()
+		expect.eq(counts.entries, 1)
+		expect.eq(counts.messages, 1)
+		expect.eq(counts.list_queue, 4)
+		expect.eq(
+			assert(domain.view(nil, nil, { id = t_entry.record.id })).last_delivery.message_id,
+			"in-batch-entry-1"
+		)
+		expect.eq(
+			assert(domain.view(nil, nil, { id = t_absent.record.id })).last_delivery.message_id,
+			"in-batch-entry-1"
+		)
+	end)
 end)

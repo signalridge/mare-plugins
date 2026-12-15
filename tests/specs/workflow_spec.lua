@@ -1463,6 +1463,76 @@ describe("workflow", function()
 			expect.eq(c2.text, "文字\n")
 			local _, unread2 = cbuf.stats()
 			expect.eq(unread2, 0)
+
+			-- Chunked append avoids O(N^2) table.concat per append while keeping UTF-8/cursor/dropped parity
+			local orig_concat = table.concat
+			local concat_calls = 0
+			local _restore_concat <close> = setmetatable({}, {
+				__close = function()
+					table.concat = orig_concat
+				end,
+			})
+			table.concat = function(...)
+				concat_calls = concat_calls + 1
+				return orig_concat(...)
+			end
+
+			local pbuf = engine_mod.make_job_buffer(64)
+			for i = 1, 200 do
+				pbuf.append(string.format("l%06d", i))
+			end
+			expect.eq(concat_calls, 0)
+			local pr1 = pbuf.read_at(0)
+			expect.eq(concat_calls, 1)
+			expect.eq(pr1.dropped, 200 * 8 - 64)
+			expect.eq(#pr1.text, 64)
+			expect.eq(pr1.next, 200 * 8)
+			local pr2 = pbuf.read_at(pr1.next - 16)
+			expect.eq(concat_calls, 1)
+			expect.eq(pr2.text, "l000199\nl000200\n")
+			expect.eq(pr2.dropped, 0)
+			expect.eq(pr2.next, 200 * 8)
+			expect.eq(pbuf.tail(8), "l000200\n")
+			expect.eq(concat_calls, 1)
+
+			-- Whole-chunk and partial-head UTF-8 trim preserve dropped and next cursors
+			local ubuf = engine_mod.make_job_buffer(14)
+			ubuf.append("中文字")
+			ubuf.append("测试行")
+			ubuf.append("ab")
+			local ur1 = ubuf.read_at(0)
+			expect.eq(ur1.text, "\n测试行\nab\n")
+			expect.eq(ur1.dropped, 9)
+			expect.eq(ur1.next, 23)
+			local ur2 = ubuf.read_at(5)
+			expect.eq(ur2.text, "\n测试行\nab\n")
+			expect.eq(ur2.dropped, 4)
+			expect.eq(ur2.next, 23)
+			local ur3 = ubuf.read_at(9, { max_bytes = 5 })
+			expect.eq(ur3.text, "\n测")
+			expect.eq(ur3.dropped, 0)
+			expect.eq(ur3.next, 13)
+			local ur4 = ubuf.read_at(ur3.next)
+			expect.eq(ur4.text, "试行\nab\n")
+			expect.eq(ur4.dropped, 0)
+			expect.eq(ur4.next, 23)
+
+			-- Whole-chunk drops + >256 head-drop index rebase + zero-limit buffer
+			local wbuf = engine_mod.make_job_buffer(10)
+			for i = 1, 300 do
+				wbuf.append(string.format("k%03d", i))
+			end
+			local wr = wbuf.read_at(0)
+			expect.eq(wr.text, "k299\nk300\n")
+			expect.eq(wr.dropped, 298 * 5)
+			expect.eq(wr.next, 300 * 5)
+
+			local zbuf = engine_mod.make_job_buffer(0)
+			zbuf.append("abc")
+			local zr = zbuf.read_at(0)
+			expect.eq(zr.text, "")
+			expect.eq(zr.dropped, 4)
+			expect.eq(zr.next, 4)
 		end
 	)
 
