@@ -2,7 +2,7 @@ name = "ask_user_question"
 version = "1.1.1"
 description = "Structured questions with recommendations and free text answers."
 category = "agent"
-requires = ">=1.1.1"
+requires = ">=1.1.2"
 keywords = ["questions", "user-input", "choices"]
 license = "MIT"
 
