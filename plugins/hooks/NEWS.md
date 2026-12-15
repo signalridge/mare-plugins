@@ -1,5 +1,9 @@
 # hooks news
 
+## 1.1.2
+
+- Raise `requires` floor to `>=1.1.2` for Mare `v1.1.2` compatibility.
+
 ## 1.1.1
 
 - Wire `tool/before` cancellation tokens, deduplicate hooks per `plugin_root`, reject JSON array gate output, and rotate `session_trusted` across `session/changed` and `session/new`.

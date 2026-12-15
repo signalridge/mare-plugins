@@ -1,5 +1,9 @@
 # presets news
 
+## 1.1.2
+
+- Raise `requires` floor to `>=1.1.2` for Mare `v1.1.2` compatibility.
+
 ## 1.1.1
 
 - Skip initial preset application in `child` subagent mode, use scrollable `/preset` overlays with `mare.task.channel` directly, and require `mare >=1.1.1`.

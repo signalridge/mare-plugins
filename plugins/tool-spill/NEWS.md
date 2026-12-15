@@ -1,5 +1,9 @@
 # tool-spill news
 
+## 1.1.2
+
+- Raise `requires` floor to `>=1.1.2` for Mare `v1.1.2` compatibility.
+
 ## 1.1.1
 
 - Probe `storage.read` before skipping `storage.save` on spill-notice-shaped output, call `mare.text.retain` directly, sanitize spill errors, and require `mare >=1.1.1`.

@@ -1,5 +1,9 @@
 # btw news
 
+## 1.1.2
+
+- Raise `requires` floor to `>=1.1.2` for Mare `v1.1.2` compatibility.
+
 ## 1.1.1
 
 - Raise `requires` floor to `>=1.1.1` and align helper modules with current Mare 1.1.1 contracts.

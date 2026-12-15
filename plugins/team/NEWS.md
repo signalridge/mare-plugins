@@ -1,5 +1,9 @@
 # team news
 
+## 1.1.2
+
+- Raise `requires` floor to `>=1.1.2` for Mare `v1.1.2` compatibility.
+
 ## 1.1.1
 
 - Clear stale `task.result` when reopening tasks, emit confirmation notices for `/team widget on|off`, fix `local _` scoping in `reconcile_locked`, and sync panel-sdk v2.

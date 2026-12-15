@@ -1,5 +1,9 @@
 # secrets news
 
+## 1.1.2
+
+- Raise `requires` floor to `>=1.1.2` for Mare `v1.1.2` compatibility.
+
 ## 1.1.1
 
 - Use scrollable `/secrets` overlays with RPC `ui.notify` fallback, align module splits with v1.1.1 contracts, and raise `requires` to `>=1.1.1`.

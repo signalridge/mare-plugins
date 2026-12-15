@@ -1,5 +1,9 @@
 # plan-mode news
 
+## 1.1.2
+
+- Raise `requires` floor to `>=1.1.2` for Mare `v1.1.2` compatibility.
+
 ## 1.1.1
 
 - Block `subagent_cancel` under the plan-mode tool gate, omit oversized review bodies on `40x10` viewports, align `render` content-block handling, and require `mare >=1.1.1`.
