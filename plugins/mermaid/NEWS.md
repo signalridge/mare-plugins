@@ -1,5 +1,9 @@
 # mermaid news
 
+## 1.1.3
+
+- Align bundled plugin version to 1.1.3 (no plugin-specific changes).
+
 ## 1.1.2
 
 - Raise `requires` floor to `>=1.1.2` for Mare `v1.1.2` compatibility.
