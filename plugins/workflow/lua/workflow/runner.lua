@@ -111,13 +111,26 @@ end
 
 function M.make_job_buffer(max_bytes)
 	local chunks = {}
+	local head = 1
+	local tail_idx = 0
 	local total = 0
+	local retained = 0
 	local dropped = 0
 	local read_pos = 0
-	local limit = max_bytes or (512 * 1024)
+	local limit = math.max(0, math.floor(tonumber(max_bytes) or (512 * 1024)))
 
 	local function full_text()
-		return table.concat(chunks)
+		if head > tail_idx then
+			return ""
+		end
+		if head == tail_idx then
+			return chunks[head]
+		end
+		local text = table.concat(chunks, "", head, tail_idx)
+		chunks = { text }
+		head = 1
+		tail_idx = 1
+		return text
 	end
 
 	local function utf8_cut_bytes(text, bytes, keep)
@@ -144,14 +157,45 @@ function M.make_job_buffer(max_bytes)
 		if not s:match("\n$") then
 			s = s .. "\n"
 		end
-		chunks[#chunks + 1] = s
+		tail_idx = tail_idx + 1
+		chunks[tail_idx] = s
 		total = total + #s
-		local joined = full_text()
-		if #joined > limit then
-			local before_len = #joined
-			joined = utf8_cut_bytes(joined, limit, "tail")
-			dropped = dropped + (before_len - #joined)
-			chunks = { joined }
+		retained = retained + #s
+		if retained > limit then
+			while head <= tail_idx and (retained - #chunks[head]) >= limit do
+				local len = #chunks[head]
+				chunks[head] = nil
+				head = head + 1
+				retained = retained - len
+				dropped = dropped + len
+			end
+			if head <= tail_idx and retained > limit then
+				local chunk = chunks[head]
+				local keep = #chunk - (retained - limit)
+				local trimmed = utf8_cut_bytes(chunk, keep, "tail")
+				local diff = #chunk - #trimmed
+				retained = retained - diff
+				dropped = dropped + diff
+				if #trimmed == 0 then
+					chunks[head] = nil
+					head = head + 1
+				else
+					chunks[head] = trimmed
+				end
+			end
+			if head > tail_idx then
+				chunks = {}
+				head = 1
+				tail_idx = 0
+			elseif head > 256 and (head - 1) * 2 >= tail_idx then
+				local shifted = {}
+				for i = head, tail_idx do
+					shifted[#shifted + 1] = chunks[i]
+				end
+				chunks = shifted
+				head = 1
+				tail_idx = #shifted
+			end
 		end
 	end
 
