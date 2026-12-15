@@ -1,5 +1,9 @@
 # todo news
 
+## 1.1.3
+
+- Align bundled plugin version to 1.1.3 (no plugin-specific changes).
+
 ## 1.1.2
 
 - Render the todo widget above the editor and expanded by default (`#176`), and raise `requires` to `>=1.1.2`.

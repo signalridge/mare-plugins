@@ -1,5 +1,9 @@
 # workflow news
 
+## 1.1.3
+
+- Track retained job buffer bytes incrementally and concatenate lazily on read (`#178`).
+
 ## 1.1.2
 
 - Raise `requires` floor to `>=1.1.2` for Mare `v1.1.2` compatibility.

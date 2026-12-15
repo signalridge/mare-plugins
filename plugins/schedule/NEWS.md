@@ -1,5 +1,9 @@
 # schedule news
 
+## 1.1.3
+
+- Coalesce unresolved delivery reservations into a single batch reconciliation pass (`#179`).
+
 ## 1.1.2
 
 - Raise `requires` floor to `>=1.1.2` for Mare `v1.1.2` compatibility.

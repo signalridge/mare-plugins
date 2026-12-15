@@ -1,5 +1,10 @@
 # mare-plugins news
 
+## 1.1.3
+
+- Track retained `workflow` job buffer bytes incrementally and concatenate lazily on read (`#178`).
+- Coalesce unresolved `schedule` delivery reservations into a single batch reconciliation pass (`#179`).
+
 ## 1.1.2
 
 - Bump minimum `requires` floor to `>=1.1.2` across the root manifest and all 20 bundled plugins to align with Mare `v1.1.2`.
