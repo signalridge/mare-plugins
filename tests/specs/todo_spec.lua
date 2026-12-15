@@ -349,15 +349,17 @@ describe("todo", function()
 		expect.eq(#last_select.items, 3)
 
 		expect.falsy(put("cmd item").is_error)
-		expect.eq(#widget.render(40, 5).items, 1)
-		cmd.run("expand")
 		local expanded = widget.render(40, 5)
 		expect.eq(#expanded.items, 2)
 		expect.match(mare.json.encode(expanded), "cmd item")
-		cmd.run("toggle")
-		expect.eq(#widget.render(40, 5).items, 1)
 		cmd.run("collapse")
 		expect.eq(#widget.render(40, 5).items, 1)
+		cmd.run("expand")
+		expect.eq(#widget.render(40, 5).items, 2)
+		cmd.run("toggle")
+		expect.eq(#widget.render(40, 5).items, 1)
+		cmd.run("toggle")
+		expect.eq(#widget.render(40, 5).items, 2)
 		last_notice = nil
 		cmd.run("bogus")
 		expect.truthy(last_notice)
@@ -467,7 +469,7 @@ describe("todo", function()
 		expect.eq(recorded_opts[1].owner, "owner:eph-sess:eph-ep-1")
 	end)
 
-	it("provides concise todo_write summary and places widget below-editor clear of toasts (#87)", function()
+	it("provides concise todo_write summary and places widget above-editor (#87)", function()
 		expect.eq(type(tool.summary), "function")
 		expect.eq(tool.summary({ todos = {} }), "TodoWrite(clear)")
 		expect.eq(tool.summary({ todos = { { content = "First", status = "in_progress" } } }), "TodoWrite(1 item)")
@@ -480,18 +482,23 @@ describe("todo", function()
 			}),
 			"TodoWrite(2 items)"
 		)
-		expect.eq(widget.slot, "below-editor")
+		expect.eq(widget.slot, "above-editor")
 	end)
 
 	it("emits confirmation notifications for /todos expand, collapse, and toggle (#108)", function()
 		plugin.apply(ctx, { allow_parallel_in_progress = false })
+		last_notice = nil
+		cmd.run("collapse")
+		expect.eq(last_notice.level, "info")
+		expect.truthy(last_notice.msg:find("collapsed", 1, true))
+
 		last_notice = nil
 		cmd.run("expand")
 		expect.eq(last_notice.level, "info")
 		expect.truthy(last_notice.msg:find("expanded", 1, true))
 
 		last_notice = nil
-		cmd.run("collapse")
+		cmd.run("toggle")
 		expect.eq(last_notice.level, "info")
 		expect.truthy(last_notice.msg:find("collapsed", 1, true))
 
