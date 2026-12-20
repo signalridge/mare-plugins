@@ -2,6 +2,13 @@
 
 All notable changes to mare-plugins will be documented in this file.
 
+## [1.1.4](https://github.com/signalridge/mare-plugins/compare/v1.1.3...v1.1.4) (2026-12-20)
+
+
+### Bug Fixes
+
+* resolve audit issues [#185](https://github.com/signalridge/mare-plugins/issues/185)–[#193](https://github.com/signalridge/mare-plugins/issues/193) (plan gate, workflow approvals, toolbelt, hooks, mermaid, session-title, compat, schedule, polish) ([#194](https://github.com/signalridge/mare-plugins/issues/194)) ([c1b95ca](https://github.com/signalridge/mare-plugins/commit/c1b95ca5ad5801a8fba2920a8983857114d4b352))
+
 ## [1.1.3](https://github.com/signalridge/mare-plugins/compare/v1.1.2...v1.1.3) (2026-12-15)
 
 

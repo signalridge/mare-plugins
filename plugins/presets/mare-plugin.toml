@@ -1,5 +1,5 @@
 name = "presets"
-version = "1.1.3"
+version = "1.1.4"
 description = "Apply model selection with live-session prompt and tool declaration preferences."
 category = "agent"
 requires = ">=1.1.2"
