@@ -1,6 +1,6 @@
 # mare-plugins
 
-[mare](https://github.com/signalridge/mare) 的可选插件与主题仓库（`1.1.3`，需要 Mare `>= 1.1.2`）。
+[mare](https://github.com/signalridge/mare) 的可选插件与主题仓库（`1.1.4`，需要 Mare `>= 1.1.2`）。
 
 [快速开始](#快速开始) · [插件一览](#插件一览) · [主题](#主题) · [文档](#文档) · [English](README.md) · **简体中文**
 
