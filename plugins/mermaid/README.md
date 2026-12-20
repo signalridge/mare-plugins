@@ -46,7 +46,7 @@ mare.plugins.add {
 - `/mermaid on|off|toggle|prefs|status`: control automatic fence rendering.
 - `/mermaid zoom <50-200|in|out|reset|status>`: adjust inline zoom and re-render (zoom state is in-memory and resets to `100%` across `-c` restarts/resumes).
 
-Expanded fences render at `expanded_max_rows` (default `40`) followed by the full source. Because the terminal owns native scrollback and sends no scroll notifications, press `Ctrl+T` after reflow to rematerialize older image references. Cancellation or timeout discards late results; settling the tool does not wait for every descendant browser process to exit.
+Expanded fences render at `expanded_max_rows` (default `40`) followed by the full source. Since Mare 1.2.1 the TUI runs fullscreen on the alternate screen by default, and Mare redraws the transcript (images included) itself. With `--no-alt-screen` (inline mode), the terminal owns native scrollback and sends no scroll notifications, so press `Ctrl+T` after reflow to rematerialize older image references. Cancellation or timeout discards late results; settling the tool does not wait for every descendant browser process to exit.
 
 ## Caching, fallback, and RPC consumers
 

@@ -60,18 +60,30 @@ jobs:
           mare_release = fetch_json("https://api.github.com/repos/signalridge/mare/releases/latest")
           if mare_release is None:
               print("No published signalridge/mare release yet; keeping .mare-version unchanged.")
-          elif not mare_release.get("draft") and not mare_release.get("prerelease"):
+          elif mare_release.get("draft") or mare_release.get("prerelease"):
+              print(
+                  f"Skipping signalridge/mare {mare_release.get('tag_name')!r}: "
+                  "latest release is a draft or prerelease; keeping .mare-version unchanged."
+              )
+          else:
               tag = str(mare_release.get("tag_name", "")).strip()
               assets = {a.get("name") for a in mare_release.get("assets", [])}
-              if (
-                  re.fullmatch(r"v\d+\.\d+\.\d+", tag)
-                  and "checksums.txt" in assets
-                  and "checksums.txt.sigstore.json" in assets
-              ):
-                  mare_file = pathlib.Path(".mare-version")
-                  if mare_file.read_text(encoding="utf-8").strip() != tag:
-                      mare_file.write_text(f"{tag}\n", encoding="utf-8")
-                      print(f"Updated .mare-version -> {tag}")
+              missing = [
+                  name for name in ("checksums.txt", "checksums.txt.sigstore.json") if name not in assets
+              ]
+              mare_file = pathlib.Path(".mare-version")
+              if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+                  print(f"Skipping signalridge/mare {tag!r}: tag is not vMAJOR.MINOR.PATCH; keeping .mare-version unchanged.")
+              elif missing:
+                  print(
+                      f"Skipping signalridge/mare {tag}: release lacks signed checksum assets "
+                      f"({', '.join(missing)}); keeping .mare-version unchanged."
+                  )
+              elif mare_file.read_text(encoding="utf-8").strip() != tag:
+                  mare_file.write_text(f"{tag}\n", encoding="utf-8")
+                  print(f"Updated .mare-version -> {tag}")
+              else:
+                  print(f".mare-version already at {tag}.")
 
           # 2. Update .github/ci-tools.json (StyLua + Bun + ast-grep + lua-language-server).
           tools_file = pathlib.Path(".github/ci-tools.json")

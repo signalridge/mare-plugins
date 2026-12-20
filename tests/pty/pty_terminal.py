@@ -215,8 +215,8 @@ def kitty_query_first(binary):
             assert INPUT_BOX in t.out, f"no input box: {t.out[-300:]!r}"
             if not answer:
                 break
-            t.pump(10, until=lambda b: b"\x1b[>1u" in b)  # the push follows the answer
-            if b"\x1b[>1u" in t.out or attempt + 1 == KITTY_TRIES:
+            t.pump(10, until=lambda b: b"\x1b[>5u" in b)  # the push follows the answer
+            if b"\x1b[>5u" in t.out or attempt + 1 == KITTY_TRIES:
                 break
             t.quit()  # the answer missed the probe's deadline: start over
         t.settle(1.0)  # probe answered, kitty decision made (an unanswered probe pushes nothing)
@@ -224,14 +224,14 @@ def kitty_query_first(binary):
         tail = t.quit()
         q = before_quit.find(b"\x1b[6n")
         if answer:
-            push = before_quit.find(b"\x1b[>1u")
+            push = before_quit.find(b"\x1b[>5u")
             assert push > q >= 0, (
                 f"kitty must be pushed after the probe answer: {before_quit[-600:]!r}"
             )
-            assert before_quit.count(b"\x1b[>1u") == 1, "pushed once"
+            assert before_quit.count(b"\x1b[>5u") == 1, "pushed once"
             assert tail.count(b"\x1b[<1u") == 1, f"popped exactly once: {tail[-300:]!r}"
         else:
-            assert b"\x1b[>1u" not in t.out, "no answer: never push"
+            assert b"\x1b[>5u" not in t.out, "no answer: never push"
             assert b"\x1b[<" not in tail, "never pop an entry we didn't push"
 
 
