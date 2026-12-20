@@ -290,11 +290,11 @@ describe("toolbelt", function()
 		expect.truthy(sep_idx and pat_idx and sep_idx < pat_idx)
 		expect.falsy(joined:find("\0--replace\0", 1, true))
 		-- output formatting: relative inside /repo, absolute outside, blank line between files
-		expect.eq(res.content, "a.lua-9- -- pre\na.lua:10: local x = -flag\n\n/outside/b.lua:3: other")
+		expect.eq(res.content, "/outside/b.lua:3: other\n\na.lua-9- -- pre\na.lua:10: local x = -flag")
 
 		-- -n = false omits line numbers
 		local res_nonum = tools.grep.execute({ pattern = "x", ["-n"] = false }, {})
-		expect.eq(res_nonum.content, "a.lua- -- pre\na.lua: local x = -flag\n\n/outside/b.lua: other")
+		expect.eq(res_nonum.content, "/outside/b.lua: other\n\na.lua- -- pre\na.lua: local x = -flag")
 
 		-- files_with_matches sorted by mtime newest first + offset + head_limit truncation
 		stat_map["/repo/old.lua"] = { kind = "file", size = 5, mtime = 100 }
@@ -468,7 +468,7 @@ describe("toolbelt", function()
 		end
 		local res = tools.doc_search.execute({ pattern = "invoice", glob = "*.pdf", ["-i"] = true }, {})
 		expect.falsy(res.is_error)
-		expect.eq(res.content, "notes.pdf: Page 2: invoice total\n\na.lua:3: -- invoice")
+		expect.eq(res.content, "a.lua:3: -- invoice\n\nnotes.pdf: Page 2: invoice total")
 		local joined = "\0" .. table.concat(run_calls[#run_calls].args, "\0") .. "\0"
 		expect.truthy(joined:find("\0--glob=*.pdf\0", 1, true))
 		expect.truthy(joined:find("\0--ignore-case\0", 1, true))
@@ -993,5 +993,239 @@ describe("toolbelt", function()
 		expect.truthy(drop_res.content:find("truncated", 1, true))
 
 		_G.ui = orig_ui
+	end)
+
+	it("keeps rg matches on exit code 2 with a warning and fails only when nothing matched (#187)", function()
+		apply_with()
+		local function match_line(path, n, text)
+			return mare.json.encode({
+				type = "match",
+				data = { path = { text = path }, line_number = n, lines = { text = text .. "\n" } },
+			})
+		end
+		run_handler = function()
+			return {
+				code = 2,
+				success = false,
+				stderr = "rg: /repo/locked: Permission denied (os error 13)\n",
+				stdout = match_line("/repo/a.lua", 1, "needle") .. "\n",
+			}
+		end
+		local res = tools.grep.execute({ pattern = "needle" }, {})
+		expect.falsy(res.is_error, res.content)
+		expect.truthy(res.content:find("a.lua:1: needle", 1, true) == 1)
+		expect.truthy(res.content:find("Permission denied", 1, true))
+		expect.eq(res.details.partial, true)
+
+		run_handler = function()
+			return { code = 2, success = false, stderr = "rg: locked: Permission denied\n", stdout = "/repo/a.lua:2\n" }
+		end
+		local count_res = tools.grep.execute({ pattern = "needle", output_mode = "count" }, {})
+		expect.falsy(count_res.is_error, count_res.content)
+		expect.truthy(count_res.content:find("a.lua: 2\ntotal: 2\n[warning:", 1, true) == 1)
+
+		-- only summary JSON and errors: a real failure
+		run_handler = function()
+			return {
+				code = 2,
+				success = false,
+				stderr = "rg: bad: Permission denied\n",
+				stdout = mare.json.encode({ type = "summary", data = {} }) .. "\n",
+			}
+		end
+		local fail_res = tools.grep.execute({ pattern = "needle" }, {})
+		expect.eq(fail_res.is_error, true)
+		expect.truthy(fail_res.content:find("Permission denied", 1, true))
+		run_handler = function()
+			return { code = 2, success = false, stderr = "rg: regex parse error\n", stdout = "" }
+		end
+		local empty_res = tools.grep.execute({ pattern = "(", output_mode = "count" }, {})
+		expect.eq(empty_res.is_error, true)
+		expect.eq(empty_res.content, "rg: regex parse error")
+	end)
+
+	it("sorts content and count entries by path and line so offset pages are stable (#187)", function()
+		apply_with()
+		local function match_line(path, n)
+			return mare.json.encode({
+				type = "match",
+				data = { path = { text = path }, line_number = n, lines = { text = "hit\n" } },
+			})
+		end
+		-- parallel walk order: files interleaved differently on each run
+		local orders = {
+			{ { "/repo/c.lua", 1 }, { "/repo/a.lua", 2 }, { "/repo/b.lua", 5 }, { "/repo/a.lua", 7 } },
+			{ { "/repo/b.lua", 5 }, { "/repo/a.lua", 2 }, { "/repo/a.lua", 7 }, { "/repo/c.lua", 1 } },
+		}
+		local pages = {}
+		for i, order in ipairs(orders) do
+			run_handler = function()
+				local lines = {}
+				for _, m in ipairs(order) do
+					lines[#lines + 1] = match_line(m[1], m[2])
+				end
+				return { code = 0, success = true, stderr = "", stdout = table.concat(lines, "\n") }
+			end
+			pages[i] = tools.grep.execute({ pattern = "hit", offset = 1, head_limit = 2 }, {}).content
+		end
+		expect.eq(pages[1], pages[2])
+		expect.truthy(pages[1]:find("a.lua:7: hit\n\nb.lua:5: hit", 1, true) == 1)
+
+		local count_pages = {}
+		for i, stdout in ipairs({
+			"/repo/c.lua:1\n/repo/a.lua:2\n/repo/b.lua:3\n",
+			"/repo/b.lua:3\n/repo/c.lua:1\n/repo/a.lua:2\n",
+		}) do
+			run_handler = function()
+				return { code = 0, success = true, stderr = "", stdout = stdout }
+			end
+			count_pages[i] =
+				tools.grep.execute({ pattern = "hit", output_mode = "count", offset = 1, head_limit = 1 }, {}).content
+		end
+		expect.eq(count_pages[1], count_pages[2])
+		expect.truthy(count_pages[1]:find("b.lua: 3\ntotal: 6", 1, true) == 1)
+	end)
+
+	it("caps the exit-2 stderr warning so matches keep their output budget (#187)", function()
+		apply_with({ max_output_bytes = 1024 })
+		local long = {}
+		for i = 1, 3 do
+			long[i] = "rg: /repo/" .. ("deep/"):rep(60) .. "locked" .. i .. ": Permission denied (os error 13)"
+		end
+		local stderr = table.concat(long, "\n") .. "\n"
+		expect.truthy(#stderr > 900)
+		local function match_line(path, n)
+			return mare.json.encode({
+				type = "match",
+				data = { path = { text = path }, line_number = n, lines = { text = "needle\n" } },
+			})
+		end
+		for _, case in ipairs({
+			{ mode = "count", stdout = "/repo/ok.txt:2\n", want = "ok.txt: 2" },
+			{ mode = "content", stdout = match_line("/repo/ok.txt", 4) .. "\n", want = "ok.txt:4: needle" },
+		}) do
+			run_handler = function()
+				return { code = 2, success = false, stderr = stderr, stdout = case.stdout }
+			end
+			local res = tools.grep.execute({ pattern = "needle", output_mode = case.mode }, {})
+			expect.falsy(res.is_error, res.content)
+			expect.truthy(#res.content <= 1024, #res.content)
+			expect.truthy(res.content:find(case.want, 1, true) == 1, res.content)
+			expect.truthy(res.content:find("[warning: some paths could not be searched (exit 2): rg: ", 1, true))
+			expect.eq(res.details.partial, true)
+			expect.eq(res.details.truncated, false)
+		end
+	end)
+
+	it("retries a truncated parallel rg capture with --sort=path so offset pages do not overlap (#187)", function()
+		apply_with()
+		local files = {}
+		for i = 1, 20 do
+			files[i] = ("/repo/f%02d.lua"):format(i)
+		end
+		local function has_sort(opts)
+			for _, a in ipairs(opts.args or {}) do
+				if a == "--sort=path" then
+					return true
+				end
+			end
+			return false
+		end
+		local function match_line(path)
+			return mare.json.encode({
+				type = "match",
+				data = { path = { text = path }, line_number = 1, lines = { text = "hit\n" } },
+			})
+		end
+		for _, mode in ipairs({ "content", "count" }) do
+			local unsorted_calls = 0
+			run_handler = function(opts)
+				-- parallel walk: a different file order on every call; sorted: path order
+				local order = {}
+				if has_sort(opts) then
+					order = files
+				else
+					unsorted_calls = unsorted_calls + 1
+					for i = 1, #files do
+						order[i] = files[((i - 1) * 7 + unsorted_calls * 3) % #files + 1]
+					end
+				end
+				-- the HeadTail capture keeps only the first 12 records
+				local lines = {}
+				for i = 1, 12 do
+					lines[i] = mode == "content" and match_line(order[i]) or (order[i] .. ":1")
+				end
+				return {
+					code = 0,
+					success = true,
+					stderr = "",
+					dropped = 400,
+					stdout = table.concat(lines, "\n") .. "\n... 400 bytes omitted ...\n" .. order[#order] .. ":1\n",
+				}
+			end
+			local seen, calls_before = {}, #run_calls
+			for _, offset in ipairs({ 0, 5 }) do
+				local res = tools.grep.execute(
+					{ pattern = "hit", output_mode = mode, offset = offset, head_limit = 5 },
+					{}
+				)
+				expect.falsy(res.is_error, res.content)
+				expect.eq(res.details.truncated, true)
+				local page = {}
+				for name in res.content:gmatch("(f%d%d)%.lua") do
+					page[#page + 1] = name
+				end
+				expect.eq(#page, 5)
+				for k, name in ipairs(page) do
+					expect.falsy(seen[name], mode .. " pages overlap on " .. name)
+					seen[name] = true
+					expect.eq(name, ("f%02d"):format(offset + k))
+				end
+			end
+			-- each page: the fast parallel run, then one sorted retry
+			expect.eq(#run_calls - calls_before, 4)
+			expect.truthy(has_sort(run_calls[#run_calls]))
+		end
+	end)
+
+	it("returns real rg matches from a tree containing a chmod 000 directory (#187)", function()
+		local rg = orig_which("rg")
+		if not rg then
+			return
+		end
+		mare.proc.which = orig_which
+		mare.proc.run = orig_run
+		mare.fs.stat = orig_stat
+		mare.fs.resolve = orig_resolve
+		mare.fs.realpath = orig_realpath
+		local root = mare.paths.state .. "/toolbelt-rg-partial-" .. mare.crypto.random_hex(4)
+		mare.fs.mkdir(root .. "/sub")
+		mare.fs.mkdir(root .. "/locked")
+		mare.fs.write(root .. "/a.txt", "needle one\n")
+		mare.fs.write(root .. "/sub/b.txt", "needle two\n")
+		mare.fs.write(root .. "/locked/c.txt", "needle hidden\n")
+		orig_run({ cmd = "chmod", args = { "000", root .. "/locked" } })
+		local _cleanup <close> = setmetatable({}, {
+			__close = function()
+				orig_run({ cmd = "chmod", args = { "755", root .. "/locked" } })
+				mare.fs.remove(root, true)
+			end,
+		})
+		local probe = orig_run({ cmd = rg, args = { "--no-config", "needle", root } })
+		if probe.code ~= 2 then
+			return -- e.g. running as root: the locked dir is readable, nothing to exercise
+		end
+		plugin = nil
+		which_map = { rg = rg }
+		mare.proc.which = orig_which
+		apply_with()
+		for _, mode in ipairs({ "content", "count", "files_with_matches" }) do
+			local res = tools.grep.execute({ pattern = "needle", path = root, output_mode = mode }, {})
+			expect.falsy(res.is_error, res.content)
+			expect.truthy(res.content:find("a.txt", 1, true), res.content)
+			expect.truthy(res.content:find("b.txt", 1, true), res.content)
+			expect.falsy(res.content:find("hidden", 1, true))
+			expect.truthy(res.content:find("[warning: some paths could not be searched (exit 2)", 1, true), res.content)
+		end
 	end)
 end)

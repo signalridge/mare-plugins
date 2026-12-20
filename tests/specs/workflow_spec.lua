@@ -721,7 +721,7 @@ describe("workflow", function()
 				script = [[
 				assert(setTimeout == nil and sleep == nil, "timers must be hidden")
 				local pipe = pipeline({ "fail-stage", "good" },
-					function(item) return agent(item, { tools = { "read", "subagent", "workflow" } }) end,
+					function(item) return agent(item, { tools = { "read", "subagent", "subagent_resume", "workflow" } }) end,
 					function(val) return "STAGE2:" .. tostring(val) end
 				)
 				assert(pipe[1] == nil and pipe.errors[1].kind == "agent" and pipe.errors[1].stage == 1)
@@ -736,7 +736,7 @@ describe("workflow", function()
 			expect.eq(p1_res.details.result.pipe[1], mare.json.null)
 			expect.eq(p1_res.details.result.pipe[2], "STAGE2:ok:good")
 
-			-- Verify child spawn_spec disables subagent & workflow plugins and strips them from tools
+			-- Verify child spawn_spec disables subagent & workflow plugins and strips them (and subagent_resume, #185) from tools
 			local saw_stripped = false
 			for _, sp in ipairs(seen_specs) do
 				if sp.tools then
@@ -3728,10 +3728,18 @@ describe("workflow", function()
 		expect.eq(spawned[1].permission_ceiling, "read-only")
 		expect.eq(spawned[1].config.plugins.permissions.preset, "read-only")
 		expect.eq(spawned[1].config.plugins.permissions.sensitive, nil)
+		-- #186: read-only children are non-interactive like core subagent.lua (mare >= 1.2.1 #1105)
+		expect.eq(spawned[1].approval_policy, "never")
+		expect.eq(#spawned[1].approval_policy_ceilings, 1)
+		expect.eq(spawned[1].approval_policy_ceilings[1], "never")
+		expect.truthy(spawned[1].system:find("Inspect without editing.", 1, true) == 1)
+		expect.truthy(spawned[1].system:find("non-interactive read-only sandbox", 1, true))
 		expect.eq(#spawned[1].tools, 1)
 		expect.eq(spawned[1].tools[1], "read")
 		expect.eq(spawned[2].type, "general")
 		expect.eq(spawned[2].permission, nil)
+		expect.eq(spawned[2].approval_policy, nil)
+		expect.eq(spawned[2].approval_policy_ceilings, nil)
 
 		local saw_explore_task = false
 		for _, r in ipairs(registered_types) do
@@ -3847,7 +3855,8 @@ describe("workflow", function()
 			expect.eq(spawned[1].tool_ceiling_denied, { "write" })
 			expect.eq(spawned[2].agent_type, "explore")
 			expect.eq(spawned[2].label, "exp-alias")
-			expect.eq(spawned[2].system, "Built-in explore system")
+			expect.eq(spawned[2].system:sub(1, #"Built-in explore system "), "Built-in explore system ")
+			expect.truthy(spawned[2].system:find("non-interactive read-only sandbox", 1, true))
 			expect.eq(spawned[2].model, "phase-p1-model")
 			expect.eq(spawned[2].effort, nil)
 			expect.eq(spawned[2].tool_ceiling_denied, { "edit" })
@@ -3900,7 +3909,7 @@ describe("workflow", function()
 			local sum = summary.create({
 				ui = { register_entry_renderer = function() end },
 			}, {})
-			sum.record_run({
+			sum.track_run({
 				run_id = "wf-overflow-1",
 				name = "overflow",
 				description = "overflow",
@@ -3934,7 +3943,7 @@ describe("workflow", function()
 			expect.eq(#snap.runs, 0)
 
 			-- Overflow reset preserves background = true
-			sum.record_run({
+			sum.track_run({
 				run_id = "wf-overflow-bg",
 				name = "bg-overflow",
 				description = "bg-overflow",

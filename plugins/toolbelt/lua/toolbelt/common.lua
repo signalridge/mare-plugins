@@ -470,6 +470,15 @@ function M.run_proc(bin_path, argv, target, cfg, tctx, is_empty_exit, proc_opts)
 	if is_empty_exit and is_empty_exit(res) then
 		return { empty = true, res = res }
 	end
+	if
+		proc_opts
+		and proc_opts.partial_exit_code ~= nil
+		and res.code == proc_opts.partial_exit_code
+		and (res.stdout or "") ~= ""
+	then
+		-- e.g. rg exits 2 when some paths were unreadable but still prints valid matches
+		return { empty = false, res = res, partial_warning = M.first_lines(res.stderr, 3) }
+	end
 	if res.code ~= 0 then
 		local err_text = M.first_lines(res.stderr, 5)
 		if err_text == "" then
@@ -510,10 +519,48 @@ local function parse_rg_content(stdout, target, show_line_numbers)
 			else
 				formatted = ("%s%s %s"):format(rel, sep, text)
 			end
-			entries[#entries + 1] = { group = rel, line = formatted }
+			entries[#entries + 1] = {
+				group = rel,
+				line = formatted,
+				line_num = type(line_num) == "number" and line_num or 0,
+				idx = #entries + 1,
+			}
 		end
 	end
+	-- rg walks in parallel, so file order varies between runs; sort by (path, line) so offset
+	-- pages are stable. The original index keeps rg's in-file order for equal keys.
+	table.sort(entries, function(a, b)
+		if a.group ~= b.group then
+			return a.group < b.group
+		end
+		if a.line_num ~= b.line_num then
+			return a.line_num < b.line_num
+		end
+		return a.idx < b.idx
+	end)
 	return entries
+end
+
+local function partial_failure(outcome)
+	local warning = outcome.partial_warning
+	if warning == "" then
+		warning = ("process exited with code %s"):format(tostring(outcome.res.code))
+	end
+	return { content = warning, is_error = true }
+end
+
+local function partial_trailer(outcome, max_output_bytes)
+	if not outcome.partial_warning then
+		return nil
+	end
+	-- cap the stderr diagnostic so the trailer cannot crowd matches out of max_output_bytes
+	local cap = math.min(256, math.max(64, math.floor((tonumber(max_output_bytes) or 0) / 4)))
+	local diag = outcome.partial_warning:gsub("\n", "; ")
+	if #diag > cap then
+		diag = mare.text.cut(diag, cap - 3) .. "..."
+	end
+	local detail = diag ~= "" and (": " .. diag) or ""
+	return ("[warning: some paths could not be searched (exit %s)%s]"):format(tostring(outcome.res.code), detail)
 end
 
 function M.run_rg_like(bin_path, cfg, args, tctx, opts)
@@ -613,15 +660,36 @@ function M.run_rg_like(bin_path, cfg, args, tctx, opts)
 		argv[#argv + 1] = target.target
 	end
 
-	local outcome, err_res = M.run_proc(bin_path, argv, target, cfg, tctx, function(res)
+	local function is_empty_exit(res)
 		return res.code == 1 and M.trim(res.stderr) == ""
-	end, { json_stream = mode == "content" })
+	end
+	local proc_opts = { json_stream = mode == "content", partial_exit_code = 2 }
+	local outcome, err_res = M.run_proc(bin_path, argv, target, cfg, tctx, is_empty_exit, proc_opts)
 	if not outcome then
 		return err_res
+	end
+	-- Parallel rg emits files in a varying order. A complete capture is sorted below, but a
+	-- truncated one keeps a different prefix on every call, so offset pages would overlap:
+	-- retry once with rg's deterministic (single-threaded) path order.
+	if
+		(mode == "content" or mode == "count")
+		and not outcome.empty
+		and ((outcome.res and outcome.res.dropped) or 0) > 0
+	then
+		local sorted_argv = { "--sort=path" }
+		for _, a in ipairs(argv) do
+			sorted_argv[#sorted_argv + 1] = a
+		end
+		outcome, err_res = M.run_proc(bin_path, sorted_argv, target, cfg, tctx, is_empty_exit, proc_opts)
+		if not outcome then
+			return err_res
+		end
 	end
 	if outcome.empty then
 		return { content = "No matches", details = { matches = 0 } }
 	end
+	local warning = partial_trailer(outcome, cfg.max_output_bytes)
+	local trailer = warning and { warning } or nil
 
 	local stdout, proc_dropped, omitted_raw_bytes = M.prepare_stdout(outcome.res, mode == "files_with_matches")
 
@@ -629,65 +697,88 @@ function M.run_rg_like(bin_path, cfg, args, tctx, opts)
 		local show_nums = args["-n"] ~= false
 		local entries = parse_rg_content(stdout, target, show_nums)
 		local total = #entries
+		if total == 0 and warning then
+			return partial_failure(outcome)
+		end
 		if total == 0 or offset >= total then
 			return M.empty_result(mode, proc_dropped, omitted_raw_bytes)
 		end
-		local content, truncated = M.join_capped(
-			entries,
-			total,
-			offset,
-			limit,
-			cfg.max_output_bytes,
-			{ start_idx = offset + 1, force_truncated = proc_dropped, omitted_raw_bytes = omitted_raw_bytes }
-		)
+		local content, truncated = M.join_capped(entries, total, offset, limit, cfg.max_output_bytes, {
+			start_idx = offset + 1,
+			trailer_lines = trailer,
+			force_truncated = proc_dropped,
+			omitted_raw_bytes = omitted_raw_bytes,
+		})
 		return {
 			content = content,
-			details = { mode = mode, matches = total, truncated = truncated },
+			details = { mode = mode, matches = total, truncated = truncated, partial = warning and true or nil },
 		}
 	elseif mode == "files_with_matches" then
 		local all_paths = M.split_nul(stdout)
 		local total = #all_paths
+		if total == 0 and warning then
+			return partial_failure(outcome)
+		end
 		if total == 0 or offset >= total then
 			return M.empty_result(mode, proc_dropped, omitted_raw_bytes)
 		end
 		local sorted = M.sort_by_mtime_desc(all_paths)
 		local rels = M.map_rel_paths(sorted, target)
-		local content, truncated = M.join_capped(
-			rels,
-			total,
-			offset,
-			limit,
-			cfg.max_output_bytes,
-			{ start_idx = offset + 1, force_truncated = proc_dropped, omitted_raw_bytes = omitted_raw_bytes }
-		)
+		local content, truncated = M.join_capped(rels, total, offset, limit, cfg.max_output_bytes, {
+			start_idx = offset + 1,
+			trailer_lines = trailer,
+			force_truncated = proc_dropped,
+			omitted_raw_bytes = omitted_raw_bytes,
+		})
 		return {
 			content = content,
-			details = { mode = mode, matches = total, truncated = truncated },
+			details = { mode = mode, matches = total, truncated = truncated, partial = warning and true or nil },
 		}
 	else
-		local entries = {}
+		local counted = {}
 		local total_matches = 0
 		for line in stdout:gmatch("[^\r\n]+") do
 			local path_part, count_str = line:match("^(.*):(%d+)$")
 			if path_part and count_str then
 				local cnt = tonumber(count_str) or 0
 				total_matches = total_matches + cnt
-				entries[#entries + 1] = M.rel_path(path_part, target) .. ": " .. tostring(cnt)
+				counted[#counted + 1] = { path = M.rel_path(path_part, target), count = cnt }
 			end
 		end
+		-- Parallel rg output order varies; sort by path so offset pages are stable.
+		table.sort(counted, function(a, b)
+			return a.path < b.path
+		end)
+		local entries = {}
+		for i, entry in ipairs(counted) do
+			entries[i] = entry.path .. ": " .. tostring(entry.count)
+		end
 		local total_files = #entries
+		if total_files == 0 and warning then
+			return partial_failure(outcome)
+		end
 		if total_files == 0 or offset >= total_files then
 			return M.empty_result(mode, proc_dropped, omitted_raw_bytes)
 		end
+		local trailer_lines = { "total: " .. tostring(total_matches) }
+		if warning then
+			trailer_lines[#trailer_lines + 1] = warning
+		end
 		local content, truncated = M.join_capped(entries, total_files, offset, limit, cfg.max_output_bytes, {
 			start_idx = offset + 1,
-			trailer_lines = { "total: " .. tostring(total_matches) },
+			trailer_lines = trailer_lines,
 			force_truncated = proc_dropped,
 			omitted_raw_bytes = omitted_raw_bytes,
 		})
 		return {
 			content = content,
-			details = { mode = mode, files = total_files, matches = total_matches, truncated = truncated },
+			details = {
+				mode = mode,
+				files = total_files,
+				matches = total_matches,
+				truncated = truncated,
+				partial = warning and true or nil,
+			},
 		}
 	end
 end

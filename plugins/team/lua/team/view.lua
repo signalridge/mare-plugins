@@ -4,6 +4,16 @@ local function now_ms()
 	return math.floor(mare.task.now())
 end
 
+-- in_progress counts expired (stale) leases too; show live leases as active and stale ones apart.
+local function active_label(c)
+	local label = ("%d active"):format(tonumber(c.active) or 0)
+	local stale = tonumber(c.stale) or 0
+	if stale > 0 then
+		label = label .. (" · %d stale"):format(stale)
+	end
+	return label
+end
+
 local function dur(ms)
 	local s = math.max(0, math.floor((ms or 0) / 1000))
 	if s < 60 then
@@ -89,7 +99,6 @@ end
 
 local function make_items(tasks, filter_fn, now)
 	local items = {}
-	local mapped = {}
 	for _, t in ipairs(tasks) do
 		if filter_fn(t) then
 			local sym, hl, word = status_mark(t)
@@ -110,10 +119,9 @@ local function make_items(tasks, filter_fn, now)
 					}),
 				},
 			}
-			mapped[#items] = t
 		end
 	end
-	return items, mapped
+	return items
 end
 
 local function index_tasks(snap)
@@ -172,19 +180,13 @@ function M.build_inspector(store)
 			end,
 		},
 	}
-	local tabs, maps = {}, {}
+	local tabs = {}
 	for i, td in ipairs(tabs_def) do
-		local items, mapped = make_items(snap.tasks, td.fn, now)
+		local items = make_items(snap.tasks, td.fn, now)
 		tabs[i] = { name = td.name, items = items, selected = 1 }
-		maps[i] = mapped
 	end
 	local c = snap.counts
-	local right = ("%d active · %d ready · %d blocked · %d done"):format(
-		c.in_progress,
-		c.ready,
-		c.blocked,
-		c.completed
-	)
+	local right = ("%s · %d ready · %d blocked · %d done"):format(active_label(c), c.ready, c.blocked, c.completed)
 	return {
 		title = "Team Board",
 		title_right = right,
@@ -253,8 +255,8 @@ function M.widget_node(store, width, show_widget)
 	if c.total == 0 then
 		return nil
 	end
-	local summary = ("Team: %d active · %d ready · %d blocked · %d/%d done"):format(
-		c.in_progress,
+	local summary = ("Team: %s · %d ready · %d blocked · %d/%d done"):format(
+		active_label(c),
 		c.ready,
 		c.blocked,
 		c.completed,
@@ -362,9 +364,9 @@ function M.render_tool(action, args, res, expanded)
 	end
 	if action == "list" then
 		local c = type(data.counts) == "table" and data.counts or {}
-		local summary = ("Team: %d total · %d active · %d ready · %d blocked · %d done"):format(
+		local summary = ("Team: %d total · %s · %d ready · %d blocked · %d done"):format(
 			tonumber(c.total) or #(data.tasks or {}),
-			tonumber(c.in_progress) or 0,
+			active_label(c),
 			tonumber(c.ready) or 0,
 			tonumber(c.blocked) or 0,
 			tonumber(c.completed) or 0

@@ -1,23 +1,6 @@
 -- Independent implementation of the goal round driver.
 -- Mare adaptations: public admission claims; domain revisions separate from
 -- durable usage journal sequence; source=goal alone never authorizes a round claim.
-local APP_READY_KEY = "goal.app_ready"
-
-local function host_ready()
-	local app_ns = (mare --[[@as { app?: { ready?: fun(): boolean } }]]).app
-	if type(app_ns) == "table" and type(app_ns.ready) == "function" then
-		local ok, ready = pcall(app_ns.ready)
-		if ok then
-			return ready == true
-		end
-	end
-	return mare.g[APP_READY_KEY] == true
-end
-
-local function remember_app_ready()
-	mare.g[APP_READY_KEY] = true
-end
-
 return function(ctx, store, serial, policy, cfg)
 	local M = {
 		stopped = false,
@@ -29,14 +12,12 @@ return function(ctx, store, serial, policy, cfg)
 		reference_inputs = {},
 		pending_reference_delivery = nil,
 	}
-	local pending = false
 	local ready_pending = false
 	local function mark_ready()
 		ready_pending = false
 		if M.disposed or M.host_shutdown then
 			return
 		end
-		remember_app_ready()
 		M.ready = true
 		M.kick()
 	end
@@ -148,15 +129,10 @@ return function(ctx, store, serial, policy, cfg)
 		return result
 	end
 	function M.kick()
-		if pending or not M.ready or M.disposed or M.stopped or M.plan then
+		if not M.ready or M.disposed or M.stopped or M.plan then
 			return
 		end
-		pending = true
 		do
-			pending = false
-			if M.disposed or M.stopped or M.plan or not M.ready then
-				return
-			end
 			local g, r, owner = snapshot()
 			if not g or g.status ~= "active" or g.stop_reason == "references-pending" or not store.writable() then
 				return
@@ -434,23 +410,8 @@ return function(ctx, store, serial, policy, cfg)
 			end
 			return
 		end
+		-- turn/completed carries no messages; run.activity is tracked from item events
 		local activity = run.activity == true
-		for _, message in ipairs(ev.messages or {}) do
-			if message.role == "tool_result" then
-				activity = true
-			end
-			if message.role == "assistant" then
-				for _, block in ipairs(message.content or {}) do
-					if
-						block.type == "tool_call"
-						or (block.type == "reasoning" and block.redacted == true)
-						or (type(block.text) == "string" and block.text:find("%S"))
-					then
-						activity = true
-					end
-				end
-			end
-		end
 		local current = store.get()
 		if not current or current.id ~= run.id or not store.same(run.owner, store.owner()) then
 			M.retry_on_settled = run.turn_id
@@ -574,7 +535,7 @@ return function(ctx, store, serial, policy, cfg)
 			M.stopped = true
 			mare.ui.notify("Goal recovery requires /goal resume after checking interrupted work and usage", "warning")
 		end
-		if not M.ready and not ready_pending and host_ready() then
+		if not M.ready and not ready_pending and mare.app.ready() then
 			ready_pending = true
 			local kernel = assert(ctx:get("kernel"))
 			ctx:spawn(function()

@@ -993,6 +993,33 @@ describe("hooks", function()
 		expect.eq(S.runs, 1)
 	end)
 
+	it("Bash matchers cover powershell and Glob matchers cover toolbelt find (#188)", function()
+		local matcher = require("hooks.matcher")
+		for _, pattern in ipairs({ "Bash", "bash", "PowerShell" }) do
+			local cmd = matcher.compile(pattern, "PreToolUse")
+			expect.truthy(matcher.matches(cmd, "PreToolUse", "powershell"))
+			expect.truthy(matcher.matches(cmd, "PreToolUse", "bash"))
+		end
+		for _, event in ipairs({ "PermissionRequest", "PostToolUse" }) do
+			expect.truthy(matcher.matches(matcher.compile("Bash", event), event, "powershell"))
+			expect.truthy(matcher.matches(matcher.compile("Glob", event), event, "find"))
+		end
+		local glob = matcher.compile("Glob", "PreToolUse")
+		expect.truthy(matcher.matches(glob, "PreToolUse", "find"))
+		expect.falsy(matcher.matches(glob, "PreToolUse", "powershell"))
+		expect.eq(matcher.CLAUDE_TOOL_NAMES.find, "Glob")
+		expect.eq(matcher.CLAUDE_TOOL_NAMES.powershell, "PowerShell")
+
+		setup("claude-code")
+		S.config.sources[1].hooks = {
+			PreToolUse = { { matcher = "Bash", hooks = { { command = "check", timeout = 1 } } } },
+		}
+		plugin.apply(ctx, S.config)
+		local ps_call = { id = "c-ps", name = "powershell", arguments = { command = "dir" }, cwd = "/actual" }
+		S.events["tool/before"](ps_call, {}, mare.task.token(), before_envelope())
+		expect.eq(S.runs, 1)
+	end)
+
 	it("executes matched handlers concurrently via mare.task.spawn and merges in order", function()
 		setup("claude-code")
 		S.config.sources[1].hooks = {

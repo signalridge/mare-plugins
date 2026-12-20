@@ -1,5 +1,5 @@
 -- Local session discovery, status, and peer messaging through the public registry and
--- owned PeerClient APIs. Sending stays fail-closed on cores without PEERS-3 / mare.peers.connect.
+-- owned PeerClient APIs (mare.peers.connect, guaranteed by the >= 1.1.2 floor).
 
 return {
 	name = "peers",
@@ -63,9 +63,6 @@ return {
 		end
 		local function result(value)
 			return { content = mare.json.encode(value), details = value }
-		end
-		local function sending_available()
-			return type(mare.peers) == "table" and type(mare.peers.connect) == "function"
 		end
 		local function others()
 			local entries = {}
@@ -316,13 +313,12 @@ return {
 						peers[#peers + 1] = item
 					end
 				end
-				return result({ peers = peers, snapshot = true, sending_available = sending_available() })
+				return result({ peers = peers, snapshot = true })
 			end,
 		})
 
-		local send_description = sending_available()
-				and "Send a message to another registered local mare session. Requires receiver confirmation unless handled by a plugin; receipts describe delivery, never agent completion."
-			or "Unavailable until the core peer-message source boundary fix (PEERS-3) is merged. No messages can currently be sent with this tool."
+		local send_description =
+			"Send a message to another registered local mare session. Requires receiver confirmation unless handled by a plugin; receipts describe delivery, never agent completion."
 
 		ctx.tools:register("peer_send", {
 			description = send_description,
@@ -359,11 +355,6 @@ return {
 				},
 			},
 			execute = function(args, tctx)
-				if not sending_available() then
-					return fail(
-						"peer_send is unavailable until the core peer-message source boundary fix (PEERS-3) is merged. No message was sent."
-					)
-				end
 				local cancel = type(tctx) == "table" and tctx.cancel or nil
 				if is_cancelled(cancel) then
 					return fail("peer_send cancelled before connecting; no message was sent.")
@@ -494,11 +485,6 @@ return {
 				},
 			},
 			execute = function(args, tctx)
-				if not sending_available() then
-					return fail(
-						"peer_status is unavailable until the core peer-message source boundary fix (PEERS-3) is merged."
-					)
-				end
 				local cancel = type(tctx) == "table" and tctx.cancel or nil
 				if is_cancelled(cancel) then
 					return fail("peer_status cancelled before connecting.")
@@ -587,7 +573,6 @@ return {
 				run = function(args)
 					require("peers.ui").run(ctx, args, {
 						others = others,
-						sending_available = sending_available,
 						connect = connect,
 						release = release,
 					})

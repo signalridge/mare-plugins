@@ -1202,6 +1202,61 @@ describe("@mare-web/panel-sdk and official web panels", () => {
     }
   });
 
+  test("team panel header separates live (active) and expired (stale) leases (#193)", async () => {
+    const dom = installMockDom();
+    const controller = new AbortController();
+    const teamCtx: MarePanelContext = {
+      binding: {
+        scope: "session",
+        plugin: "team",
+        panel_id: "board",
+        instance_id: "inst-team-stale",
+        mount_generation: "gen-1",
+        session_id: "sess-1",
+        session_epoch: "epoch-1",
+      },
+      methods: ["team.snapshot", "team.release_lease"],
+      theme: null,
+      signal: controller.signal,
+      async call<T>(): Promise<T> {
+        return {
+          now_ms: 1000,
+          members: [],
+          counts: {
+            total: 2,
+            pending: 0,
+            ready: 0,
+            blocked: 0,
+            in_progress: 2,
+            active: 1,
+            stale: 1,
+            completed: 0,
+            cancelled: 0,
+          },
+          tasks: [],
+        } as T;
+      },
+      onThemeChange() {
+        return () => {};
+      },
+      releaseFocus() {},
+    };
+    try {
+      const cleanup = await mountTeamPanel(teamCtx);
+      try {
+        await new Promise((r) => setTimeout(r, 20));
+        const allText = dom.walkNodes().map((n) => n.textContent).join("\n");
+        expect(allText).toContain("2 tasks · 1 active · 1 stale · 0 ready");
+        expect(allText).not.toContain("2 active");
+      } finally {
+        controller.abort();
+        cleanup();
+      }
+    } finally {
+      dom.restore();
+    }
+  });
+
   test("terminals panel preserves .code-box node identity and scrollTop when output updates", async () => {
     const dom = installMockDom();
     const controller = new AbortController();

@@ -176,15 +176,6 @@ function M.run(ctx, args, helpers)
 	if not peer then
 		return
 	end
-	if not helpers.sending_available() then
-		notify(
-			format_peer_label(peer)
-				.. "\nSending is unavailable until the core peer-message source boundary fix (PEERS-3) is merged.",
-			"info"
-		)
-		return
-	end
-
 	while true do
 		local client, cerr = helpers.connect({ pid = peer.pid, started_at_ms = peer.started_at_ms })
 		if not client then

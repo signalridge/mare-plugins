@@ -321,7 +321,10 @@ function M.make_env(opts)
 					assert(eopts.on_state(call, "prepared", def) == true)
 					assert(eopts.on_state(call, "started", def) == true)
 				end
-				local res = registered_tools[call.name].execute(call.arguments, { cancel = eopts and eopts.cancel })
+				local res = registered_tools[call.name].execute(
+					call.arguments,
+					{ cancel = eopts and eopts.cancel, tool_call_id = call.id }
+				)
 				return res, call, res
 			end,
 		},
@@ -552,6 +555,8 @@ function M.make_env(opts)
 		end,
 		tools = registered_tools,
 		proc_runs = proc_runs,
+		outputs = outputs,
+		session_records = session_records,
 		commands = commands,
 		emitted = emitted,
 		emit_event = function(name, payload)

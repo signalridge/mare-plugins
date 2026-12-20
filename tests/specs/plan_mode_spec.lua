@@ -3406,6 +3406,17 @@ describe("plan-mode", function()
 			expect.truthy(selected_opts.body:find("Build Feature", 1, true))
 			expect.truthy(selected_opts.items[1].preview ~= nil)
 			expect.truthy(tools.exit_plan_mode.render({ plan = long_plan }, res, false) ~= nil)
+			-- #193: review emits clear_context = true for a fresh-session approval
+			local fresh = mare.json.encode(tools.exit_plan_mode.render({ plan = "# Ship it" }, {
+				content = '{"approved":true,"clear_context":true}',
+				details = { approved = true, clear_context = true },
+			}, false))
+			expect.truthy(fresh:find("Plan approved (fresh session): Ship it", 1, true), fresh)
+			local plain = mare.json.encode(tools.exit_plan_mode.render({ plan = "# Ship it" }, {
+				content = '{"approved":true}',
+				details = { approved = true },
+			}, false))
+			expect.truthy(plain:find("Plan approved: Ship it", 1, true), plain)
 
 			-- Block-array res.content error/fallback render (#122)
 			local err_render = mare.json.encode(tools.exit_plan_mode.render({ plan = long_plan }, {

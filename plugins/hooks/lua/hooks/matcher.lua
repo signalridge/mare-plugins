@@ -1,11 +1,11 @@
 local M = {}
 
 local TOOL_ALIAS_GROUPS = {
-	{ "bash", "Bash", "shell", "exec_command", "run_command" },
+	{ "bash", "Bash", "shell", "exec_command", "run_command", "powershell", "PowerShell" },
 	{ "read", "Read", "read_file", "view_file" },
 	{ "edit", "Edit", "edit_file", "apply_patch", "MultiEdit" },
 	{ "write", "Write", "write_file", "create_file" },
-	{ "glob", "Glob", "find_by_name", "list_dir" },
+	{ "glob", "Glob", "find_by_name", "list_dir", "find" },
 	{ "grep", "Grep", "grep_search", "search" },
 	{ "web_fetch", "WebFetch", "fetch" },
 	{ "web_search", "WebSearch", "search_web" },
@@ -22,6 +22,8 @@ for _, group in ipairs(TOOL_ALIAS_GROUPS) do
 		end
 	end
 end
+-- Shell matchers cover Windows powershell, but Claude Code names that tool PowerShell, not Bash.
+CLAUDE_TOOL_NAMES.powershell = "PowerShell"
 
 local TOOL_EVENTS = {
 	PreToolUse = true,
@@ -80,15 +82,9 @@ function M.compile(matcher, event)
 end
 
 local function matches_single(command, target)
+	-- compile() always builds literal_set for a literal matcher
 	if command.literal_set then
 		return command.literal_set[target] == true
-	elseif command.literal then
-		for alternative in (command.matcher .. "|"):gmatch("([^|]*)|") do
-			if alternative == target then
-				return true
-			end
-		end
-		return false
 	elseif command.regex then
 		return command.regex:is_match(target)
 	end

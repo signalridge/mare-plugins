@@ -15,6 +15,28 @@ function M.is_compact()
 	return (h ~= nil and h <= 18) or (w ~= nil and w <= 68)
 end
 
+-- Split one word wider than `max_w` (unspaced CJK, long tokens) into chunks that fit.
+local function split_wide(word, max_w)
+	if text_width(word) <= max_w then
+		return { word }
+	end
+	local chunks, cur, cur_w = {}, {}, 0
+	for _, cp in utf8.codes(word) do
+		local ch = utf8.char(cp)
+		local ch_w = text_width(ch)
+		if cur_w > 0 and cur_w + ch_w > max_w then
+			chunks[#chunks + 1] = table.concat(cur)
+			cur, cur_w = {}, 0
+		end
+		cur[#cur + 1] = ch
+		cur_w = cur_w + ch_w
+	end
+	if #cur > 0 then
+		chunks[#chunks + 1] = table.concat(cur)
+	end
+	return chunks
+end
+
 local function question_lines(question)
 	if type(question) ~= "string" or question == "" then
 		return nil
@@ -27,13 +49,15 @@ local function question_lines(question)
 			lines[#lines + 1] = mare.ui.Line("")
 		else
 			local cur = ""
-			for word in para:gmatch("%S+") do
-				local cand = cur == "" and word or (cur .. " " .. word)
-				if cur ~= "" and text_width(cand) > max_w then
-					lines[#lines + 1] = mare.ui.Line({ mare.ui.Span(cur):hl("MareTitle") })
-					cur = word
-				else
-					cur = cand
+			for long_word in para:gmatch("%S+") do
+				for _, word in ipairs(utf8.len(long_word) and split_wide(long_word, max_w) or { long_word }) do
+					local cand = cur == "" and word or (cur .. " " .. word)
+					if cur ~= "" and text_width(cand) > max_w then
+						lines[#lines + 1] = mare.ui.Line({ mare.ui.Span(cur):hl("MareTitle") })
+						cur = word
+					else
+						cur = cand
+					end
 				end
 			end
 			if cur ~= "" then
@@ -127,7 +151,7 @@ function M.apply_action(q, draft, action, cancel, changed, key)
 		changed()
 		return q.multi_select and "stay" or "next"
 	elseif action.kind == "other" or action.kind == "notes" then
-		local value, err = require("ask_user_question.text").edit(
+		local value, err, edited = require("ask_user_question.text").edit(
 			q.header .. " — " .. (action.kind == "other" and "Other" or "Notes"),
 			draft.custom,
 			cancel
@@ -137,6 +161,10 @@ function M.apply_action(q, draft, action, cancel, changed, key)
 		end
 		if err then
 			return err
+		end
+		if not edited then
+			-- Esc / "Keep text": keep the selection and stay on this question
+			return "stay"
 		end
 		if value and action.kind == "other" and not q.multi_select then
 			draft.selected = {}

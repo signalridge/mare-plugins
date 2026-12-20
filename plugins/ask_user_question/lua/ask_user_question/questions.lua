@@ -67,12 +67,16 @@ function M.ask(qs, cancel, restored, save)
 		end
 	end
 	local select_keys = has_multi and { { key = " ", label = "toggle" } } or nil
+	-- Edits mark the drafts dirty; they are persisted once per UI round, before the next prompt.
+	local dirty = false
 	local function changed()
-		if save then
-			save({ drafts = drafts, position = position })
-		end
+		dirty = true
 	end
 	while true do
+		if dirty and save then
+			save({ drafts = drafts, position = position })
+		end
+		dirty = false
 		if cancel:is_cancelled() then
 			return empty("cancelled", "The question call was cancelled; no answers were submitted.")
 		end
@@ -143,8 +147,10 @@ function M.ask(qs, cancel, restored, save)
 				reviewing = false
 				changed()
 			elseif outcome == "stay" then
-				position = active_tab
-				changed()
+				if position ~= active_tab then
+					position = active_tab
+					changed()
+				end
 			else
 				return empty(
 					outcome,

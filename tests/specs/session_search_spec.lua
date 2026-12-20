@@ -289,6 +289,34 @@ describe("session-search", function()
 		expect.falsy(dedup.is_error)
 		activity.session_id = "main-session"
 
+		-- #193: request.limit carries the remaining budget (+1) and activity() is read once
+		local activity_calls = 0
+		local orig_activity = ctx.agent.activity
+		ctx.agent.activity = function(...)
+			activity_calls = activity_calls + 1
+			return orig_activity(...)
+		end
+		local limits = {}
+		query_handler = function(_, req)
+			limits[#limits + 1] = req.limit
+			if #limits == 1 then
+				local hits = {}
+				for i = 1, 2 do
+					hits[i] = { session_id = "s" .. i }
+				end
+				return { provider = "p1", corpus_revision = "g1", data = hits, next_cursor = "c2" }
+			end
+			return { provider = "p1", corpus_revision = "g1", data = { { session_id = "last" } } }
+		end
+		local paged = tools.session_search.execute({ query = "needle" })
+		ctx.agent.activity = orig_activity
+		expect.falsy(paged.is_error)
+		expect.eq(activity_calls, 1)
+		-- max_search_results = 3: first page asks 4, the next 3 - 2 + 1 = 2
+		expect.eq(limits[1], 4)
+		expect.eq(limits[2], 2)
+		expect.eq(#paged.details.data, 3)
+
 		-- session_event_search forwards step_bound when targeting current session
 		query_handler = function(op, req)
 			expect.eq(op, "session.events")

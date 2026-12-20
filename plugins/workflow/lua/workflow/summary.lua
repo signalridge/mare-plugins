@@ -309,11 +309,6 @@ function M.create(ctx, svc)
 		invalidate_ui()
 	end
 
-	function S.record_run(run)
-		index_run(run)
-		invalidate_ui()
-	end
-
 	function S.rebuild()
 		local sid, sepoch = current_owner()
 		local same_session = restored_once and last_owner_id == sid and last_owner_epoch == sepoch

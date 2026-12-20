@@ -346,6 +346,7 @@ return {
 			if
 				raw_code == "invalid_selector"
 				or raw_code == "invalid_rule"
+				or raw_code == "not_future"
 				or raw_code == "invalid_argument"
 				or lower:find("unknown field", 1, true)
 				or (type(raw_code) == "string" and (raw_code:find("invalid", 1, true) or raw_code:find(

@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
 """Install the actual peers plugin through file://; drive two real faux mare RPC peers.
 
-Supports both:
-- gated core (release main, mare.peers.connect == nil): proves UI and no-UI receivers
-  neither receive messages nor open UI when peer_send is safety-gated.
-- enabled core (plugin-support/peers): proves trigger_turn, reject, queue_only,
-  /peers UI handoff, no-UI rejection, and queued-caller cancellation / owner invalidation.
+Proves trigger_turn, reject, queue_only, /peers UI handoff, no-UI rejection, and queued-caller
+cancellation / owner invalidation. mare.peers.connect is guaranteed by the >= 1.1.2 floor.
 """
 
 import argparse
@@ -128,80 +125,6 @@ def wait_for_peers(home, count=2, timeout=15):
     while len(list((home / "state/peers").glob("*.json"))) < count:
         assert time.monotonic() < deadline, "peer registry missing"
         time.sleep(0.025)
-
-
-def run_gated(binary, env, base, home, work_a, work_b):
-    script_a, script_b = base / "a-gated.json", base / "b-gated.json"
-    script_a.write_text(
-        json.dumps(
-            [
-                {"tool_calls": [{"name": "peer_list", "arguments": {}}]},
-                {"tool_calls": [{"name": "peer_status", "arguments": {"to": "B"}}]},
-                {
-                    "tool_calls": [
-                        {
-                            "name": "peer_send",
-                            "arguments": {"to": "B", "message": "must not be sent"},
-                        }
-                    ]
-                },
-                {"text": "sender done"},
-            ]
-        ),
-        encoding="utf-8",
-    )
-    script_b.write_text(json.dumps([{"text": "must not run"}]), encoding="utf-8")
-    # Both UI-enabled and no-UI receivers must receive nothing while sending is gated.
-    for has_ui in (True, False):
-        sessions = []
-        capture_a, capture_b = (
-            base / f"a-gated-{has_ui}.capture",
-            base / f"b-gated-{has_ui}.capture",
-        )
-        try:
-            b = RPC(
-                binary,
-                {**env, "PEERS_NAME": "B", "PEERS_CAPTURE": str(capture_b)},
-                work_b,
-                "B",
-                script_b,
-                ui=has_ui,
-            )
-            sessions.append(b)
-            a = RPC(
-                binary,
-                {**env, "PEERS_NAME": "A", "PEERS_CAPTURE": str(capture_a)},
-                work_a,
-                "A",
-                script_a,
-            )
-            sessions.append(a)
-            wait_for_peers(home, 2)
-            answer = a.prompt_wait("list peers and try sending")
-            encoded = json.dumps(answer)
-            assert (
-                "unavailable" in encoded
-                and "PEERS-3" in encoded
-                and "No message was sent" in encoded
-            ), encoded
-            capture = [
-                json.loads(line) for line in capture_a.read_text(encoding="utf-8").splitlines()
-            ]
-            assert len(capture) == 4, capture
-            assert "peer_list" in json.dumps(capture[0]["tools"])
-            assert '"B"' in json.dumps(capture[1]["messages"]), capture[1]
-            assert '"A"' not in json.dumps(capture[1]["messages"]), capture[1]
-            assert "PEERS-3" in json.dumps(capture[2]["messages"]), capture[2]
-            assert not capture_b.exists(), "disabled send reached recipient model"
-            # RPC status round-trip is a bounded barrier; no recipient UI may be requested.
-            b.wait_response(b.request("status.get", {}))
-            assert all(v.get("method") != "ui.select" for v in b.messages), (
-                "disabled send opened recipient UI"
-            )
-        finally:
-            for session in reversed(sessions):
-                session.close()
-    print("peers file:// faux RPC peers (gated): list and disabled send (UI/no-UI) passed")
 
 
 def run_enabled(binary, env, base, home, work_a, work_b):
@@ -540,14 +463,13 @@ def run_enabled(binary, env, base, home, work_a, work_b):
 
     print(
         "peers file:// faux RPC peers (enabled): trigger_turn, reject, queue_only, "
-        "/peers UI, no-UI, abort/invalidation, PEERS-3 boundary, and live status/wait_idle passed"
+        "/peers UI, no-UI, abort/invalidation, and live status/wait_idle passed"
     )
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--bin", default=DEFAULT_BIN)
-    parser.add_argument("--mode", choices=("auto", "gated", "enabled"), default="auto")
     args = parser.parse_args()
 
     with tempfile.TemporaryDirectory(prefix="mare-peers-e2e.") as temp:
@@ -623,11 +545,8 @@ def main():
         checks = json.loads(doctor.stdout)["checks"]
         installed = next((c for c in checks if c["name"] == "peers installed"), None)
         assert installed and installed["ok"], doctor.stdout
-        mode = installed["detail"] if args.mode == "auto" else args.mode
-        if mode == "gated":
-            run_gated(args.bin, env, base, home, work_a, work_b)
-        else:
-            run_enabled(args.bin, env, base, home, work_a, work_b)
+        assert installed["detail"] == "enabled", doctor.stdout
+        run_enabled(args.bin, env, base, home, work_a, work_b)
 
 
 if __name__ == "__main__":

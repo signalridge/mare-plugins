@@ -1,5 +1,7 @@
 local M = {}
 -- Existing text is explicit and editable without requiring a private editor API.
+-- Returns `value, err, changed`: `changed` is true only when the user replaced or cleared the
+-- text; Esc, "Keep text" and rejected input return `previous` unchanged.
 function M.edit(title, previous, cancel)
 	if previous then
 		local i, tab_or_reason = mare.ui.select({
@@ -26,10 +28,10 @@ function M.edit(title, previous, cancel)
 			return nil, "invalid_ui_answer"
 		end
 		if not i or i == 3 then
-			return previous
+			return previous, nil, false
 		end
 		if i == 2 then
-			return nil
+			return nil, nil, true
 		end
 	end
 	local value, reason = mare.ui.input({ title = title, placeholder = "Your answer or notes", cancel = cancel })
@@ -43,18 +45,18 @@ function M.edit(title, previous, cancel)
 		if reason == nil and not mare.ui.can_respond() then
 			return nil, "disconnected"
 		end
-		return previous
+		return previous, nil, false
 	end
 	if type(value) ~= "string" then
 		return nil, "invalid_ui_answer"
 	end
 	if not value:match("%S") then
-		return nil
+		return nil, nil, previous ~= nil
 	end
 	if not utf8.len(value) or utf8.len(value) > 10000 then
 		mare.ui.notify("Text must be valid UTF-8 and at most 10000 characters", "warning")
-		return previous
+		return previous, nil, false
 	end
-	return value
+	return value, nil, value ~= previous
 end
 return M

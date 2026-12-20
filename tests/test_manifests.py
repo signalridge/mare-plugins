@@ -817,11 +817,15 @@ class ManifestCheckerTests(unittest.TestCase):
                 (1, 1, 0),
                 f"{path}: requires {data['requires']!r} is below Mare 1.1.0",
             )
+        root = tomllib.loads((REPO_ROOT / MANIFEST).read_text(encoding="utf-8"))
+        floor = ".".join(str(part) for part in parse_floor(root["requires"]))
         for readme_name in ("README.md", "README.zh-CN.md"):
             first_lines = "\n".join(
                 (REPO_ROOT / readme_name).read_text(encoding="utf-8").splitlines()[:5]
             )
-            self.assertIn(">= 1.1.0", first_lines, f"{readme_name} must document Mare >= 1.1.0")
+            # the README version line tracks the root manifest's version and Mare floor
+            self.assertIn(f"`{root['version']}`", first_lines, f"{readme_name} must name version {root['version']}")
+            self.assertIn(f">= {floor}", first_lines, f"{readme_name} must document Mare >= {floor}")
 
 
 if __name__ == "__main__":
