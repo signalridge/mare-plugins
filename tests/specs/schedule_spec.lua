@@ -12,7 +12,7 @@ local make_scheduler = require("schedule.scheduler")
 local make_interface = require("schedule.interface")
 
 describe("schedule /loop scheduler", function()
-	local now, timers, listeners, current, calls, loop_notices, identity
+	local now, timers, listeners, current, calls, loop_notices, identity, cancel_calls
 	local orig_now
 	local ctx, scheduler
 
@@ -113,13 +113,18 @@ describe("schedule /loop scheduler", function()
 			local fn = setup()
 			listeners.dispose = fn
 		end
-		-- core agent:cancel: cancels only the named turn, and only while it is the active one
+		-- core agent:cancel (v1.2.1): cancels only the named turn, and only while it is the active
+		-- one; always returns a table, with turn_id set only when a turn was cancelled. The queue is
+		-- cleared unless clear_queue = false.
+		cancel_calls = {}
 		function ctx.agent:cancel(req)
+			cancel_calls[#cancel_calls + 1] = req
 			if current and current == req.turn_id then
+				local turn = current
 				current = nil
-				return true
+				return { removed = {}, turn_id = turn }
 			end
-			return false, "no active turn to interrupt"
+			return { removed = {} }
 		end
 
 		scheduler = make_scheduler(ctx)
@@ -232,6 +237,79 @@ describe("schedule /loop scheduler", function()
 		expect.eq(#calls, fg_before + 1)
 		finish()
 		expect.truthy(control("stop", fg_task))
+	end)
+
+	it("stops /loop without draining queued input and reports cancellation only when it happened (#192)", function()
+		local running = create("running", 60000)
+		advance(60000)
+		expect.eq(current, "turn-1")
+		local ok, note = control("stop", running)
+		expect.truthy(ok)
+		expect.eq(note, "Cancellation requested for running task")
+		expect.eq(cancel_calls[#cancel_calls].turn_id, "turn-1")
+		expect.eq(cancel_calls[#cancel_calls].clear_queue, false)
+
+		-- owned turn is no longer the active one: cancel returns a table without turn_id
+		local stale = create("stale", 60000)
+		advance(60000)
+		local owned = current
+		current = "human"
+		local ok2, note2 = control("stop", stale)
+		expect.truthy(ok2)
+		expect.eq(note2, "Task stopped")
+		expect.eq(cancel_calls[#cancel_calls].turn_id, owned)
+		expect.eq(cancel_calls[#cancel_calls].clear_queue, false)
+		expect.eq(current, "human")
+
+		-- session change cancels owned turns but keeps the queue too
+		current = nil
+		create("on switch", 60000)
+		advance(60000)
+		listeners["session/changed"]({ reason = "switch" })
+		expect.eq(cancel_calls[#cancel_calls].clear_queue, false)
+	end)
+
+	it("retries a busy/foreground-rejected due task on a bounded timer and on settle/compact (#192)", function()
+		-- busy without turn/completed (e.g. a manual /compact or a modal)
+		local blocked = "busy"
+		local orig_prompt = ctx.agent.prompt
+		function ctx.agent:prompt(text, opts)
+			if blocked then
+				return { status = blocked, error = "not now" }
+			end
+			return orig_prompt(self, text, opts)
+		end
+		local task = create("retry me", 60000)
+		advance(60000)
+		expect.eq(#calls, 0)
+		expect.eq(scheduler.list()[1].pending, true)
+		blocked = nil
+		advance(5000)
+		expect.eq(#calls, 1)
+		finish()
+
+		-- foreground rejection, then agent/settled re-pumps before the retry timer fires
+		blocked = "foreground"
+		advance(60000)
+		expect.eq(#calls, 1)
+		blocked = nil
+		listeners["agent/settled"]({ busy = false })
+		advance(0)
+		expect.eq(#calls, 2)
+		finish()
+
+		-- compact/completed re-pumps too; agent/settled with busy = true does not
+		blocked = "busy"
+		advance(60000)
+		blocked = nil
+		listeners["agent/settled"]({ busy = true })
+		advance(0)
+		expect.eq(#calls, 2)
+		listeners["compact/completed"]({})
+		advance(0)
+		expect.eq(#calls, 3)
+		finish()
+		expect.truthy(control("stop", task))
 	end)
 
 	it("expires paused tasks after 7 days and rejects resume", function()

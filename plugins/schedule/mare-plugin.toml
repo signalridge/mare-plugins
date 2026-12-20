@@ -20,6 +20,7 @@ hooks = [
     "agent/step-ready",
     "request/prepare",
     "agent/settled",
+    "compact/completed",
     "turn/completed",
     "schedule/changed",
     "queue/changed",

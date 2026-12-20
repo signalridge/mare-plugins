@@ -1,3 +1,4 @@
+local support = assert(load(mare.fs.read("tests/specs/support.lua"), "@tests/specs/support.lua"))()
 local schedule_support =
 	assert(load(mare.fs.read("tests/specs/schedule_support.lua"), "@tests/specs/schedule_support.lua"))()
 
@@ -41,6 +42,32 @@ describe("schedule durable domain", function()
 			expect.eq(#target_prop.enum, 1)
 			expect.eq(target_prop.enum[1], "current")
 		end
+	end)
+
+	it("maps not_future timing to schedule.invalid_schedule at the service boundary (#192)", function()
+		local lib = require("mare_lib")
+		local orig_service = lib.service
+		local svc
+		lib.service = function(_, name, impl)
+			if name == "schedule" then
+				svc = impl
+			end
+		end
+		env.ctx.spawn = function()
+			return { cancel = function() end, abort = function() end }
+		end
+		local ok, err = pcall(schedule_support.plugin.apply, env.ctx, support.default_config(schedule_support.plugin))
+		lib.service = orig_service
+		expect.truthy(ok, err)
+		local created, cerr = pcall(svc.create_durable, nil, nil, {
+			title = "past",
+			prompt = "p",
+			timing = { kind = "at", at = "2000-01-01T00:00:00Z" },
+			target = { kind = "session", session_id = "sess-1" },
+		})
+		expect.falsy(created)
+		expect.eq(cerr.code, "schedule.invalid_schedule")
+		expect.eq(cerr.message, "Timing has no future occurrence")
 	end)
 
 	it("prunes delivery_history oldest-first by count and age", function()

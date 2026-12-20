@@ -2,6 +2,9 @@
 -- Separates durable schedule state from idle-turn dispatch.
 local policy = require("schedule.policy")
 local MAX_TIMER_MS = 2147483647
+-- A due task rejected as busy/foreground stays pending; retry admission at this bounded cadence
+-- instead of sleeping until the next due time or expiry.
+local PENDING_RETRY_MS = 5000
 return function(ctx, plan_mode_of)
 	local planning = policy.planning(ctx, plan_mode_of)
 	local entries, serial, disposed = {}, 0, false
@@ -168,6 +171,7 @@ return function(ctx, plan_mode_of)
 			return
 		end
 		local now, soonest = mare.task.now(), nil
+		local retry_pending = nil
 		for _, task in pairs(entries) do
 			if owner_ok(task) then
 				if now >= task.expires_at then
@@ -176,6 +180,15 @@ return function(ctx, plan_mode_of)
 					end
 				elseif task.status ~= "expired" then
 					local wakeup = task.expires_at
+					if task.status == "active" and task.pending and not task.owned_turn_id then
+						-- plan-mode/changed re-pumps when planning ends; retry only otherwise
+						if retry_pending == nil then
+							retry_pending = not planning()
+						end
+						if retry_pending then
+							wakeup = math.min(wakeup, now + PENDING_RETRY_MS)
+						end
+					end
 					if
 						task.status == "active"
 						and not task.pending
@@ -301,9 +314,13 @@ return function(ctx, plan_mode_of)
 		if action == "stop" then
 			entries[id] = nil
 			arm_next_timer()
-			-- agent:cancel cancels only that turn, and only while it is the active one
-			if task.owned_turn_id and ctx.agent:cancel({ turn_id = task.owned_turn_id }) then
-				return true, "Cancellation requested for running task"
+			-- agent:cancel cancels only that turn, and only while it is the active one; keep the
+			-- user's queued messages, and report cancellation only when a turn was actually cancelled
+			if task.owned_turn_id then
+				local res = ctx.agent:cancel({ turn_id = task.owned_turn_id, clear_queue = false })
+				if type(res) == "table" and res.turn_id ~= nil then
+					return true, "Cancellation requested for running task"
+				end
 			end
 			return true, "Task stopped"
 		end
@@ -391,7 +408,7 @@ return function(ctx, plan_mode_of)
 			had_tasks = true
 			invalidate(task)
 			if task.owned_turn_id then
-				ctx.agent:cancel({ turn_id = task.owned_turn_id })
+				ctx.agent:cancel({ turn_id = task.owned_turn_id, clear_queue = false })
 			end
 		end
 		if
@@ -425,6 +442,23 @@ return function(ctx, plan_mode_of)
 			end
 		end)
 	end
+	-- A due task rejected while busy (e.g. a manual /compact or a modal) is retried once the agent
+	-- settles or compaction ends, in addition to the bounded retry timer.
+	local function repump_pending()
+		for _, task in pairs(entries) do
+			if task.pending and not task.owned_turn_id then
+				pump_pending = true
+				arm_next_timer()
+				return
+			end
+		end
+	end
+	ctx:on("agent/settled", function(ev)
+		if not (type(ev) == "table" and ev.busy) then
+			repump_pending()
+		end
+	end)
+	ctx:on("compact/completed", repump_pending)
 	ctx:on("session/changed", function(ev)
 		clear(ev)
 	end)
