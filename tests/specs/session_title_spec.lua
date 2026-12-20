@@ -368,6 +368,50 @@ describe("session-title", function()
 			bounded.generate({ messages = { { id = "1", text = "long input" } }, model = ctx.llm:current() })
 		end)
 
+		-- #190: input past max_input_bytes keeps the first prompt plus the newest tail instead of failing
+		response = { stop_reason = "stop", content = { { type = "text", text = "Login bug" } } }
+		local huge = ('\230\151\165\229\191\151 line "quoted"\n'):rep(800) -- CJK + JSON escapes, > 8 KiB
+		expect.truthy(#huge > 8192)
+		local long_messages = {
+			{ id = "1", text = "first: fix the login bug " .. huge },
+			{ id = "2", text = "middle prompt" },
+			{ id = "3", text = ("older tail "):rep(900) },
+			{ id = "4", text = "latest question" },
+		}
+		for _, mode in ipairs({ "all-prompts", "first-prompt" }) do
+			local big_cfg = support.shallow_copy(cfg)
+			big_cfg.automatic = mode
+			captured = nil
+			local before = #records_store
+			require("session_title.llm")(ctx, big_cfg, text_mod).generate({
+				messages = long_messages,
+				model = ctx.llm:current(),
+				anchor = mode == "all-prompts" and "Old title" or nil,
+			})
+			local sent = captured.messages[1].content[1].text
+			expect.truthy(#sent <= big_cfg.max_input_bytes, #sent)
+			local decoded = mare.json.decode(sent)
+			local list = mode == "all-prompts" and decoded.messages or decoded
+			expect.eq(list[1].id, "1")
+			expect.truthy(list[1].text:find("first: fix the login bug", 1, true) == 1)
+			expect.truthy(utf8.len(list[1].text) ~= nil)
+			local ids = records_store[before + 1].data.message_ids
+			if mode == "all-prompts" then
+				expect.eq(decoded.currentTitle, "Old title")
+				expect.eq(list[#list].id, "4")
+				expect.eq(list[#list].text, "latest question")
+				expect.truthy(#list >= 3)
+				for i = 2, #list do
+					expect.truthy(utf8.len(list[i].text) ~= nil)
+					expect.truthy(tonumber(list[i].id) > tonumber(list[i - 1].id))
+				end
+				expect.eq(#ids, #list)
+			else
+				expect.eq(#list, 1)
+				expect.eq(#ids, 1)
+			end
+		end
+
 		expect.eq(plugin.config_schema.timeout_ms.max, 2147483647)
 
 		for _, flag in ipairs({ "readonly", "ephemeral", "unstable" }) do
