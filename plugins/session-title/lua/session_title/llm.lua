@@ -1,5 +1,6 @@
 -- Fit `text` into the room left once `list` (with `text` in item `idx`) is encoded within `budget`
--- bytes. JSON escaping makes the encoded size non-linear, so shrink until it fits.
+-- bytes. JSON escaping makes the encoded size non-linear (`"` encodes as 2 bytes, control bytes
+-- as 6), so binary-search the largest prefix whose encoded size actually fits.
 local function fit_item(list, idx, item, encode, budget, cap)
 	local function with_text(t)
 		list[idx] = { id = item.id, text = t }
@@ -15,13 +16,25 @@ local function fit_item(list, idx, item, encode, budget, cap)
 	if #with_text(text) <= budget and #text <= room then
 		return true
 	end
-	while room > 0 do
-		local cut = mare.text.cut(text, room)
-		local size = #with_text(cut)
-		if size <= budget and cut ~= "" then
-			return true
+	-- the encoded size only grows with the prefix length, so search 1..room for the largest fit
+	local best
+	local lo, hi = 1, math.min(room, #text)
+	while lo <= hi do
+		local mid = (lo + hi) // 2
+		local cut = mare.text.cut(text, mid)
+		if #with_text(cut) <= budget then
+			-- a prefix shorter than one character cuts to "": keep searching upward without taking it
+			if cut ~= "" then
+				best = cut
+			end
+			lo = mid + 1
+		else
+			hi = mid - 1
 		end
-		room = math.min(room - 1, room - (size - budget))
+	end
+	if best then
+		list[idx] = { id = item.id, text = best }
+		return true
 	end
 	list[idx] = nil
 	return false

@@ -412,6 +412,26 @@ describe("session-title", function()
 			end
 		end
 
+		-- #190: escaping-heavy input (`"` encodes as 2 bytes) still fits a bounded prefix
+		local quotes = ('"'):rep(9000)
+		for _, mode in ipairs({ "all-prompts", "first-prompt" }) do
+			local q_cfg = support.shallow_copy(cfg)
+			q_cfg.automatic = mode
+			captured = nil
+			require("session_title.llm")(ctx, q_cfg, text_mod).generate({
+				messages = { { id = "1", text = quotes } },
+				model = ctx.llm:current(),
+			})
+			local sent = captured.messages[1].content[1].text
+			expect.truthy(#sent <= q_cfg.max_input_bytes, #sent)
+			local decoded = mare.json.decode(sent)
+			local list = mode == "all-prompts" and decoded.messages or decoded
+			expect.eq(list[1].id, "1")
+			expect.truthy(#list[1].text > 0 and list[1].text:match('^"+$') ~= nil)
+			-- not collapsed: about half the budget of 2-byte quotes survives
+			expect.truthy(#list[1].text > (q_cfg.max_input_bytes // 2) - 64, #list[1].text)
+		end
+
 		expect.eq(plugin.config_schema.timeout_ms.max, 2147483647)
 
 		for _, flag in ipairs({ "readonly", "ephemeral", "unstable" }) do
