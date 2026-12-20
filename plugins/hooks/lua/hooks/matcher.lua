@@ -82,15 +82,9 @@ function M.compile(matcher, event)
 end
 
 local function matches_single(command, target)
+	-- compile() always builds literal_set for a literal matcher
 	if command.literal_set then
 		return command.literal_set[target] == true
-	elseif command.literal then
-		for alternative in (command.matcher .. "|"):gmatch("([^|]*)|") do
-			if alternative == target then
-				return true
-			end
-		end
-		return false
 	elseif command.regex then
 		return command.regex:is_match(target)
 	end

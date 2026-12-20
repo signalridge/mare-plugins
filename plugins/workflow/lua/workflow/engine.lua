@@ -1588,7 +1588,7 @@ function M.new(deps)
 
 		finished_normally = true
 		if summary and not session_switched() then
-			summary.record_run(run)
+			summary.track_run(run)
 		end
 
 		if vm_res.cancelled or run_state.session_switched then

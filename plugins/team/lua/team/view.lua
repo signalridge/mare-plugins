@@ -99,7 +99,6 @@ end
 
 local function make_items(tasks, filter_fn, now)
 	local items = {}
-	local mapped = {}
 	for _, t in ipairs(tasks) do
 		if filter_fn(t) then
 			local sym, hl, word = status_mark(t)
@@ -120,10 +119,9 @@ local function make_items(tasks, filter_fn, now)
 					}),
 				},
 			}
-			mapped[#items] = t
 		end
 	end
-	return items, mapped
+	return items
 end
 
 local function index_tasks(snap)
@@ -182,11 +180,10 @@ function M.build_inspector(store)
 			end,
 		},
 	}
-	local tabs, maps = {}, {}
+	local tabs = {}
 	for i, td in ipairs(tabs_def) do
-		local items, mapped = make_items(snap.tasks, td.fn, now)
+		local items = make_items(snap.tasks, td.fn, now)
 		tabs[i] = { name = td.name, items = items, selected = 1 }
-		maps[i] = mapped
 	end
 	local c = snap.counts
 	local right = ("%s · %d ready · %d blocked · %d done"):format(active_label(c), c.ready, c.blocked, c.completed)

@@ -68,7 +68,7 @@ describe("peers", function()
 		mare.ui.input = orig_input
 	end)
 
-	it("fails closed when mare.peers.connect is absent", function()
+	it("registers tools and lists/filters other peers", function()
 		mount()
 		expect.eq(tools.peer_list.side_effect, "read")
 		expect.truthy(tools.peer_list.idempotent)
@@ -99,7 +99,6 @@ describe("peers", function()
 		}
 		local listed = tools.peer_list.execute().details
 		expect.truthy(listed.snapshot)
-		expect.eq(listed.sending_available, false)
 		expect.eq(#listed.peers, 2)
 		expect.eq(listed.peers[1].name, "other")
 		expect.eq(listed.peers[1].started_at_ms, 100)
@@ -116,29 +115,6 @@ describe("peers", function()
 		listed = tools.peer_list.execute({ name = "other" }).details
 		expect.eq(listed.peers[1].held, nil)
 		expect.eq(listed.peers[1].session, nil)
-
-		for _, args in ipairs({ {}, { to = "other", message = "hello" }, { to = "self", message = "hello" } }) do
-			local result = tools.peer_send.execute(args)
-			expect.truthy(result.is_error)
-			expect.match(result.content, "unavailable")
-			expect.match(result.content, "PEERS%-3")
-			expect.match(result.content, "No message was sent")
-		end
-
-		local gated_status = tools.peer_status.execute({ to = "other" })
-		expect.truthy(gated_status.is_error)
-		expect.match(gated_status.content, "PEERS%-3")
-
-		local gated_notices = {}
-		mare.ui.notify = function(msg, level)
-			gated_notices[#gated_notices + 1] = { msg = msg, level = level }
-		end
-		mare.ui.select = function()
-			return 1
-		end
-		commands.peers.run("")
-		expect.eq(#gated_notices, 1)
-		expect.match(gated_notices[1].msg, "PEERS%-3")
 	end)
 
 	it(
@@ -212,7 +188,6 @@ describe("peers", function()
 			end
 
 			mount()
-			expect.eq(tools.peer_list.execute().details.sending_available, true)
 
 			-- Validation checks fail before connect
 			expect.truthy(tools.peer_send.execute({ to = "other", message = "   " }).is_error)

@@ -3909,7 +3909,7 @@ describe("workflow", function()
 			local sum = summary.create({
 				ui = { register_entry_renderer = function() end },
 			}, {})
-			sum.record_run({
+			sum.track_run({
 				run_id = "wf-overflow-1",
 				name = "overflow",
 				description = "overflow",
@@ -3943,7 +3943,7 @@ describe("workflow", function()
 			expect.eq(#snap.runs, 0)
 
 			-- Overflow reset preserves background = true
-			sum.record_run({
+			sum.track_run({
 				run_id = "wf-overflow-bg",
 				name = "bg-overflow",
 				description = "bg-overflow",
