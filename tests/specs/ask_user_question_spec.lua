@@ -1086,6 +1086,85 @@ describe("ask_user_question", function()
 		expect.eq(res.details.answers[2].selected[2], "Beta")
 	end)
 
+	it("wraps unspaced CJK question text within the modal width (#193)", function()
+		local orig_width, orig_span, orig_line = mare.ui.width, mare.ui.Span, mare.ui.Line
+		local _restore <close> = setmetatable({}, {
+			__close = function()
+				mare.ui.width, mare.ui.Span, mare.ui.Line = orig_width, orig_span, orig_line
+			end,
+		})
+		mare.ui.width = function()
+			return 40 -- max_w = 32 columns
+		end
+		mare.ui.Span = function(text)
+			return setmetatable({ text = text }, {
+				__index = {
+					hl = function(self)
+						return self
+					end,
+				},
+			})
+		end
+		mare.ui.Line = function(spans)
+			return spans
+		end
+		local editor = require("ask_user_question.editor")
+		local question = ("这是一个没有空格的很长的中文问题"):rep(4) .. " tail"
+		local tab = editor.build_tab(base_q({ question = question }), { selected = {} })
+		local lines = tab.items[1].lines
+		expect.truthy(#lines >= 5)
+		local joined = {}
+		for _, line in ipairs(lines) do
+			local text = type(line) == "table" and line[1] and line[1].text or ""
+			expect.truthy(mare.text.width(text) <= 32, text)
+			joined[#joined + 1] = text
+		end
+		expect.eq(table.concat(joined, ""):gsub(" ", ""), (question:gsub(" ", "")))
+	end)
+
+	it("keeps the selection when Other is cancelled with existing notes (#193)", function()
+		local res = run_tool({ base_q() }, {
+			{ label = "Add notes" },
+			{ text = "keep these notes" },
+			{ label = "Alpha" },
+			{ label = "Target", tab = 2 },
+			{ label = "Other" },
+			{ reason = "cancelled" }, -- Esc in the Replace/Clear/Keep dialog
+			{
+				label = "Done",
+				check = function(opts)
+					expect.eq(opts.tab, 1)
+					expect.match(opts.tabs[1].items[2].label, "^● Alpha")
+				end,
+			},
+			{ label = "Submit answers" },
+		}, { execution_id = "exec-esc" })
+		expect.falsy(res.is_error)
+		expect.eq(res.details.answers[1].selected[1], "Alpha")
+		expect.eq(res.details.answers[1].custom, "keep these notes")
+	end)
+
+	it("persists the draft once per UI round, and not for no-op rounds (#193)", function()
+		local multi = base_q({ multi_select = true })
+		local drafts_saved = 0
+		local orig_add = ctx.session.add_record
+		ctx.session.add_record = function(self, kind, data, opts)
+			if not data.closed then
+				drafts_saved = drafts_saved + 1
+			end
+			return orig_add(self, kind, data, opts)
+		end
+		local res = run_tool({ multi }, {
+			{ label = "Alpha", key = " " }, -- one change
+			{ label = "Skip this question", key = " " }, -- Space on a non-option row: no-op
+			{ label = "Done" }, -- one change
+			{ label = "Submit answers" },
+		}, { execution_id = "exec-once" })
+		ctx.session.add_record = orig_add
+		expect.falsy(res.is_error)
+		expect.eq(drafts_saved, 2)
+	end)
+
 	it("uses compact layout at 60x15 so Dismiss questions fits within 7 rows (#125)", function()
 		local orig_width, orig_height = mare.ui.width, mare.ui.height
 		mare.ui.width = function()
