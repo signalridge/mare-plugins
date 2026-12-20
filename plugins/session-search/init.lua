@@ -84,6 +84,9 @@ return {
 			while true do
 				cancelled(tctx)
 				request.cursor = cursor
+				-- ask for the remaining budget (+1 to detect capping) instead of the provider's
+				-- default page size, which took several sequential round-trips per search
+				request.limit = cfg.max_search_results - #data + 1
 				local page = ctx.query:call(operation, request, { cancel = cancel_getter(tctx), provider = provider })
 				if provider and (provider ~= page.provider or corpus_revision ~= page.corpus_revision) then
 					error("QUERY_STALE_CURSOR: history changed; restart the complete search", 0)
@@ -275,17 +278,6 @@ return {
 			local trimmed = raw:match("^%s*(.-)%s*$")
 			return trimmed ~= "" and trimmed or nil
 		end
-		local function unique_ids(...)
-			local out, seen_ids = {}, {}
-			for i = 1, select("#", ...) do
-				local id = select(i, ...)
-				if type(id) == "string" and id ~= "" and not seen_ids[id] then
-					seen_ids[id] = true
-					out[#out + 1] = id
-				end
-			end
-			return out
-		end
 		local function validate_window(field, value)
 			if value ~= nil and (not is_integer(value) or value < 0 or value > 10) then
 				error(("QUERY_INVALID_WINDOW: %s must be an integer between 0 and 10"):format(field), 0)
@@ -332,7 +324,7 @@ return {
 					sort_key = args.sort_key,
 					sort_direction = args.sort_direction,
 					filters = {
-						exclude_session_ids = unique_ids(caller_id(), ctx.agent:activity().session_id),
+						exclude_session_ids = { caller_id() },
 						archived = args.archived == true,
 						session_ids = args.session_ids,
 						created_from_ms = args.created_from_ms,
