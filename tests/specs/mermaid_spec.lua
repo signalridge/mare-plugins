@@ -999,6 +999,60 @@ stdin.emit('end');
 		expect.eq(tool_res.details.artifact.preview, nil)
 	end)
 
+	it("promotes one cached preview once for concurrent closed occurrences (#189)", function()
+		env = H.make_env()
+		H.apply_plugin(env)
+		local presenter = env.presenters.mermaid
+		local source = "graph TD\nRace1[Preview]-->Race2"
+		local open_res = presenter.render(H.render_request({ source = source, phase = "open", block_id = "race" }))
+		expect.eq(type(open_res), "table")
+		expect.eq(#env.outputs, 0)
+
+		-- hold every spill write at a barrier so both closed occurrences overlap inside promotion
+		local gate = mare.task.token()
+		local saves = 0
+		local orig_save = mare.spill.save_bytes
+		mare.spill.save_bytes = function(...)
+			saves = saves + 1
+			while not gate:is_cancelled() do
+				mare.task.sleep(5)
+			end
+			return orig_save(...)
+		end
+		local results = {}
+		local done_tx, done_rx = mare.task.channel()
+		for i, block in ipairs({ "race-a", "race-b" }) do
+			mare.task.spawn(function()
+				results[i] = presenter.render(H.render_request({ source = source, phase = "closed", block_id = block }))
+				done_tx:send(i)
+			end)
+		end
+		expect.truthy(H.wait_until(function()
+			return saves == 1
+		end))
+		mare.task.sleep(30)
+		expect.eq(saves, 1)
+		gate:cancel()
+		done_rx:recv()
+		done_rx:recv()
+		mare.spill.save_bytes = orig_save
+
+		local artifacts = 0
+		for _, r in ipairs(env.session_records) do
+			if r.kind == "mermaid/artifact" then
+				artifacts = artifacts + 1
+			end
+		end
+		expect.eq(#env.outputs, 1)
+		expect.eq(artifacts, 1)
+		expect.eq(#env.proc_runs, 1)
+		for i = 1, 2 do
+			expect.eq(type(results[i]), "table")
+			expect.eq(results[i].compact.kind, "artifact_image")
+			expect.eq(results[i].compact.spill_id or env.outputs[1].spill_id, env.outputs[1].spill_id)
+		end
+	end)
+
 	it("lets modal zoom-in grow past the 100% base rows (#189)", function()
 		env = H.make_env()
 		local Viewer = require("mermaid.viewer")

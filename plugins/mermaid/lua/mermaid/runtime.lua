@@ -532,7 +532,26 @@ return function(ctx, cfg)
 			artifact = available(rendered, owner, request.cancel)
 		end
 		if artifact and artifact.preview and not open then
-			artifact = promote(artifact, owner, request.cancel)
+			-- Concurrent closed occurrences of one diagram share a single promotion job, so the
+			-- preview is written to spill and recorded once; promote() rechecks durable metadata
+			-- inside the job and runs under the job's token, not one occurrence's.
+			local preview = artifact
+			local settled, promoted, err = queue:run_deduped(
+				"promote\0" .. owner.session_id .. "\0" .. tostring(owner.session_epoch) .. "\0" .. key,
+				occ_key,
+				priority,
+				request.cancel,
+				function(job_cancel)
+					return promote(preview, owner, job_cancel)
+				end
+			)
+			if not settled or not same(owner, request.cancel) then
+				return nil
+			end
+			if err ~= nil then
+				error(err, 0)
+			end
+			artifact = available(promoted, owner, request.cancel)
 		end
 		if not artifact or not same(owner, request.cancel) then
 			return nil
