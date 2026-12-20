@@ -1086,6 +1086,108 @@ describe("toolbelt", function()
 		expect.truthy(count_pages[1]:find("b.lua: 3\ntotal: 6", 1, true) == 1)
 	end)
 
+	it("caps the exit-2 stderr warning so matches keep their output budget (#187)", function()
+		apply_with({ max_output_bytes = 1024 })
+		local long = {}
+		for i = 1, 3 do
+			long[i] = "rg: /repo/" .. ("deep/"):rep(60) .. "locked" .. i .. ": Permission denied (os error 13)"
+		end
+		local stderr = table.concat(long, "\n") .. "\n"
+		expect.truthy(#stderr > 900)
+		local function match_line(path, n)
+			return mare.json.encode({
+				type = "match",
+				data = { path = { text = path }, line_number = n, lines = { text = "needle\n" } },
+			})
+		end
+		for _, case in ipairs({
+			{ mode = "count", stdout = "/repo/ok.txt:2\n", want = "ok.txt: 2" },
+			{ mode = "content", stdout = match_line("/repo/ok.txt", 4) .. "\n", want = "ok.txt:4: needle" },
+		}) do
+			run_handler = function()
+				return { code = 2, success = false, stderr = stderr, stdout = case.stdout }
+			end
+			local res = tools.grep.execute({ pattern = "needle", output_mode = case.mode }, {})
+			expect.falsy(res.is_error, res.content)
+			expect.truthy(#res.content <= 1024, #res.content)
+			expect.truthy(res.content:find(case.want, 1, true) == 1, res.content)
+			expect.truthy(res.content:find("[warning: some paths could not be searched (exit 2): rg: ", 1, true))
+			expect.eq(res.details.partial, true)
+			expect.eq(res.details.truncated, false)
+		end
+	end)
+
+	it("retries a truncated parallel rg capture with --sort=path so offset pages do not overlap (#187)", function()
+		apply_with()
+		local files = {}
+		for i = 1, 20 do
+			files[i] = ("/repo/f%02d.lua"):format(i)
+		end
+		local function has_sort(opts)
+			for _, a in ipairs(opts.args or {}) do
+				if a == "--sort=path" then
+					return true
+				end
+			end
+			return false
+		end
+		local function match_line(path)
+			return mare.json.encode({
+				type = "match",
+				data = { path = { text = path }, line_number = 1, lines = { text = "hit\n" } },
+			})
+		end
+		for _, mode in ipairs({ "content", "count" }) do
+			local unsorted_calls = 0
+			run_handler = function(opts)
+				-- parallel walk: a different file order on every call; sorted: path order
+				local order = {}
+				if has_sort(opts) then
+					order = files
+				else
+					unsorted_calls = unsorted_calls + 1
+					for i = 1, #files do
+						order[i] = files[((i - 1) * 7 + unsorted_calls * 3) % #files + 1]
+					end
+				end
+				-- the HeadTail capture keeps only the first 12 records
+				local lines = {}
+				for i = 1, 12 do
+					lines[i] = mode == "content" and match_line(order[i]) or (order[i] .. ":1")
+				end
+				return {
+					code = 0,
+					success = true,
+					stderr = "",
+					dropped = 400,
+					stdout = table.concat(lines, "\n") .. "\n... 400 bytes omitted ...\n" .. order[#order] .. ":1\n",
+				}
+			end
+			local seen, calls_before = {}, #run_calls
+			for _, offset in ipairs({ 0, 5 }) do
+				local res = tools.grep.execute(
+					{ pattern = "hit", output_mode = mode, offset = offset, head_limit = 5 },
+					{}
+				)
+				expect.falsy(res.is_error, res.content)
+				expect.eq(res.details.truncated, true)
+				local page = {}
+				for name in res.content:gmatch("(f%d%d)%.lua") do
+					page[#page + 1] = name
+				end
+				expect.eq(#page, 5)
+				for k, name in ipairs(page) do
+					expect.falsy(seen[name], mode .. " pages overlap on " .. name)
+					seen[name] = true
+					expect.eq(name, ("f%02d"):format(offset + k))
+				end
+			end
+			-- each page: the fast parallel run, then one sorted retry
+			expect.eq(#run_calls - calls_before, 4)
+			expect.truthy(has_sort(run_calls[#run_calls]))
+		end
+	end)
+
 	it("returns real rg matches from a tree containing a chmod 000 directory (#187)", function()
 		local rg = orig_which("rg")
 		if not rg then

@@ -549,11 +549,17 @@ local function partial_failure(outcome)
 	return { content = warning, is_error = true }
 end
 
-local function partial_trailer(outcome)
+local function partial_trailer(outcome, max_output_bytes)
 	if not outcome.partial_warning then
 		return nil
 	end
-	local detail = outcome.partial_warning ~= "" and (": " .. outcome.partial_warning:gsub("\n", "; ")) or ""
+	-- cap the stderr diagnostic so the trailer cannot crowd matches out of max_output_bytes
+	local cap = math.min(256, math.max(64, math.floor((tonumber(max_output_bytes) or 0) / 4)))
+	local diag = outcome.partial_warning:gsub("\n", "; ")
+	if #diag > cap then
+		diag = mare.text.cut(diag, cap - 3) .. "..."
+	end
+	local detail = diag ~= "" and (": " .. diag) or ""
 	return ("[warning: some paths could not be searched (exit %s)%s]"):format(tostring(outcome.res.code), detail)
 end
 
@@ -654,16 +660,35 @@ function M.run_rg_like(bin_path, cfg, args, tctx, opts)
 		argv[#argv + 1] = target.target
 	end
 
-	local outcome, err_res = M.run_proc(bin_path, argv, target, cfg, tctx, function(res)
+	local function is_empty_exit(res)
 		return res.code == 1 and M.trim(res.stderr) == ""
-	end, { json_stream = mode == "content", partial_exit_code = 2 })
+	end
+	local proc_opts = { json_stream = mode == "content", partial_exit_code = 2 }
+	local outcome, err_res = M.run_proc(bin_path, argv, target, cfg, tctx, is_empty_exit, proc_opts)
 	if not outcome then
 		return err_res
+	end
+	-- Parallel rg emits files in a varying order. A complete capture is sorted below, but a
+	-- truncated one keeps a different prefix on every call, so offset pages would overlap:
+	-- retry once with rg's deterministic (single-threaded) path order.
+	if
+		(mode == "content" or mode == "count")
+		and not outcome.empty
+		and ((outcome.res and outcome.res.dropped) or 0) > 0
+	then
+		local sorted_argv = { "--sort=path" }
+		for _, a in ipairs(argv) do
+			sorted_argv[#sorted_argv + 1] = a
+		end
+		outcome, err_res = M.run_proc(bin_path, sorted_argv, target, cfg, tctx, is_empty_exit, proc_opts)
+		if not outcome then
+			return err_res
+		end
 	end
 	if outcome.empty then
 		return { content = "No matches", details = { matches = 0 } }
 	end
-	local warning = partial_trailer(outcome)
+	local warning = partial_trailer(outcome, cfg.max_output_bytes)
 	local trailer = warning and { warning } or nil
 
 	local stdout, proc_dropped, omitted_raw_bytes = M.prepare_stdout(outcome.res, mode == "files_with_matches")
