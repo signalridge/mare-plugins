@@ -1,5 +1,9 @@
 # plan-mode news
 
+## 1.1.4
+
+- Gate `subagent_resume` alongside `subagent` in read-only plan mode (`#185`) and fix the fresh-session approval label (`#193`).
+
 ## 1.1.3
 
 - Align bundled plugin version to 1.1.3 (no plugin-specific changes).

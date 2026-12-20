@@ -1,5 +1,9 @@
 # ask_user_question news
 
+## 1.1.4
+
+- Fix CJK wrapping, preserve selection on Esc in Other input, and persist drafts once per UI round (`#193`).
+
 ## 1.1.3
 
 - Align bundled plugin version to 1.1.3 (no plugin-specific changes).

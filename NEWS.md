@@ -1,5 +1,15 @@
 # mare-plugins news
 
+## 1.1.4
+
+- Gate `subagent_resume` in `plan-mode` and `workflow` children, and align read-only `workflow` children with Mare's non-interactive `approval_policy = "never"` contract (`#185`, `#186`).
+- Retain partial `toolbelt` grep matches on `rg` exit 2 with a bounded stderr warning and deterministic pagination across both complete and truncated captures (`#187`).
+- Add `powershell`/`PowerShell` and `find` to `hooks` matcher aliases (`#188`).
+- Fix `mermaid` zero-argument zoom invalidation, 200-row modal expansion, UTF-8 summary slicing, ephemeral streaming previews, and deduplicated concurrent artifact promotion (`#189`).
+- Bound oversized `session-title` prompt inputs via encoded-size binary search instead of failing (`#190`).
+- Preserve queued user input on `schedule` `/loop` stop, retry busy-rejected due tasks on a bounded timer and settle/compaction hooks, and map `not_future` to `invalid_schedule` (`#192`).
+- Polish `ask_user_question` CJK wrapping/Esc/draft persistence, `plan-mode` fresh-session label, `team` active/stale lease counts, `session-search` limit forwarding, and remove dead compatibility branches below `>=1.1.2` (`#191`, `#193`).
+
 ## 1.1.3
 
 - Track retained `workflow` job buffer bytes incrementally and concatenate lazily on read (`#178`).

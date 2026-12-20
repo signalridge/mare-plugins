@@ -1,5 +1,9 @@
 # hooks news
 
+## 1.1.4
+
+- Cover `powershell`/`PowerShell` under `Bash` aliases and `find` under `Glob` aliases (`#188`), and remove dead literal matcher branch (`#193`).
+
 ## 1.1.3
 
 - Align bundled plugin version to 1.1.3 (no plugin-specific changes).

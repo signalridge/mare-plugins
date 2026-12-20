@@ -1,5 +1,9 @@
 # toolbelt news
 
+## 1.1.4
+
+- Retain valid matches on `rg` exit 2 with a byte-capped stderr warning and make `content`/`count` pagination deterministic even when captures truncate (`#187`).
+
 ## 1.1.3
 
 - Align bundled plugin version to 1.1.3 (no plugin-specific changes).
