@@ -25,7 +25,7 @@ mare.plugins.add {
         automatic = true,
         streaming_preview = true,
         max_rows = 20,
-        expanded_max_rows = 40,
+        expanded_max_rows = 200,
         max_cols = 120,
         max_pixels = 2048,
         max_nodes = 100,
@@ -46,11 +46,11 @@ mare.plugins.add {
 - `/mermaid on|off|toggle|prefs|status`: control automatic fence rendering.
 - `/mermaid zoom <50-200|in|out|reset|status>`: adjust inline zoom and re-render (zoom state is in-memory and resets to `100%` across `-c` restarts/resumes).
 
-Expanded fences render at `expanded_max_rows` (default `40`) followed by the full source. Since Mare 1.2.1 the TUI runs fullscreen on the alternate screen by default, and Mare redraws the transcript (images included) itself. With `--no-alt-screen` (inline mode), the terminal owns native scrollback and sends no scroll notifications, so press `Ctrl+T` after reflow to rematerialize older image references. Cancellation or timeout discards late results; settling the tool does not wait for every descendant browser process to exit.
+Expanded fences render at `expanded_max_rows` (default `200`) followed by the full source. Since Mare 1.2.1 the TUI runs fullscreen on the alternate screen by default, and Mare redraws the transcript (images included) itself. With `--no-alt-screen` (inline mode), the terminal owns native scrollback and sends no scroll notifications, so press `Ctrl+T` after reflow to rematerialize older image references. Cancellation or timeout discards late results; settling the tool does not wait for every descendant browser process to exit.
 
 ## Caching, fallback, and RPC consumers
 
-PNG bytes are validated and stored through `mare.spill.save_bytes`. Ephemeral sessions store `mermaid/artifact` records in memory (lack of disk persistence does not force a fallback to source). Persisted `mermaid/artifact` records contain `key`, `spill_id`, `sha256`, `media_type`, `bytes`, `session_id`, `renderer`, `width`, `height`, and optional `backend`; the full `profile` stays in the active viewer state rather than the artifact journal record, and tool/model text holds no raw image bytes. Resumed sessions verify the artifact digest before display. The native materialization cache enforces a 32 MiB byte budget, 64-entry ceiling, and 8 MiB per-image read limit, scoped per image resolver instance (so reloaded resolvers or different sessions never share cached images) and session epoch.
+PNG bytes are validated and stored through `mare.spill.save_bytes`. Live previews of still-streaming (open) fences stay in memory only (no spill write, no session records, no record-history scan); when the closed fence matches a preview, those bytes are persisted once instead of rendering again. Ephemeral sessions store `mermaid/artifact` records in memory (lack of disk persistence does not force a fallback to source). Persisted `mermaid/artifact` records contain `key`, `spill_id`, `sha256`, `media_type`, `bytes`, `session_id`, `renderer`, `width`, `height`, and optional `backend`; the full `profile` stays in the active viewer state rather than the artifact journal record, and tool/model text holds no raw image bytes. Resumed sessions verify the artifact digest before display. The native materialization cache enforces a 32 MiB byte budget, 64-entry ceiling, and 8 MiB per-image read limit, scoped per image resolver instance (so reloaded resolvers or different sessions never share cached images) and session epoch.
 
 Image sizing adapts to 4-column width buckets, cell dimensions, aspect ratio, `max_nodes`, `max_edges`, `max_heap_mb`, `mmdc -j 1`, and the adapter timeout. The render profile derives light/dark mode from the active theme's `code_bg`, and theme or resize changes request a fresh profile. Clients without image support skip automatic fence rendering and receive the original Markdown source without spawning a renderer; calling the explicit `mermaid` tool with `format = "png"` follows the PNG render branch (`format = "source"` returns source).
 

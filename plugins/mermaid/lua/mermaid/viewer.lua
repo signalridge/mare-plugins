@@ -51,7 +51,21 @@ function M.new(ctx, cfg, hooks)
 	end
 
 	--- Render an artifact image node with `fallback` when image placement fails or is unavailable.
+	--- Streaming previews (`artifact.preview`) are in-memory only and render from their bytes.
 	function viewer:artifact_node(artifact, max_rows, max_cols, fallback)
+		if artifact.preview then
+			local raw = hooks.preview_bytes and hooks.preview_bytes(artifact)
+			if not raw then
+				return fallback
+			end
+			local ok, node = pcall(mare.ui.image, {
+				bytes = raw,
+				max_rows = max_rows,
+				max_cols = max_cols,
+				fallback = fallback,
+			})
+			return ok and node or fallback
+		end
 		local ok, node = pcall(ctx.ui.artifact_image, ctx.ui, artifact, {
 			max_rows = max_rows,
 			max_cols = max_cols,
@@ -223,18 +237,9 @@ function M.new(ctx, cfg, hooks)
 		local next_zoom = math.max(MIN_ZOOM_PERCENT, math.min(MAX_ZOOM_PERCENT, math.floor(percent + 0.5)))
 		local changed = next_zoom ~= inline_zoom_percent
 		inline_zoom_percent = next_zoom
-		-- Prefer the public UI invalidation API when available; fall back gracefully on older cores.
-		if changed then
-			if ctx.ui and type(ctx.ui.invalidate_presentations) == "function" then
-				pcall(ctx.ui.invalidate_presentations, ctx.ui, { reason = "mermaid-zoom", zoom_percent = next_zoom })
-			elseif ctx.bus then
-				pcall(
-					ctx.bus.emit,
-					ctx.bus,
-					"ui/presentation-invalidate",
-					{ reason = "mermaid-zoom", zoom_percent = next_zoom }
-				)
-			end
+		-- ui.invalidate_presentations takes no arguments (contracts/ui.lua: params = object({})).
+		if changed and ctx.ui and type(ctx.ui.invalidate_presentations) == "function" then
+			ctx.ui:invalidate_presentations()
 		end
 		viewer:open_or_refresh(true)
 		if not quiet then

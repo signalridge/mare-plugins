@@ -29,7 +29,7 @@ describe("mermaid", function()
 		local cfg = H.support.default_config(plugin)
 
 		expect.eq(cfg.streaming_preview, true)
-		expect.eq(cfg.expanded_max_rows, 40)
+		expect.eq(cfg.expanded_max_rows, 200)
 		expect.eq(cfg.max_nodes, 100)
 		expect.eq(cfg.max_edges, 200)
 		expect.eq(cfg.max_heap_mb, 512)
@@ -133,7 +133,7 @@ describe("mermaid", function()
 		expect.eq(type(res2), "table")
 		expect.truthy(res2.compact and res2.expanded)
 		expect.eq(res2.compact.max_rows, 20)
-		expect.eq(res2.expanded.max_rows, 40)
+		expect.eq(res2.expanded.max_rows, 200)
 
 		-- Verify --max-old-space-size and adapter timeout/heap input
 		local run1 = env.proc_runs[1]
@@ -195,9 +195,19 @@ describe("mermaid", function()
 
 		-- Zoom command + viewer + transcript-scoped keymaps
 		expect.truthy(env.commands.mermaid)
+		-- ui.invalidate_presentations takes no arguments (v1.2.1 contract); no bus fallback (#189)
+		local invalidations = 0
+		env.ctx.ui.invalidate_presentations = function(...)
+			expect.eq(select("#", ...), 1)
+			invalidations = invalidations + 1
+			return {}
+		end
+		local emitted_before = #env.emitted
 		env.commands.mermaid.run("zoom 150")
-		expect.truthy(#env.emitted >= 1)
-		expect.eq(env.emitted[#env.emitted].name, "ui/presentation-invalidate")
+		expect.eq(invalidations, 1)
+		for i = emitted_before + 1, #env.emitted do
+			expect.falsy(env.emitted[i].name == "ui/presentation-invalidate")
+		end
 
 		local zoomed_res
 		local zoom_tx, zoom_rx = mare.task.channel()
@@ -224,7 +234,7 @@ describe("mermaid", function()
 		expect.eq(env.keymap_actions["mermaid.zoom_in"].fn(), false)
 		env.set_transcript("Mermaid Viewer")
 		env.keymap_actions["mermaid.zoom_in"].fn()
-		expect.truthy(env.notifications[#env.notifications] or #env.emitted >= 2)
+		expect.truthy(env.notifications[#env.notifications] or invalidations >= 2)
 	end)
 
 	it("enforces complexity bounds, queue backpressure, and immediate cancelled-waiter eviction", function()
@@ -377,10 +387,9 @@ describe("mermaid", function()
 			-- Invalidation via ctx.ui:invalidate_presentations and failed record cleanup
 			env = H.make_env()
 			local invalidate_calls = 0
-			env.ctx.ui.invalidate_presentations = function(_, opts)
+			env.ctx.ui.invalidate_presentations = function(...)
 				invalidate_calls = invalidate_calls + 1
-				expect.eq(opts.reason, "mermaid-zoom")
-				expect.eq(opts.zoom_percent, 125)
+				expect.eq(select("#", ...), 1)
 			end
 			local Viewer = require("mermaid.viewer")
 			local v = Viewer.new(env.ctx, H.support.default_config(H.plugin), {
@@ -911,6 +920,105 @@ stdin.emit('end');
 		env = H.make_env()
 		H.apply_plugin(env)
 		expect.eq(env.tools.mermaid.summary({ source = "graph TD\nA-->B", format = "png" }), "Mermaid(png: graph TD)")
+		-- #189: long CJK headers are cut by display width on a character boundary
+		local cjk = "%% " .. ("流程图标题"):rep(10) .. "\ngraph TD\nA-->B"
+		local summary = env.tools.mermaid.summary({ source = cjk })
+		expect.truthy(utf8.len(summary) ~= nil, summary)
+		local inner = summary:match("^Mermaid%((.*)%)$")
+		expect.truthy(inner and mare.text.width(inner) <= 36, summary)
+		expect.truthy(inner:find("…", 1, true))
+	end)
+
+	it("keeps streaming previews ephemeral and promotes them once the block closes (#189)", function()
+		env = H.make_env()
+		local list_calls, tool_states = 0, 0
+		local orig_list = env.ctx.session.list_records
+		env.ctx.session.list_records = function(...)
+			list_calls = list_calls + 1
+			return orig_list(...)
+		end
+		local orig_state = env.ctx.session.record_tool_state
+		env.ctx.session.record_tool_state = function(...)
+			tool_states = tool_states + 1
+			return orig_state(...)
+		end
+		local images = {}
+		local orig_image = mare.ui.image
+		mare.ui.image = function(opts)
+			images[#images + 1] = opts
+			return { kind = "image", bytes = opts.bytes, max_rows = opts.max_rows }
+		end
+		local _restore <close> = setmetatable({}, {
+			__close = function()
+				mare.ui.image = orig_image
+			end,
+		})
+		H.apply_plugin(env)
+		local presenter = env.presenters.mermaid
+		local function kinds()
+			local out = {}
+			for _, r in ipairs(env.session_records) do
+				out[r.kind] = (out[r.kind] or 0) + 1
+			end
+			return out
+		end
+
+		local source = "graph TD\nLive1[Streaming]-->Live2"
+		for revision = 1, 3 do
+			local open_res = presenter.render(H.render_request({
+				source = source,
+				phase = "open",
+				block_id = "live",
+				revision = revision,
+			}))
+			expect.eq(type(open_res), "table")
+			expect.eq(open_res.compact.kind, "image")
+			expect.truthy(#open_res.compact.bytes > 0)
+		end
+		-- one render, reused from the in-memory preview cache
+		expect.eq(#env.proc_runs, 1)
+		expect.eq(#env.outputs, 0)
+		expect.eq(kinds()["mermaid/artifact"], nil)
+		expect.eq(kinds()["mermaid/result"], nil)
+		expect.eq(tool_states, 0)
+		expect.eq(list_calls, 0)
+
+		-- the closed block reuses the preview bytes: one spill write, one durable artifact record
+		local closed_res = presenter.render(H.render_request({ source = source, phase = "closed", block_id = "live" }))
+		expect.eq(#env.proc_runs, 1)
+		expect.eq(#env.outputs, 1)
+		expect.eq(kinds()["mermaid/artifact"], 1)
+		expect.eq(closed_res.compact.kind, "artifact_image")
+		expect.truthy(closed_res.compact.read_bytes > 0)
+		expect.eq(closed_res.expanded.max_rows, 200)
+
+		-- the model-visible tool still persists normally
+		local tool_res = env.tools.mermaid.execute({ source = "graph TD\nT1-->T2", format = "png" }, {})
+		expect.falsy(tool_res.is_error, tool_res.content)
+		expect.truthy(tool_res.details.artifact.spill_id)
+		expect.eq(tool_res.details.artifact.preview, nil)
+	end)
+
+	it("lets modal zoom-in grow past the 100% base rows (#189)", function()
+		env = H.make_env()
+		local Viewer = require("mermaid.viewer")
+		local v = Viewer.new(env.ctx, H.support.default_config(H.plugin), {
+			get_automatic = function()
+				return true
+			end,
+			is_disposed = function()
+				return false
+			end,
+		})
+		local heights = {}
+		for _, zoom in ipairs({ 100, 125, 150, 200 }) do
+			v:set_zoom(zoom, true)
+			heights[#heights + 1] = v:scaled_rows(40)
+		end
+		expect.eq(heights[1], 40)
+		expect.eq(heights[2], 50)
+		expect.eq(heights[3], 60)
+		expect.eq(heights[4], 80)
 	end)
 
 	it("preserves PNG spill and committed record when cancelled right after add_record commits (#156)", function()

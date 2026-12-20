@@ -7,6 +7,11 @@ local adapter = require("mermaid.adapter")
 return function(ctx, cfg)
 	local metadata_order = {}
 	local metadata = {}
+	-- Streaming (phase == "open") previews stay in memory: no spill write, no durable records.
+	-- A preview the closed block still matches is promoted to a durable artifact (see promote).
+	local preview_order = {}
+	local previews = {}
+	local preview_calls = {}
 	local automatic_enabled = cfg.automatic
 	local presenter_scope = nil
 	local presenter_removers = {}
@@ -71,23 +76,35 @@ return function(ctx, cfg)
 	end
 
 	local function available(artifact, owner, cancel)
-		if
-			not artifact
-			or artifact.session_id ~= owner.session_id
-			or type(artifact.spill_id) ~= "string"
-			or not same(owner, cancel)
-		then
+		if not artifact or artifact.session_id ~= owner.session_id or not same(owner, cancel) then
+			return nil
+		end
+		if artifact.preview then
+			local cached = previews[artifact.key]
+			return cached and cached.entry.sha256 == artifact.sha256 and cached.entry or nil
+		end
+		if type(artifact.spill_id) ~= "string" then
 			return nil
 		end
 		return artifact
 	end
 
-	local function find(key, owner, cancel)
+	local function preview_bytes(artifact)
+		local cached = artifact and previews[artifact.key]
+		return cached and cached.entry.sha256 == artifact.sha256 and cached.raw or nil
+	end
+
+	-- `open`: a streaming preview lookup, which never scans the session's record history.
+	local function find(key, owner, cancel, open)
 		local artifact = metadata[key]
 		if available(artifact, owner, cancel) then
 			return artifact
 		end
-		if not owner.ephemeral then
+		local cached = previews[key]
+		if cached and available(cached.entry, owner, cancel) then
+			return cached.entry
+		end
+		if not owner.ephemeral and not open then
 			local ok, entries =
 				pcall(require("mare_lib").all_records, ctx.session, "mermaid/artifact", { owner = owner.owner })
 			if ok and type(entries) == "table" then
@@ -104,6 +121,7 @@ return function(ctx, cfg)
 
 	local function render_to_artifact(args, tool)
 		local owner = info()
+		local preview = type(tool) == "table" and tool.tool_call_id ~= nil and preview_calls[tool.tool_call_id] == true
 		if args.session_id or args.generation then
 			if args.session_id ~= owner.session_id or args.generation ~= owner.session_epoch then
 				return source_text(args.source, "Mermaid source shown: stale source owner.", true)
@@ -186,6 +204,31 @@ return function(ctx, cfg)
 		if not writable(owner, tool.cancel) then
 			return source_text(args.source, "Mermaid source shown: session changed before artifact write.", true)
 		end
+		if preview then
+			local entry = {
+				version = 1,
+				key = key,
+				preview = true,
+				sha256 = mare.crypto.sha256(raw),
+				media_type = "image/png",
+				bytes = #raw,
+				session_id = owner.session_id,
+				renderer = tostring(decoded.version or "unknown"),
+				width = width,
+				height = height,
+			}
+			Profile.lru_set(preview_order, previews, key, { entry = entry, raw = raw }, 16)
+			return {
+				content = string.format(
+					"Rendered Mermaid preview (%dx%d PNG, mmdc %s, not persisted).",
+					width,
+					height,
+					tostring(decoded.version or "unknown")
+				),
+				details = { artifact = entry },
+				value = { artifact = entry },
+			}
+		end
 		if cfg.backend ~= "" and cfg.backend ~= "local" then
 			return source_text(args.source, "Mermaid spill backend unavailable: " .. tostring(cfg.backend), true)
 		end
@@ -249,9 +292,7 @@ return function(ctx, cfg)
 			local fmt = type(args) == "table" and args.format or nil
 			local src = type(args) == "table" and type(args.source) == "string" and args.source or ""
 			local first_line = (src:match("^%s*([^\r\n]+)") or ""):gsub("%s+$", "")
-			if #first_line > 36 then
-				first_line = first_line:sub(1, 33) .. "..."
-			end
+			first_line = mare.text.trunc_width(first_line, 36)
 			if fmt and fmt ~= "auto" then
 				return ("Mermaid(%s: %s)"):format(tostring(fmt), first_line ~= "" and first_line or "diagram")
 			end
@@ -320,6 +361,7 @@ return function(ctx, cfg)
 		if not writable(owner, job_cancel) then
 			return nil
 		end
+		local preview = request.phase == "open"
 		local call = {
 			id = "mermaid-" .. mare.crypto.uuid(),
 			name = "mermaid",
@@ -332,8 +374,16 @@ return function(ctx, cfg)
 			},
 		}
 		local started, execution_info = false, nil
+		if preview then
+			preview_calls[call.id] = true
+		end
+		local _preview_guard <close> = setmetatable({}, {
+			__close = function()
+				preview_calls[call.id] = nil
+			end,
+		})
 		local function state(c, phase, definition)
-			if not owner.ephemeral then
+			if not owner.ephemeral and not preview then
 				local ok, saved, err = pcall(ctx.session.record_tool_state, ctx.session, {
 					tool_call_id = c.id,
 					name = c.name,
@@ -358,7 +408,7 @@ return function(ctx, cfg)
 		end
 		local result, frozen, program =
 			ctx.tools:execute(call, { on_state = state, cancel = job_cancel, audience = "program" })
-		if not record("mermaid/result", { call = frozen or call, result = result }, owner, nil) then
+		if not preview and not record("mermaid/result", { call = frozen or call, result = result }, owner, nil) then
 			return nil
 		end
 		if started and not state(frozen or call, "completed", execution_info) then
@@ -389,6 +439,38 @@ return function(ctx, cfg)
 			return false
 		end
 		return est.edges > 0 or est.nodes > 0 or #source >= 20
+	end
+
+	-- A closed block whose source still matches an in-memory streaming preview: persist those
+	-- bytes once as a durable artifact instead of rendering the same diagram again.
+	local function promote(artifact, owner, cancel)
+		local durable = metadata[artifact.key]
+		if available(durable, owner, cancel) then
+			return durable
+		end
+		local raw = preview_bytes(artifact)
+		if not raw or not writable(owner, cancel) or (cfg.backend ~= "" and cfg.backend ~= "local") then
+			return nil
+		end
+		local saved = mare.spill.save_bytes(owner.session_id, raw, {})
+		if not saved or type(saved.spill_id) ~= "string" then
+			return nil
+		end
+		local entry = {}
+		for k, v in pairs(artifact) do
+			if k ~= "preview" then
+				entry[k] = v
+			end
+		end
+		entry.spill_id = saved.spill_id
+		entry.bytes = saved.size or #raw
+		entry.backend = (saved --[[@as { backend?: string }]]).backend
+		if not record("mermaid/artifact", entry, owner, cancel) then
+			pcall(mare.spill.delete, saved.spill_id, { session_id = owner.session_id })
+			return nil
+		end
+		remember(entry)
+		return entry
 	end
 
 	local function present(request)
@@ -423,9 +505,10 @@ return function(ctx, cfg)
 			zoom_percent = viewer:zoom_percent(),
 		})
 		local key = Profile.key(cfg, request.source, profile)
-		local priority = request.phase == "open" and 3 or (request.replay and 2 or 1)
+		local open = request.phase == "open"
+		local priority = open and 3 or (request.replay and 2 or 1)
 		---@type table?
-		local artifact = find(key, owner, request.cancel)
+		local artifact = find(key, owner, request.cancel, open)
 		if not artifact then
 			if not writable(owner, request.cancel) then
 				return nil
@@ -447,6 +530,9 @@ return function(ctx, cfg)
 				error(err, 0)
 			end
 			artifact = available(rendered, owner, request.cancel)
+		end
+		if artifact and artifact.preview and not open then
+			artifact = promote(artifact, owner, request.cancel)
 		end
 		if not artifact or not same(owner, request.cancel) then
 			return nil
@@ -657,6 +743,7 @@ return function(ctx, cfg)
 	end
 
 	viewer = Viewer.new(ctx, cfg, {
+		preview_bytes = preview_bytes,
 		is_disposed = function()
 			return disposed
 		end,
