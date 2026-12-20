@@ -56,6 +56,8 @@ interface TeamBoardSnapshot {
     ready: number;
     blocked: number;
     in_progress: number;
+    active?: number;
+    stale?: number;
     completed: number;
     cancelled: number;
   };
@@ -128,7 +130,10 @@ export async function mountTeamPanel(ctx: MarePanelContext) {
         : snapshot.truncated
           ? " (truncated)"
           : "";
-    const subtitle = `${c.total} tasks · ${c.in_progress} active · ${c.ready} ready · ${c.blocked} blocked · ${c.completed} done${shownSuffix}`;
+    // in_progress includes expired (stale) leases: report live and stale leases separately
+    const stale = c.stale ?? 0;
+    const staleLabel = stale > 0 ? ` · ${stale} stale` : "";
+    const subtitle = `${c.total} tasks · ${c.active ?? 0} active${staleLabel} · ${c.ready} ready · ${c.blocked} blocked · ${c.completed} done${shownSuffix}`;
     shell.setHeader(subtitle, loading);
   };
 

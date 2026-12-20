@@ -2155,6 +2155,32 @@ describe("team", function()
 		expect.eq(notices[#notices].msg, "Team: 1 total (0 active, 1 stale, 0 ready, 0 blocked, 0 completed)")
 	end)
 
+	it("labels live leases active and expired ones stale in widget and tool summaries (#193)", function()
+		local counts = {
+			total = 3,
+			pending = 0,
+			ready = 0,
+			blocked = 0,
+			in_progress = 2,
+			active = 1,
+			stale = 1,
+			completed = 1,
+			cancelled = 0,
+		}
+		local store = {
+			list = function()
+				return { counts = counts, tasks = {} }
+			end,
+		}
+		local widget = mare.json.encode(view_mod.widget_node(store, 120, true))
+		expect.truthy(widget:find("Team: 1 active · 1 stale · 0 ready", 1, true), widget)
+		local listed = mare.json.encode(view_mod.render_tool("list", {}, { details = { counts = counts, tasks = {} } }))
+		expect.truthy(listed:find("Team: 3 total · 1 active · 1 stale · 0 ready", 1, true), listed)
+		counts.stale = 0
+		local no_stale = mare.json.encode(view_mod.widget_node(store, 120, true))
+		expect.truthy(no_stale:find("Team: 1 active · 0 ready", 1, true), no_stale)
+	end)
+
 	it("clears stale task.result on force=true reopen in live state and journal replay (#157)", function()
 		local board_mod = require("team.board")
 		local journal_mod = require("team.journal")

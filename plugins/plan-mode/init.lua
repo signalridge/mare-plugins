@@ -308,7 +308,7 @@ return {
 				end
 				local label
 				if d and d.approved == true then
-					local action = d.action == "clean" and "approved (fresh session)" or "approved"
+					local action = d.clear_context == true and "approved (fresh session)" or "approved"
 					label = heading and ("Plan " .. action .. ": " .. heading) or ("Plan " .. action)
 				elseif d and d.approved == false then
 					local fb = type(d.feedback) == "string" and d.feedback ~= "" and (": " .. d.feedback) or ""
