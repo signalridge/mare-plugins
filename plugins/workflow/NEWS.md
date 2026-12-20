@@ -1,5 +1,9 @@
 # workflow news
 
+## 1.1.4
+
+- Disallow `subagent_resume` in workflow children (`#185`), set `approval_policy = "never"` on read-only children (`#186`), and remove dead `record_run` helper (`#193`).
+
 ## 1.1.3
 
 - Track retained job buffer bytes incrementally and concatenate lazily on read (`#178`).

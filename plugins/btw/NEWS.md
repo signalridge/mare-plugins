@@ -1,5 +1,9 @@
 # btw news
 
+## 1.1.4
+
+- Align bundled plugin version to 1.1.4 (no plugin-specific changes).
+
 ## 1.1.3
 
 - Align bundled plugin version to 1.1.3 (no plugin-specific changes).

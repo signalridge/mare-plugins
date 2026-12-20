@@ -1,5 +1,9 @@
 # goal news
 
+## 1.1.4
+
+- Remove dead pre-1.1.2 fallback branches and stale state guards (`#193`).
+
 ## 1.1.3
 
 - Align bundled plugin version to 1.1.3 (no plugin-specific changes).

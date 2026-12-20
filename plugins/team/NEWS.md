@@ -1,5 +1,9 @@
 # team news
 
+## 1.1.4
+
+- Report `active` and `stale` lease counts instead of `in_progress`, rebuild bundled web panel, and remove dead `maps` helper (`#193`).
+
 ## 1.1.3
 
 - Align bundled plugin version to 1.1.3 (no plugin-specific changes).

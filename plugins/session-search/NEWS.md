@@ -1,5 +1,9 @@
 # session-search news
 
+## 1.1.4
+
+- Forward `request.limit` and avoid duplicate caller activity lookups (`#193`).
+
 ## 1.1.3
 
 - Align bundled plugin version to 1.1.3 (no plugin-specific changes).

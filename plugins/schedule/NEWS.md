@@ -1,5 +1,9 @@
 # schedule news
 
+## 1.1.4
+
+- Keep queued user input on `/loop` stop, retry busy-rejected due tasks with a bounded timer and settle/compact hooks, and map `not_future` to `invalid_schedule` (`#192`).
+
 ## 1.1.3
 
 - Coalesce unresolved delivery reservations into a single batch reconciliation pass (`#179`).
