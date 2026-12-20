@@ -305,4 +305,15 @@ describe("plan-mode tool policy acceptance matrix", function()
 		local verdict = gate.vote({ name = "subagent_cancel", arguments = { id = "s1" } }, { side_effect = "external" })
 		expect.eq(verdict and verdict.decision, "deny")
 	end)
+
+	it("denies subagent_resume while plan mode is active (#185)", function()
+		local gate = make_gate({ enforce = true, allow_tools = {} }, {
+			current = function()
+				return { active = true }
+			end,
+		})
+		-- core registers subagent_resume without side_effect, so the registry defaults it to "external"
+		local verdict = gate.vote({ name = "subagent_resume", arguments = { id = "s1" } }, { side_effect = "external" })
+		expect.eq(verdict and verdict.decision, "deny")
+	end)
 end)

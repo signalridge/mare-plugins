@@ -8,6 +8,10 @@ local runner = require("workflow.runner")
 
 local M = {}
 
+-- Kept verbatim with core preset/plugins/subagent.lua READ_ONLY_SANDBOX_NOTE (mare v1.2.1).
+local READ_ONLY_SANDBOX_NOTE =
+	"You run in a non-interactive read-only sandbox (no file writes, temp directories, or network; operations requiring approval are denied automatically). Do not retry denied write or escalation calls—report the limitation instead."
+
 local ALLOWED_AGENT_OPTS = policy.ALLOWED_AGENT_OPTS
 local AGENT_OPT_ALIASES = policy.AGENT_OPT_ALIASES
 local ALLOWED_AGENT_OPTS_LIST = policy.ALLOWED_AGENT_OPTS_LIST
@@ -150,6 +154,7 @@ function M.new(deps)
 		subagent_steer = true,
 		subagent_cancel = true,
 		subagent_list = true,
+		subagent_resume = true,
 	}
 
 	local function to_string_set(list)
@@ -1229,6 +1234,7 @@ function M.new(deps)
 					child_plugins_cfg.team = { session_id = origin_session.id }
 				end
 				local child_permission, child_permission_ceiling = nil, nil
+				local child_approval_policy, child_approval_policy_ceilings = nil, nil
 				if exec_opts.background and exec_opts.origin_policy then
 					local op = exec_opts.origin_policy
 					local live_sb = current_live_sandbox()
@@ -1351,6 +1357,13 @@ function M.new(deps)
 				if is_read_only_type(type_name, type_def) then
 					child_permission = "read-only"
 					child_permission_ceiling = "read-only"
+					-- Mirror core subagent.lua (mare >= 1.2.1, #1105): read-only children are
+					-- non-interactive, so approval requests are denied instead of reaching the parent.
+					child_approval_policy = "never"
+					child_approval_policy_ceilings = { "never" }
+					if type(system) == "string" and system ~= "" then
+						system = system .. " " .. READ_ONLY_SANDBOX_NOTE
+					end
 					local perm_cfg = type(child_plugins_cfg.permissions) == "table" and child_plugins_cfg.permissions
 						or {}
 					perm_cfg.enabled = true
@@ -1379,6 +1392,8 @@ function M.new(deps)
 					output_schema = agent_opts.schema,
 					permission = child_permission,
 					permission_ceiling = child_permission_ceiling,
+					approval_policy = child_approval_policy,
+					approval_policy_ceilings = child_approval_policy_ceilings,
 					config = {
 						plugins = child_plugins_cfg,
 					},
