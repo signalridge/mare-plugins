@@ -1,9 +1,9 @@
 # Plugins reference
 
-Reference for the 20 plugins in `mare-plugins`: manifest metadata, slash commands, tools and required parameters, Lua service methods, configuration options, and core capability dependencies.
+Reference for the 21 plugins in `mare-plugins`: manifest metadata, slash commands, tools and required parameters, Lua service methods, configuration options, and core capability dependencies.
 
 - [Workflow & planning](#workflow--planning): [`goal`](#goal), [`plan-mode`](#plan-mode), [`schedule`](#schedule), [`team`](#team), [`todo`](#todo), [`workflow`](#workflow)
-- [Sessions & context](#sessions--context): [`btw`](#btw), [`presets`](#presets), [`session-search`](#session-search), [`session-title`](#session-title), [`time-context`](#time-context)
+- [Sessions & context](#sessions--context): [`btw`](#btw), [`presets`](#presets), [`session-search`](#session-search), [`session-title`](#session-title), [`time-context`](#time-context), [`usage-stats`](#usage-stats)
 - [Safety & secrets](#safety--secrets): [`secrets`](#secrets)
 - [Execution & search](#execution--search): [`codemode`](#codemode), [`terminals`](#terminals), [`tool-spill`](#tool-spill), [`toolbelt`](#toolbelt)
 - [Integrations & diagnostics](#integrations--diagnostics): [`ask_user_question`](#ask_user_question), [`hooks`](#hooks), [`mermaid`](#mermaid), [`peers`](#peers)
@@ -24,7 +24,7 @@ Reference for the 20 plugins in `mare-plugins`: manifest metadata, slash command
 
 ### Core capability and runtime boundaries
 
-All 20 manifests omit `platforms`, allowing Mare to load them on Linux, macOS, and Windows. Several runtime boundaries apply across plugins:
+All 21 manifests omit `platforms`, allowing Mare to load them on Linux, macOS, and Windows. Several runtime boundaries apply across plugins:
 
 - `secrets`: Secret projection applies across calls routed through the projecting `llm` service as well as projecting accessors returned by `llm:provider(name)`. `/secrets stored` uses `llm:auth_keys()` (RPC `llm.list_auth_keys`).
 - `hooks`: `Stop` runs on `agent/turn-stopping` (`turn_id` and `cancel`) and forwards continuation `{ message, source }`. `PostToolUse` (`result_pipeline`) and `UserPromptSubmit` (`input_admission`) warn and skip if the host lacks those capabilities; `SessionEnd` subscribes to `session/closed`.
@@ -250,6 +250,16 @@ Durable host time, date, and timezone disclosures injected when a model step is 
   - `refresh_interval_ms` (`integer`, default `600000` ms, min `0`): elapsed-time threshold that triggers a periodic refresh. Earlier disclosures still occur on the first sample, working directory change, host or request date rollover, host or client timezone change, or clock rollback.
   - `timezone` (`string | nil`, default `nil`): optional IANA or Intl fallback timezone used to format request date/time when user messages do not supply a resolved client timezone.
 - **Timezone precedence**: Host local date and timezone are always sampled via `mare.time.query`. If user messages in the turn carry a single canonical `input_context.timezone` (from `agent:prompt`, `agent:steer`, `agent:enqueue`, or `/retry`), that client timezone formats the request date/time; if mixed or absent, the configured `timezone` fallback is used when set.
+
+### `usage-stats`
+
+Token usage and cost across every saved session by local day, project, and model; core `/usage` stays per-session. See [plugins/usage-stats/README.md](../plugins/usage-stats/README.md).
+
+- **Category**: `ui`
+- **Injects**: `llm` (model prices), `commands` (optional)
+- **Command**: `/stats [--days N | --all] [--project]` (default: the last 7 local days, all projects). Returns `{ range, scope, sessions, requests, subscription_requests, tokens, cost, days, projects, models, skipped_sessions, skipped_entries }` to RPC `commands.run`.
+- **Counting**: assistant usage and `usage/side-v1` records of every indexed session (main, fork, sub-agent, archived), once per `entry_id` so fork copies count once; damaged lines are skipped. Costs use provider-reported `usage.cost` or the model's current price via `mare_lib.usage_cost`; a missing price marks the cost incomplete.
+- **Core APIs**: `mare.store.index_reconcile`, `mare.store.index_read`, `mare.store.read` (`lenient = true`), `mare.store.resolve_path`, `mare.fs.stat`. Reads only when the command runs; writes no files of its own.
 
 ---
 

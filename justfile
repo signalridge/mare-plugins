@@ -68,6 +68,7 @@ test:
     ./tests/run-e2e-step.sh ./tests/e2e-goal.sh
     ./tests/run-e2e-step.sh ./tests/e2e-secrets.sh
     ./tests/run-e2e-step.sh ./tests/e2e-session-search.sh
+    ./tests/run-e2e-step.sh ./tests/e2e-usage-stats.sh
     ./tests/run-e2e-step.sh ./tests/e2e-spill.sh
     ./tests/run-e2e-step.sh ./tests/e2e-terminal.sh
     ./tests/run-e2e-step.sh python3 tests/terminal/model_e2e.py
