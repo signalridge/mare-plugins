@@ -1,0 +1,10 @@
+name = "provider-vertex"
+version = "1.1.4"
+description = "Google Vertex AI model provider: Claude over the Anthropic Messages wire and Gemini over the Google wire."
+category = "integration"
+requires = ">=1.1.2"
+keywords = ["provider", "vertex", "gcp", "gemini", "claude"]
+license = "MIT"
+
+[provides]
+hooks = ["provider/request", "kernel/doctor"]
