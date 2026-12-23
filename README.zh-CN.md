@@ -38,7 +38,7 @@ mare.plugins.add {
 }
 ```
 
-或者一次性启用全部 22 个插件与 37 套主题：
+或者一次性启用全部 23 个插件与 37 套主题：
 
 ```lua
 mare.plugins.add {
@@ -50,7 +50,7 @@ mare.plugins.add {
 
 ## 插件一览
 
-全部 22 个插件清单均省略 `platforms`，可在 Linux、macOS 与 Windows 上加载。完整参数、Lua 服务契约、能力依赖与运行时边界见 [docs/plugins.md](docs/plugins.md)（英文）。
+全部 23 个插件清单均省略 `platforms`，可在 Linux、macOS 与 Windows 上加载。完整参数、Lua 服务契约、能力依赖与运行时边界见 [docs/plugins.md](docs/plugins.md)（英文）。
 
 | 插件 | 入口 | 说明 |
 | --- | --- | --- |
@@ -61,6 +61,7 @@ mare.plugins.add {
 | [`hooks`](plugins/hooks/README.md) | `/hooks` | 同步与受限异步 Claude Code / Codex 命令钩子，覆盖 9 个事件及 `notify`。 |
 | [`memory`](plugins/memory/README.md) | `/memories`、`memory`、`memory_list` | 由模型维护的项目级与用户级笔记，存放在仓库之外，并在之后的会话中以索引形式注入提示。 |
 | [`mermaid`](plugins/mermaid/README.md) | `/mermaid`、`mermaid` | 自动渲染 `mermaid`/`mmd` 代码块并提供交互式图表查看器。 |
+| [`otel`](plugins/otel/README.md) | `turn/*`、`step/*`、`item/*`、`llm/usage` | 显式启用后以 OTLP/HTTP JSON 导出 turn、模型步骤与工具调用 span，以及 token 与费用指标。 |
 | [`peers`](plugins/peers/README.md) | `/peers`、`peer_list`、`peer_send`、`peer_status` | 发现本机运行中的其他 Mare 会话并进行受确认的消息通信。 |
 | [`plan-mode`](plugins/plan-mode/README.md) | `/plan`、`exit_plan_mode` | 会话级规划模式，默认拦截本地写入、支持独立推理强度与计划审查。 |
 | [`presets`](plugins/presets/README.md) | `/preset`、`presets` 服务 | 模型、系统提示与工具过滤的命名预设，并注册为会话级子智能体类型。 |

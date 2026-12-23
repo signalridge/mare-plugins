@@ -1,12 +1,12 @@
 # Plugins reference
 
-Reference for the 22 plugins in `mare-plugins`: manifest metadata, slash commands, tools and required parameters, Lua service methods, configuration options, and core capability dependencies.
+Reference for the 23 plugins in `mare-plugins`: manifest metadata, slash commands, tools and required parameters, Lua service methods, configuration options, and core capability dependencies.
 
 - [Workflow & planning](#workflow--planning): [`goal`](#goal), [`plan-mode`](#plan-mode), [`schedule`](#schedule), [`team`](#team), [`todo`](#todo), [`workflow`](#workflow)
 - [Sessions & context](#sessions--context): [`btw`](#btw), [`memory`](#memory), [`presets`](#presets), [`session-search`](#session-search), [`session-title`](#session-title), [`time-context`](#time-context), [`usage-stats`](#usage-stats)
 - [Safety & secrets](#safety--secrets): [`secrets`](#secrets)
 - [Execution & search](#execution--search): [`codemode`](#codemode), [`terminals`](#terminals), [`tool-spill`](#tool-spill), [`toolbelt`](#toolbelt)
-- [Integrations & diagnostics](#integrations--diagnostics): [`ask_user_question`](#ask_user_question), [`hooks`](#hooks), [`mermaid`](#mermaid), [`peers`](#peers)
+- [Integrations & diagnostics](#integrations--diagnostics): [`ask_user_question`](#ask_user_question), [`hooks`](#hooks), [`mermaid`](#mermaid), [`otel`](#otel), [`peers`](#peers)
 
 ## Shared runtime boundaries
 
@@ -24,7 +24,7 @@ Reference for the 22 plugins in `mare-plugins`: manifest metadata, slash command
 
 ### Core capability and runtime boundaries
 
-All 22 manifests omit `platforms`, allowing Mare to load them on Linux, macOS, and Windows. Several runtime boundaries apply across plugins:
+All 23 manifests omit `platforms`, allowing Mare to load them on Linux, macOS, and Windows. Several runtime boundaries apply across plugins:
 
 - `secrets`: Secret projection applies across calls routed through the projecting `llm` service as well as projecting accessors returned by `llm:provider(name)`. `/secrets stored` uses `llm:auth_keys()` (RPC `llm.list_auth_keys`).
 - `hooks`: `Stop` runs on `agent/turn-stopping` (`turn_id` and `cancel`) and forwards continuation `{ message, source }`. `PostToolUse` (`result_pipeline`) and `UserPromptSubmit` (`input_admission`) warn and skip if the host lacks those capabilities; `SessionEnd` subscribes to `session/closed`.
@@ -438,6 +438,21 @@ Automatically renders completed and streaming `mermaid` / `mmd` Markdown blocks,
   - Limits and safety:
     - `timeout_ms` (`integer`, default `15000` ms, `100..110000`), `max_nodes` (`integer`, default `100`, `1..10000`), `max_edges` (`integer`, default `200`, `1..20000`), `max_heap_mb` (`integer`, default `512` MB, `128..4096`).
 - **Requirements**: `node`, `@mermaid-js/mermaid-cli` (`mmdc >= 12`), `ctx.ui:artifact_image`, and `tools:capabilities().result_pipeline == 1` (warns and skips registering the tool, command, and presenters if the required core capabilities are absent).
+
+### `otel`
+
+Opt-in OpenTelemetry export over OTLP/HTTP JSON: one trace per turn (`invoke_agent mare` root, `chat <model>` per step attempt, `execute_tool <name>` per tool call, GenAI semantic convention attributes) and cumulative `mare.token.usage` / `mare.cost.usage` metrics from every `llm/usage` event. See [plugins/otel/README.md](../plugins/otel/README.md).
+
+- **Category**: `integration`
+- **Injects**: `task`, `session`
+- **Hooks**: `turn/started`, `turn/completed`, `step/started`, `step/completed`, `item/started`, `item/completed`, `llm/usage`, `app/shutdown`
+- **Activation**: export runs only with `enabled = true`; `OTEL_EXPORTER_OTLP_*` variables supply endpoints, headers, protocol and timeout but never enable it. `OTEL_SDK_DISABLED=true` and `OTEL_<SIGNAL>_EXPORTER=none` switch export or one signal off; `grpc` and exporters other than `otlp` switch the signal off with a config warning.
+- **Options**:
+  - `enabled` (`boolean`, default `false`)
+  - `endpoint` (`string | nil`, default `nil`): base URL, `/v1/traces` and `/v1/metrics` appended; overrides the endpoint variables.
+  - `headers` (`table<string, string>`, default `{}`, sensitive): merged over `OTEL_EXPORTER_OTLP[_<SIGNAL>]_HEADERS`.
+  - `log_user_prompts`, `log_assistant_responses`, `log_tool_content` (`boolean`, default `false`, independent): add prompt, final response, or tool arguments and results (64 KiB each) as span attributes.
+- **Runtime boundaries**: listeners only queue (2048 spans / 16 MiB, newest dropped beyond that); a 5 s timer sends one batch at a time and `app/shutdown` drains within 2 s. Transport errors, 429 and 5xx retry the batch on the next period; other statuses drop it; redirects are not followed. Failures are logged once and never affect the turn. Nothing is written to disk.
 
 ### `peers`
 
