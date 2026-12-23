@@ -38,7 +38,7 @@ mare.plugins.add {
 }
 ```
 
-Or install all 24 plugins and 37 themes together:
+Or install all 25 plugins and 37 themes together:
 
 ```lua
 mare.plugins.add {
@@ -50,7 +50,7 @@ Run `mare plugin sync` from your shell, or `/reload` inside Mare. Check loaded p
 
 ## Plugins
 
-All 24 plugins omit `platforms` and can load on Linux, macOS, and Windows. See [docs/plugins.md](docs/plugins.md) for full options, Lua service contracts, capability requirements, and runtime boundaries.
+All 25 plugins omit `platforms` and can load on Linux, macOS, and Windows. See [docs/plugins.md](docs/plugins.md) for full options, Lua service contracts, capability requirements, and runtime boundaries.
 
 | Plugin | Entry point | What it does |
 | --- | --- | --- |
@@ -65,6 +65,7 @@ All 24 plugins omit `platforms` and can load on Linux, macOS, and Windows. See [
 | [`peers`](plugins/peers/README.md) | `/peers`, `peer_list`, `peer_send`, `peer_status` | Local session discovery and confirmed cross-session messaging. |
 | [`plan-mode`](plugins/plan-mode/README.md) | `/plan`, `exit_plan_mode` | Session planning mode with an enforcing local-write gate, scoped effort, and plan review. |
 | [`presets`](plugins/presets/README.md) | `/preset`, `presets` service | Named model, prompt, and tool-filter presets registered as session subagent types. |
+| [`provider-bedrock`](plugins/provider-bedrock/README.md) | `bedrock` provider | Claude on Amazon Bedrock over its Anthropic Messages API, with a Bedrock API key or AWS SigV4 signing. |
 | [`provider-vertex`](plugins/provider-vertex/README.md) | `vertex/<model>` | Google Vertex AI provider: Claude via rawPredict and Gemini via `v1beta1`, with a gcloud ADC token. |
 | [`schedule`](plugins/schedule/README.md) | `/schedule`, `/loop`, `schedule_*` | Persistent scheduled prompts (`after`, `at`, `every`, `cron`, `rrule`) and session loops. |
 | [`secrets`](plugins/secrets/README.md) | `/secrets`, `secrets` service | Masked session secrets and profile credentials restored only into approved tool fields. |

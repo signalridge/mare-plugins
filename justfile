@@ -82,6 +82,7 @@ test:
     ./tests/run-e2e-step.sh ./tests/e2e-schedule.sh
     ./tests/run-e2e-step.sh ./tests/e2e-workflow.sh
     ./tests/run-e2e-step.sh ./tests/e2e-team.sh
+    ./tests/run-e2e-step.sh ./tests/e2e-provider-bedrock.sh
     ./tests/run-e2e-step.sh python3 tests/e2e-provider-vertex.py
     ./tests/run-e2e-step.sh python3 tests/e2e-service-contracts.py
     ./tests/run-e2e-step.sh --print-summary "$skip_summary"

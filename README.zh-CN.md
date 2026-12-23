@@ -38,7 +38,7 @@ mare.plugins.add {
 }
 ```
 
-或者一次性启用全部 24 个插件与 37 套主题：
+或者一次性启用全部 25 个插件与 37 套主题：
 
 ```lua
 mare.plugins.add {
@@ -50,7 +50,7 @@ mare.plugins.add {
 
 ## 插件一览
 
-全部 24 个插件清单均省略 `platforms`，可在 Linux、macOS 与 Windows 上加载。完整参数、Lua 服务契约、能力依赖与运行时边界见 [docs/plugins.md](docs/plugins.md)（英文）。
+全部 25 个插件清单均省略 `platforms`，可在 Linux、macOS 与 Windows 上加载。完整参数、Lua 服务契约、能力依赖与运行时边界见 [docs/plugins.md](docs/plugins.md)（英文）。
 
 | 插件 | 入口 | 说明 |
 | --- | --- | --- |
@@ -65,6 +65,7 @@ mare.plugins.add {
 | [`peers`](plugins/peers/README.md) | `/peers`、`peer_list`、`peer_send`、`peer_status` | 发现本机运行中的其他 Mare 会话并进行受确认的消息通信。 |
 | [`plan-mode`](plugins/plan-mode/README.md) | `/plan`、`exit_plan_mode` | 会话级规划模式，默认拦截本地写入、支持独立推理强度与计划审查。 |
 | [`presets`](plugins/presets/README.md) | `/preset`、`presets` 服务 | 模型、系统提示与工具过滤的命名预设，并注册为会话级子智能体类型。 |
+| [`provider-bedrock`](plugins/provider-bedrock/README.md) | `bedrock` 提供方 | 通过 Amazon Bedrock 的 Anthropic Messages API 调用 Claude，使用 Bedrock API key 或 AWS SigV4 签名鉴权。 |
 | [`provider-vertex`](plugins/provider-vertex/README.md) | `vertex/<model>` | Google Vertex AI 模型提供方：Claude 走 rawPredict，Gemini 走 `v1beta1`，令牌来自 gcloud ADC。 |
 | [`schedule`](plugins/schedule/README.md) | `/schedule`、`/loop`、`schedule_*` | 持久化定时提示（`after`/`at`/`every`/`cron`/`rrule`）与会话循环。 |
 | [`secrets`](plugins/secrets/README.md) | `/secrets`、`secrets` 服务 | 掩码录入会话密钥与配置文件凭证，仅在批准的工具字段中还原真值。 |

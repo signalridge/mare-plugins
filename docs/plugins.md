@@ -1,12 +1,12 @@
 # Plugins reference
 
-Reference for the 24 plugins in `mare-plugins`: manifest metadata, slash commands, tools and required parameters, Lua service methods, configuration options, and core capability dependencies.
+Reference for the 25 plugins in `mare-plugins`: manifest metadata, slash commands, tools and required parameters, Lua service methods, configuration options, and core capability dependencies.
 
 - [Workflow & planning](#workflow--planning): [`goal`](#goal), [`plan-mode`](#plan-mode), [`schedule`](#schedule), [`team`](#team), [`todo`](#todo), [`workflow`](#workflow)
 - [Sessions & context](#sessions--context): [`btw`](#btw), [`memory`](#memory), [`presets`](#presets), [`session-search`](#session-search), [`session-title`](#session-title), [`time-context`](#time-context), [`usage-stats`](#usage-stats)
 - [Safety & secrets](#safety--secrets): [`secrets`](#secrets)
 - [Execution & search](#execution--search): [`codemode`](#codemode), [`terminals`](#terminals), [`tool-spill`](#tool-spill), [`toolbelt`](#toolbelt)
-- [Integrations & diagnostics](#integrations--diagnostics): [`ask_user_question`](#ask_user_question), [`hooks`](#hooks), [`mermaid`](#mermaid), [`otel`](#otel), [`peers`](#peers), [`provider-vertex`](#provider-vertex)
+- [Integrations & diagnostics](#integrations--diagnostics): [`ask_user_question`](#ask_user_question), [`hooks`](#hooks), [`mermaid`](#mermaid), [`otel`](#otel), [`peers`](#peers), [`provider-bedrock`](#provider-bedrock), [`provider-vertex`](#provider-vertex)
 
 ## Shared runtime boundaries
 
@@ -24,7 +24,7 @@ Reference for the 24 plugins in `mare-plugins`: manifest metadata, slash command
 
 ### Core capability and runtime boundaries
 
-All 24 manifests omit `platforms`, allowing Mare to load them on Linux, macOS, and Windows. Several runtime boundaries apply across plugins:
+All 25 manifests omit `platforms`, allowing Mare to load them on Linux, macOS, and Windows. Several runtime boundaries apply across plugins:
 
 - `secrets`: Secret projection applies across calls routed through the projecting `llm` service as well as projecting accessors returned by `llm:provider(name)`. `/secrets stored` uses `llm:auth_keys()` (RPC `llm.list_auth_keys`).
 - `hooks`: `Stop` runs on `agent/turn-stopping` (`turn_id` and `cancel`) and forwards continuation `{ message, source }`. `PostToolUse` (`result_pipeline`) and `UserPromptSubmit` (`input_admission`) warn and skip if the host lacks those capabilities; `SessionEnd` subscribes to `session/closed`.
@@ -466,6 +466,22 @@ Discovers other running local Mare sessions and sends messages or queries status
   - `peer_status`: required `to` (`string`, peer name or unique `plugins.session.name`); optional `pid` and `started_at_ms` (paired), `wait_idle` (`boolean`, wait for an idle transition instead of only querying status), `current_or_next` (`boolean`, default `true` when `wait_idle = true` to return immediately if already idle; set `false` to wait strictly for the next idle/exit transition), `timeout_ms` (`0..3600000`).
 - **Command**: `/peers [name|pid]` (matches peer names, unique `plugins.session.name`, or PID; prompts to disambiguate multiple matches)
 - **Notes**: Sending requires receiver confirmation unless handled by a plugin on the receiver. Delivery receipts confirm enqueue/receipt, not agent turn completion.
+
+### `provider-bedrock`
+
+Registers the `bedrock` LLM provider: Claude on Amazon Bedrock through its Anthropic Messages API (`<base_url>/v1/messages`) and the core `anthropic-messages` wire. See [plugins/provider-bedrock/README.md](../plugins/provider-bedrock/README.md).
+
+- **Category**: `integration` (`requires = ">=1.3.0"`: the endpoint `sign` hook)
+- **Injects**: `llm`
+- **Provider**: `bedrock` (models `global.anthropic.claude-{opus,sonnet,haiku}-5-5`, default sonnet; `mare login bedrock` stores a Bedrock API key)
+- **Authentication**: `credential_cmd` (SigV4) > Bedrock API key (`api_key`, `auth.json`, `AWS_BEARER_TOKEN_BEDROCK`; bearer, no SigV4 headers) > `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN` (SigV4) > `aws configure export-credentials --format process` (SigV4). SigV4 signs `host`, `x-amz-date`, `x-amz-content-sha256` and `x-amz-security-token` over the exact body sent, on every retry; a credential failure fails the request before anything is sent, and a `403` drops exported credentials.
+- **Options**:
+  - `region` (`string | nil`, default `AWS_REGION`, then `AWS_DEFAULT_REGION`): required; set here, it also marks Bedrock as configured for the AWS CLI default chain.
+  - `base_url` (`string | nil`, default `https://bedrock-runtime.<region>.amazonaws.com/anthropic`): Bedrock Mantle, VPC/FIPS endpoints or a proxy.
+  - `credential_cmd` (`string[] | nil`): command printing credential_process JSON; forces SigV4.
+  - `auth` (`"bearer" | "x-api-key"`, default `"bearer"`): header for an API key.
+- **Provider config**: `mare.provider("bedrock", { fine_grained_tool_streaming = false })` drops the fine-grained tool streaming beta header, as for `anthropic`.
+- **Hooks**: `kernel/doctor` (region, endpoint and credential source, never the secret).
 
 ### `provider-vertex`
 
