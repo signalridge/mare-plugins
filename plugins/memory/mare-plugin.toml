@@ -1,0 +1,12 @@
+name = "memory"
+version = "1.1.4"
+description = "Agent-managed notes kept outside the repository, indexed into later sessions' prompts."
+category = "agent"
+requires = ">=1.1.2"
+keywords = ["memory", "notes", "context"]
+license = "MIT"
+
+[provides]
+tools = ["memory", "memory_list"]
+commands = ["/memories"]
+hooks = ["session/changed"]

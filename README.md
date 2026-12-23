@@ -38,7 +38,7 @@ mare.plugins.add {
 }
 ```
 
-Or install all 21 plugins and 37 themes together:
+Or install all 22 plugins and 37 themes together:
 
 ```lua
 mare.plugins.add {
@@ -50,7 +50,7 @@ Run `mare plugin sync` from your shell, or `/reload` inside Mare. Check loaded p
 
 ## Plugins
 
-All 21 plugins omit `platforms` and can load on Linux, macOS, and Windows. See [docs/plugins.md](docs/plugins.md) for full options, Lua service contracts, capability requirements, and runtime boundaries.
+All 22 plugins omit `platforms` and can load on Linux, macOS, and Windows. See [docs/plugins.md](docs/plugins.md) for full options, Lua service contracts, capability requirements, and runtime boundaries.
 
 | Plugin | Entry point | What it does |
 | --- | --- | --- |
@@ -59,6 +59,7 @@ All 21 plugins omit `platforms` and can load on Linux, macOS, and Windows. See [
 | [`codemode`](plugins/codemode/README.md) | `/codemode`, `codemode`, `codemode_wait` | Bounded Lua script cells for composing tool calls and filtering output. |
 | [`goal`](plugins/goal/README.md) | `/goal`, `get_goal`, `create_goal`, `update_goal` | Persistent session goals with idle continuation, budgets, and completion audits. |
 | [`hooks`](plugins/hooks/README.md) | `/hooks` | Sync and bounded async Claude Code and Codex command hooks across 9 events plus `notify`. |
+| [`memory`](plugins/memory/README.md) | `/memories`, `memory`, `memory_list` | Agent-managed project and user notes outside the repository, indexed into later sessions' prompts. |
 | [`mermaid`](plugins/mermaid/README.md) | `/mermaid`, `mermaid` | Automatic Markdown `mermaid`/`mmd` fence rendering and interactive diagram viewer. |
 | [`peers`](plugins/peers/README.md) | `/peers`, `peer_list`, `peer_send`, `peer_status` | Local session discovery and confirmed cross-session messaging. |
 | [`plan-mode`](plugins/plan-mode/README.md) | `/plan`, `exit_plan_mode` | Session planning mode with an enforcing local-write gate, scoped effort, and plan review. |

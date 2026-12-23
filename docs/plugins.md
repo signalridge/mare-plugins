@@ -1,9 +1,9 @@
 # Plugins reference
 
-Reference for the 21 plugins in `mare-plugins`: manifest metadata, slash commands, tools and required parameters, Lua service methods, configuration options, and core capability dependencies.
+Reference for the 22 plugins in `mare-plugins`: manifest metadata, slash commands, tools and required parameters, Lua service methods, configuration options, and core capability dependencies.
 
 - [Workflow & planning](#workflow--planning): [`goal`](#goal), [`plan-mode`](#plan-mode), [`schedule`](#schedule), [`team`](#team), [`todo`](#todo), [`workflow`](#workflow)
-- [Sessions & context](#sessions--context): [`btw`](#btw), [`presets`](#presets), [`session-search`](#session-search), [`session-title`](#session-title), [`time-context`](#time-context), [`usage-stats`](#usage-stats)
+- [Sessions & context](#sessions--context): [`btw`](#btw), [`memory`](#memory), [`presets`](#presets), [`session-search`](#session-search), [`session-title`](#session-title), [`time-context`](#time-context), [`usage-stats`](#usage-stats)
 - [Safety & secrets](#safety--secrets): [`secrets`](#secrets)
 - [Execution & search](#execution--search): [`codemode`](#codemode), [`terminals`](#terminals), [`tool-spill`](#tool-spill), [`toolbelt`](#toolbelt)
 - [Integrations & diagnostics](#integrations--diagnostics): [`ask_user_question`](#ask_user_question), [`hooks`](#hooks), [`mermaid`](#mermaid), [`peers`](#peers)
@@ -24,7 +24,7 @@ Reference for the 21 plugins in `mare-plugins`: manifest metadata, slash command
 
 ### Core capability and runtime boundaries
 
-All 21 manifests omit `platforms`, allowing Mare to load them on Linux, macOS, and Windows. Several runtime boundaries apply across plugins:
+All 22 manifests omit `platforms`, allowing Mare to load them on Linux, macOS, and Windows. Several runtime boundaries apply across plugins:
 
 - `secrets`: Secret projection applies across calls routed through the projecting `llm` service as well as projecting accessors returned by `llm:provider(name)`. `/secrets stored` uses `llm:auth_keys()` (RPC `llm.list_auth_keys`).
 - `hooks`: `Stop` runs on `agent/turn-stopping` (`turn_id` and `cancel`) and forwards continuation `{ message, source }`. `PostToolUse` (`result_pipeline`) and `UserPromptSubmit` (`input_admission`) warn and skip if the host lacks those capabilities; `SessionEnd` subscribes to `session/closed`.
@@ -188,6 +188,20 @@ Complementary controls, parked status indicators, activity state, and transcript
   - `max_turns` (`integer`, default `50`, `1..1000`)
   - `max_output_bytes` (`integer`, default `8192`, `256..1048576`)
   - `max_transcript_bytes` (`integer`, default `65536`, `256..4194304`)
+
+### `memory`
+
+Agent-managed notes kept outside the repository in private `mare.state` namespaces and listed in each new session's system prompt as reference data, not instructions. See [plugins/memory/README.md](../plugins/memory/README.md).
+
+- **Category**: `agent`
+- **Injects**: `tools`, `context`, `commands`, `ui`, `task`
+- **Tools**:
+  - `memory` (`side_effect = "write"`, disabled when `mare.mode == "child"`): required `action` (`"add" | "forget"`). `add` requires `text` (one line, <= 300 characters) and takes optional `scope` (`"project"` default or `"user"`); credential-shaped text is stored redacted (`redacted: true`), and identical text returns the existing note (`duplicate: true`). `forget` requires `id` and returns the deleted note. Each call renders a one-line transcript notice.
+  - `memory_list` (`side_effect = "read"`): optional `scope` (`"project" | "user" | "all"`, default `"all"`); returns every note (`id`, `scope`, `text`, `created_at`), newest first.
+- **Command**: `/memories [forget <id>]` (picker grouped by scope with a confirmation before forgetting; plain-text list without an interactive UI)
+- **Prompt section**: `memory_notes` (tag `memory`, order `1600`), project notes then user notes, newest first, within 6000 bytes; omitted notes are counted. Read at plugin start and on `session/changed`, so mid-session writes apply from the next session.
+- **Storage**: `memory.user` and `memory.p.<sha256 prefix of the git worktree root>`; at most 200 notes per scope (no eviction); writes re-read and publish with `compare_exchange`; a store that does not decode is reported and never overwritten.
+- **Options**: none.
 
 ### `presets`
 

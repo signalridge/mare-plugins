@@ -411,7 +411,7 @@ class ManifestCheckerTests(unittest.TestCase):
             extra_files,
         )
         plugin_manifests = sorted(REPO_ROOT.glob("plugins/*/mare-plugin.toml"))
-        self.assertEqual(len(plugin_manifests), 21)
+        self.assertEqual(len(plugin_manifests), 22)
 
     def test_plugins_require_readme_and_matching_news_section(self):
         beta = self.root / "plugins" / "beta"
