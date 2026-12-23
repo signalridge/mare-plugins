@@ -38,7 +38,7 @@ mare.plugins.add {
 }
 ```
 
-或者一次性启用全部 21 个插件与 37 套主题：
+或者一次性启用全部 22 个插件与 37 套主题：
 
 ```lua
 mare.plugins.add {
@@ -50,7 +50,7 @@ mare.plugins.add {
 
 ## 插件一览
 
-全部 21 个插件清单均省略 `platforms`，可在 Linux、macOS 与 Windows 上加载。完整参数、Lua 服务契约、能力依赖与运行时边界见 [docs/plugins.md](docs/plugins.md)（英文）。
+全部 22 个插件清单均省略 `platforms`，可在 Linux、macOS 与 Windows 上加载。完整参数、Lua 服务契约、能力依赖与运行时边界见 [docs/plugins.md](docs/plugins.md)（英文）。
 
 | 插件 | 入口 | 说明 |
 | --- | --- | --- |
@@ -59,6 +59,7 @@ mare.plugins.add {
 | [`codemode`](plugins/codemode/README.md) | `/codemode`、`codemode`、`codemode_wait` | 受限 Lua 脚本单元格，用于组合工具调用并过滤中间输出。 |
 | [`goal`](plugins/goal/README.md) | `/goal`、`get_goal`、`create_goal`、`update_goal` | 持久化会话目标，支持空闲续跑、预算上限与完成审计。 |
 | [`hooks`](plugins/hooks/README.md) | `/hooks` | 同步与受限异步 Claude Code / Codex 命令钩子，覆盖 9 个事件及 `notify`。 |
+| [`memory`](plugins/memory/README.md) | `/memories`、`memory`、`memory_list` | 由模型维护的项目级与用户级笔记，存放在仓库之外，并在之后的会话中以索引形式注入提示。 |
 | [`mermaid`](plugins/mermaid/README.md) | `/mermaid`、`mermaid` | 自动渲染 `mermaid`/`mmd` 代码块并提供交互式图表查看器。 |
 | [`peers`](plugins/peers/README.md) | `/peers`、`peer_list`、`peer_send`、`peer_status` | 发现本机运行中的其他 Mare 会话并进行受确认的消息通信。 |
 | [`plan-mode`](plugins/plan-mode/README.md) | `/plan`、`exit_plan_mode` | 会话级规划模式，默认拦截本地写入、支持独立推理强度与计划审查。 |
