@@ -1,12 +1,12 @@
 # Plugins reference
 
-Reference for the 23 plugins in `mare-plugins`: manifest metadata, slash commands, tools and required parameters, Lua service methods, configuration options, and core capability dependencies.
+Reference for the 24 plugins in `mare-plugins`: manifest metadata, slash commands, tools and required parameters, Lua service methods, configuration options, and core capability dependencies.
 
 - [Workflow & planning](#workflow--planning): [`goal`](#goal), [`plan-mode`](#plan-mode), [`schedule`](#schedule), [`team`](#team), [`todo`](#todo), [`workflow`](#workflow)
 - [Sessions & context](#sessions--context): [`btw`](#btw), [`memory`](#memory), [`presets`](#presets), [`session-search`](#session-search), [`session-title`](#session-title), [`time-context`](#time-context), [`usage-stats`](#usage-stats)
 - [Safety & secrets](#safety--secrets): [`secrets`](#secrets)
 - [Execution & search](#execution--search): [`codemode`](#codemode), [`terminals`](#terminals), [`tool-spill`](#tool-spill), [`toolbelt`](#toolbelt)
-- [Integrations & diagnostics](#integrations--diagnostics): [`ask_user_question`](#ask_user_question), [`hooks`](#hooks), [`mermaid`](#mermaid), [`otel`](#otel), [`peers`](#peers)
+- [Integrations & diagnostics](#integrations--diagnostics): [`ask_user_question`](#ask_user_question), [`hooks`](#hooks), [`mermaid`](#mermaid), [`otel`](#otel), [`peers`](#peers), [`provider-vertex`](#provider-vertex)
 
 ## Shared runtime boundaries
 
@@ -24,7 +24,7 @@ Reference for the 23 plugins in `mare-plugins`: manifest metadata, slash command
 
 ### Core capability and runtime boundaries
 
-All 23 manifests omit `platforms`, allowing Mare to load them on Linux, macOS, and Windows. Several runtime boundaries apply across plugins:
+All 24 manifests omit `platforms`, allowing Mare to load them on Linux, macOS, and Windows. Several runtime boundaries apply across plugins:
 
 - `secrets`: Secret projection applies across calls routed through the projecting `llm` service as well as projecting accessors returned by `llm:provider(name)`. `/secrets stored` uses `llm:auth_keys()` (RPC `llm.list_auth_keys`).
 - `hooks`: `Stop` runs on `agent/turn-stopping` (`turn_id` and `cancel`) and forwards continuation `{ message, source }`. `PostToolUse` (`result_pipeline`) and `UserPromptSubmit` (`input_admission`) warn and skip if the host lacks those capabilities; `SessionEnd` subscribes to `session/closed`.
@@ -466,3 +466,17 @@ Discovers other running local Mare sessions and sends messages or queries status
   - `peer_status`: required `to` (`string`, peer name or unique `plugins.session.name`); optional `pid` and `started_at_ms` (paired), `wait_idle` (`boolean`, wait for an idle transition instead of only querying status), `current_or_next` (`boolean`, default `true` when `wait_idle = true` to return immediately if already idle; set `false` to wait strictly for the next idle/exit transition), `timeout_ms` (`0..3600000`).
 - **Command**: `/peers [name|pid]` (matches peer names, unique `plugins.session.name`, or PID; prompts to disambiguate multiple matches)
 - **Notes**: Sending requires receiver confirmation unless handled by a plugin on the receiver. Delivery receipts confirm enqueue/receipt, not agent turn completion.
+
+### `provider-vertex`
+
+Registers the `vertex` model provider for Google Vertex AI. `claude-*` models take the `anthropic` route (core `anthropic-messages` wire, `v1` `publishers/anthropic/models/<id>:streamRawPredict`, body without `model` and with `anthropic_version = "vertex-2023-10-16"`). Every other model takes the `google` route (core `google-generate` wire, `v1beta1` `publishers/google/models/<id>:streamGenerateContent?alt=sse`). Both send `Authorization: Bearer <access token>`. See [plugins/provider-vertex/README.md](../plugins/provider-vertex/README.md).
+
+- **Category**: `integration`
+- **Injects**: `llm` (hooks `provider/request`, `kernel/doctor`)
+- **Token**: the user's `mare.provider("vertex", { api_key = … })` (literal, environment variable or `{ cmd = … }` helper) when set. Otherwise `gcloud auth application-default print-access-token`, run one at a time, cached in memory for 50 minutes, and run again with one resend after a `401`. When there is no token, the request is not sent and the error leaves out the command's output.
+- **Options**:
+  - `project` (`string | nil`, default `GOOGLE_CLOUD_PROJECT`, then `GCLOUD_PROJECT`): required. A resolved project marks the provider as configured, so it can supply the fallback default model (`vertex/gemini-4-argon`).
+  - `location` (`string | nil`, default `GOOGLE_CLOUD_LOCATION`, then `"global"`): `global` → `aiplatform.googleapis.com`, `us` / `eu` → `aiplatform.<l>.rep.googleapis.com`, other locations → `<l>-aiplatform.googleapis.com`. Project and location may contain only ASCII letters, digits and hyphens.
+  - `base_url` (`string | nil`): replaces `https://<host>`. The API path is still added.
+  - `model_routes` (`map`, default `{ ["claude-*"] = "anthropic" }`).
+- **Requirements**: core `provider-anthropic` and `provider-google` (their wires). The default token source needs the `gcloud` CLI.
