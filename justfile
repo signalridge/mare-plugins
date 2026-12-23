@@ -62,6 +62,7 @@ test:
     ./tests/run-e2e-step.sh ./tests/e2e-time-context.sh
     ./tests/run-e2e-step.sh python3 tests/e2e-peers.py
     ./tests/run-e2e-step.sh ./tests/e2e-mermaid.sh
+    ./tests/run-e2e-step.sh ./tests/e2e-otel.sh
     ./tests/run-e2e-step.sh ./tests/e2e-presets.sh
     ./tests/run-e2e-step.sh ./tests/e2e-presets-activation.sh
     ./tests/run-e2e-step.sh ./tests/e2e-btw.sh

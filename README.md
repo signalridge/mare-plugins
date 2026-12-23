@@ -38,7 +38,7 @@ mare.plugins.add {
 }
 ```
 
-Or install all 22 plugins and 37 themes together:
+Or install all 23 plugins and 37 themes together:
 
 ```lua
 mare.plugins.add {
@@ -50,7 +50,7 @@ Run `mare plugin sync` from your shell, or `/reload` inside Mare. Check loaded p
 
 ## Plugins
 
-All 22 plugins omit `platforms` and can load on Linux, macOS, and Windows. See [docs/plugins.md](docs/plugins.md) for full options, Lua service contracts, capability requirements, and runtime boundaries.
+All 23 plugins omit `platforms` and can load on Linux, macOS, and Windows. See [docs/plugins.md](docs/plugins.md) for full options, Lua service contracts, capability requirements, and runtime boundaries.
 
 | Plugin | Entry point | What it does |
 | --- | --- | --- |
@@ -61,6 +61,7 @@ All 22 plugins omit `platforms` and can load on Linux, macOS, and Windows. See [
 | [`hooks`](plugins/hooks/README.md) | `/hooks` | Sync and bounded async Claude Code and Codex command hooks across 9 events plus `notify`. |
 | [`memory`](plugins/memory/README.md) | `/memories`, `memory`, `memory_list` | Agent-managed project and user notes outside the repository, indexed into later sessions' prompts. |
 | [`mermaid`](plugins/mermaid/README.md) | `/mermaid`, `mermaid` | Automatic Markdown `mermaid`/`mmd` fence rendering and interactive diagram viewer. |
+| [`otel`](plugins/otel/README.md) | `turn/*`, `step/*`, `item/*`, `llm/usage` | Opt-in OTLP/HTTP JSON export of turn, step and tool call spans plus token and cost metrics. |
 | [`peers`](plugins/peers/README.md) | `/peers`, `peer_list`, `peer_send`, `peer_status` | Local session discovery and confirmed cross-session messaging. |
 | [`plan-mode`](plugins/plan-mode/README.md) | `/plan`, `exit_plan_mode` | Session planning mode with an enforcing local-write gate, scoped effort, and plan review. |
 | [`presets`](plugins/presets/README.md) | `/preset`, `presets` service | Named model, prompt, and tool-filter presets registered as session subagent types. |

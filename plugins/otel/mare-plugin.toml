@@ -1,0 +1,19 @@
+name = "otel"
+version = "1.1.4"
+description = "Opt-in OpenTelemetry (OTLP/HTTP JSON) export of turns, tool calls and token usage."
+category = "integration"
+requires = ">=1.1.2"
+keywords = ["opentelemetry", "otlp", "tracing", "metrics", "observability"]
+license = "MIT"
+
+[provides]
+hooks = [
+    "turn/started",
+    "turn/completed",
+    "step/started",
+    "step/completed",
+    "item/started",
+    "item/completed",
+    "llm/usage",
+    "app/shutdown",
+]

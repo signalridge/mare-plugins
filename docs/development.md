@@ -7,7 +7,7 @@ This page covers the repository layout, `mare-plugin.toml` manifest rules, servi
 - `mare-plugin.toml`: root repository manifest (`name = "signalridge/mare-plugins"`, `version = "1.0.0"`).
 - `plugins.toml`: catalog migration table (`[renamed]` and `[deprecated]`) consumed by Mare's plugin manager on startup.
 - `NEWS.md`: repository release summary; each plugin also provides `plugins/<name>/NEWS.md` with a matching `## <version>` section surfaced by Mare's `/news` command.
-- `plugins/<name>/`: 22 plugin directories containing `mare-plugin.toml`, `init.lua`, `README.md`, `NEWS.md`, optional `lua/<mod>/...` modules, optional `types.lua`, and optional co-located Web Panel sources/assets (`web/`, `dist/`, `web-build.json`).
+- `plugins/<name>/`: 23 plugin directories containing `mare-plugin.toml`, `init.lua`, `README.md`, `NEWS.md`, optional `lua/<mod>/...` modules, optional `types.lua`, and optional co-located Web Panel sources/assets (`web/`, `dist/`, `web-build.json`).
 - `packages/panel-sdk/`: lightweight workspace SDK (`@mare-web/panel-sdk`) implementing Mare's `mare.panel/1` iframe bridge, theme tokens, and shared panel UI helpers (`scripts/build_web_panels.mjs` builds and verifies plugin `dist/` bundles and `web-build.json`).
 - `themes/`: 37 Lua flavor files and `themes/syntax/*.tmTheme`.
 - `tests/`: manifest validators, `service-contracts.lua`, `mare.test` unit specs (`tests/specs/`), and Python/Bash E2E scripts.
@@ -18,7 +18,7 @@ Every plugin directory under `plugins/` must have a `mare-plugin.toml` file (and
 
 - **Required root fields**:
   - `name`: non-empty string matching the directory name (`plugins/<name>`) and containing no `.`.
-  - `version`: non-empty version string matching `.release-please-manifest.json["."]` (updated in lockstep by Release Please across the root manifest and all 22 plugins).
+  - `version`: non-empty version string matching `.release-please-manifest.json["."]` (updated in lockstep by Release Please across the root manifest and all 23 plugins).
   - `requires`: valid semver requirement string placed at the root table rather than inside `[recommended]`, `[deps]`, or `[provides]`.
   - `description`: non-empty string (for plugin manifests).
   - `category`: one of `agent`, `coding`, `lang`, `tools`, `integration`, `ui`.
@@ -86,6 +86,6 @@ What `just test` runs and requires:
 
 - Runs `manifests.py`, `test_manifests.py`, `service-contracts.lua`, `run-specs.sh`, and the E2E scripts listed in `justfile` (including `e2e-workflow.sh` and `e2e-team.sh`), isolating `MARE_HOME` per test and using the local `faux` test provider.
 - **Explicit `MARE_BIN`**: several scripts fall back to `../mare/target/debug/mare`, while `tests/e2e-terminal.sh` requires `MARE_BIN` to be set.
-- **Host tool prerequisites**: Python 3.11+ (`tomllib`) for manifest checks, `jq` for `tests/e2e-terminal.sh`, Unix PTY modules (`fcntl`, `termios`) for `tests/e2e-themes.py` and `tests/mermaid-pty.py`, and `node` plus `mmdc` for `tests/mermaid-workflow.py`. While the Mermaid adapter accepts `mmdc >= 12`, `tests/mermaid-workflow.py` specifically asserts a `12.x` version string (`startswith("12.")`) and checks for `node` and `mmdc` before probing core capabilities.
+- **Host tool prerequisites**: Python 3.11+ (`tomllib`) for manifest checks, `jq` for `tests/e2e-terminal.sh` and `tests/e2e-otel.sh`, Unix PTY modules (`fcntl`, `termios`) for `tests/e2e-themes.py` and `tests/mermaid-pty.py`, and `node` plus `mmdc` for `tests/mermaid-workflow.py`. While the Mermaid adapter accepts `mmdc >= 12`, `tests/mermaid-workflow.py` specifically asserts a `12.x` version string (`startswith("12.")`) and checks for `node` and `mmdc` before probing core capabilities.
 - **Allowlisted capability skips (exit code `77`)**: the E2E steps in `justfile` run through `tests/run-e2e-step.sh`. When an allowlisted script exits `77` because the target core build lacks an optional capability or host binary, the wrapper prints `[WAIVED_SKIP] <script>: <reason> [<tracking>]` to stderr, appends that line to `MARE_E2E_SKIP_SUMMARY`, and exits `0`. `just test` prints the full `[WAIVED_SKIP]` summary at the end via `tests/run-e2e-step.sh --print-summary`. Any unlisted script exiting `77` fails the run.
 - **Standalone terminal E2E scripts**: `tests/terminal/model_e2e.py` and `tests/terminal/tui_resize_e2e.py` are not wired into `just test`; run them directly when testing interactive terminal model or resize behavior.
