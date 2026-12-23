@@ -38,7 +38,7 @@ mare.plugins.add {
 }
 ```
 
-Or install all 20 plugins and 37 themes together:
+Or install all 21 plugins and 37 themes together:
 
 ```lua
 mare.plugins.add {
@@ -50,7 +50,7 @@ Run `mare plugin sync` from your shell, or `/reload` inside Mare. Check loaded p
 
 ## Plugins
 
-All 20 plugins omit `platforms` and can load on Linux, macOS, and Windows. See [docs/plugins.md](docs/plugins.md) for full options, Lua service contracts, capability requirements, and runtime boundaries.
+All 21 plugins omit `platforms` and can load on Linux, macOS, and Windows. See [docs/plugins.md](docs/plugins.md) for full options, Lua service contracts, capability requirements, and runtime boundaries.
 
 | Plugin | Entry point | What it does |
 | --- | --- | --- |
@@ -73,6 +73,7 @@ All 20 plugins omit `platforms` and can load on Linux, macOS, and Windows. See [
 | [`todo`](plugins/todo/README.md) | `/todos`, `todo_write` | Session task checklist with diff tracking, collapsible progress widget, and `plan-mode` guard. |
 | [`tool-spill`](plugins/tool-spill/README.md) | `read_spill`, `tool/result` | Spills oversized tool outputs to local storage and returns a paginated recovery handle. |
 | [`toolbelt`](plugins/toolbelt/README.md) | `grep`, `find`, `code_search`, `doc_search` | Read-only wrappers for `rg`, `fd`, `ast-grep` (`sg`), and `rga` when installed. |
+| [`usage-stats`](plugins/usage-stats/README.md) | `/stats` | Token usage and cost across saved sessions by local day, project, and model. |
 | [`workflow`](plugins/workflow/README.md) | `/workflow`, `workflow`, `workflows` service | Deterministic Lua multi-agent workflows in a sandbox VM with live progress and `/resume`. |
 
 ## Themes

@@ -38,7 +38,7 @@ mare.plugins.add {
 }
 ```
 
-或者一次性启用全部 20 个插件与 37 套主题：
+或者一次性启用全部 21 个插件与 37 套主题：
 
 ```lua
 mare.plugins.add {
@@ -50,7 +50,7 @@ mare.plugins.add {
 
 ## 插件一览
 
-全部 20 个插件清单均省略 `platforms`，可在 Linux、macOS 与 Windows 上加载。完整参数、Lua 服务契约、能力依赖与运行时边界见 [docs/plugins.md](docs/plugins.md)（英文）。
+全部 21 个插件清单均省略 `platforms`，可在 Linux、macOS 与 Windows 上加载。完整参数、Lua 服务契约、能力依赖与运行时边界见 [docs/plugins.md](docs/plugins.md)（英文）。
 
 | 插件 | 入口 | 说明 |
 | --- | --- | --- |
@@ -73,6 +73,7 @@ mare.plugins.add {
 | [`todo`](plugins/todo/README.md) | `/todos`、`todo_write` | 会话任务清单，带变更 diff、可折叠进度面板与 `plan-mode` 互斥保护。 |
 | [`tool-spill`](plugins/tool-spill/README.md) | `read_spill`、`tool/result` | 自动保存超长工具输出并返回可分页读取的恢复句柄。 |
 | [`toolbelt`](plugins/toolbelt/README.md) | `grep`、`find`、`code_search`、`doc_search` | 封装已安装的只读搜索工具 `rg`、`fd`、`ast-grep`（`sg`）与 `rga`。 |
+| [`usage-stats`](plugins/usage-stats/README.md) | `/stats` | 按本地日期、项目与模型汇总所有已保存会话的 token 用量与成本。 |
 | [`workflow`](plugins/workflow/README.md) | `/workflow`、`workflow`、`workflows` 服务 | 沙箱 VM 内的确定性 Lua 多智能体编排，带实时进度面板与 `/resume` 历史。 |
 
 ## 主题

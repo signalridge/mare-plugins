@@ -7,7 +7,7 @@ This page covers the repository layout, `mare-plugin.toml` manifest rules, servi
 - `mare-plugin.toml`: root repository manifest (`name = "signalridge/mare-plugins"`, `version = "1.0.0"`).
 - `plugins.toml`: catalog migration table (`[renamed]` and `[deprecated]`) consumed by Mare's plugin manager on startup.
 - `NEWS.md`: repository release summary; each plugin also provides `plugins/<name>/NEWS.md` with a matching `## <version>` section surfaced by Mare's `/news` command.
-- `plugins/<name>/`: 20 plugin directories containing `mare-plugin.toml`, `init.lua`, `README.md`, `NEWS.md`, optional `lua/<mod>/...` modules, optional `types.lua`, and optional co-located Web Panel sources/assets (`web/`, `dist/`, `web-build.json`).
+- `plugins/<name>/`: 21 plugin directories containing `mare-plugin.toml`, `init.lua`, `README.md`, `NEWS.md`, optional `lua/<mod>/...` modules, optional `types.lua`, and optional co-located Web Panel sources/assets (`web/`, `dist/`, `web-build.json`).
 - `packages/panel-sdk/`: lightweight workspace SDK (`@mare-web/panel-sdk`) implementing Mare's `mare.panel/1` iframe bridge, theme tokens, and shared panel UI helpers (`scripts/build_web_panels.mjs` builds and verifies plugin `dist/` bundles and `web-build.json`).
 - `themes/`: 37 Lua flavor files and `themes/syntax/*.tmTheme`.
 - `tests/`: manifest validators, `service-contracts.lua`, `mare.test` unit specs (`tests/specs/`), and Python/Bash E2E scripts.
@@ -18,7 +18,7 @@ Every plugin directory under `plugins/` must have a `mare-plugin.toml` file (and
 
 - **Required root fields**:
   - `name`: non-empty string matching the directory name (`plugins/<name>`) and containing no `.`.
-  - `version`: non-empty version string matching `.release-please-manifest.json["."]` (updated in lockstep by Release Please across the root manifest and all 20 plugins).
+  - `version`: non-empty version string matching `.release-please-manifest.json["."]` (updated in lockstep by Release Please across the root manifest and all 21 plugins).
   - `requires`: valid semver requirement string placed at the root table rather than inside `[recommended]`, `[deps]`, or `[provides]`.
   - `description`: non-empty string (for plugin manifests).
   - `category`: one of `agent`, `coding`, `lang`, `tools`, `integration`, `ui`.
