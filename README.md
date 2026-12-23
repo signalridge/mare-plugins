@@ -38,7 +38,7 @@ mare.plugins.add {
 }
 ```
 
-Or install all 24 plugins and 37 themes together:
+Or install all 25 plugins and 37 themes together:
 
 ```lua
 mare.plugins.add {
@@ -50,12 +50,13 @@ Run `mare plugin sync` from your shell, or `/reload` inside Mare. Check loaded p
 
 ## Plugins
 
-All 24 plugins omit `platforms` and can load on Linux, macOS, and Windows. See [docs/plugins.md](docs/plugins.md) for full options, Lua service contracts, capability requirements, and runtime boundaries.
+All 25 plugins omit `platforms` and can load on Linux, macOS, and Windows. See [docs/plugins.md](docs/plugins.md) for full options, Lua service contracts, capability requirements, and runtime boundaries.
 
 | Plugin | Entry point | What it does |
 | --- | --- | --- |
 | [`ask_user_question`](plugins/ask_user_question/README.md) | `ask_user_question` | Structured multi-choice user prompts with previews, recommendations, and free text. |
 | [`btw`](plugins/btw/README.md) | `btw` service, `btw.*` actions | Side-conversation widget, status segment, and transcript viewer over core `conversations`. |
+| [`budget`](plugins/budget/README.md) | `agent/step-ready`, `tool/before` | Run and session cost and token caps that stop unattended runs and their subagents. |
 | [`codemode`](plugins/codemode/README.md) | `/codemode`, `codemode`, `codemode_wait` | Bounded Lua script cells for composing tool calls and filtering output. |
 | [`goal`](plugins/goal/README.md) | `/goal`, `get_goal`, `create_goal`, `update_goal` | Persistent session goals with idle continuation, budgets, and completion audits. |
 | [`hooks`](plugins/hooks/README.md) | `/hooks` | Sync and bounded async Claude Code and Codex command hooks across 9 events plus `notify`. |

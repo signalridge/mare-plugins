@@ -1,10 +1,10 @@
 # Plugins reference
 
-Reference for the 24 plugins in `mare-plugins`: manifest metadata, slash commands, tools and required parameters, Lua service methods, configuration options, and core capability dependencies.
+Reference for the 25 plugins in `mare-plugins`: manifest metadata, slash commands, tools and required parameters, Lua service methods, configuration options, and core capability dependencies.
 
 - [Workflow & planning](#workflow--planning): [`goal`](#goal), [`plan-mode`](#plan-mode), [`schedule`](#schedule), [`team`](#team), [`todo`](#todo), [`workflow`](#workflow)
 - [Sessions & context](#sessions--context): [`btw`](#btw), [`memory`](#memory), [`presets`](#presets), [`session-search`](#session-search), [`session-title`](#session-title), [`time-context`](#time-context), [`usage-stats`](#usage-stats)
-- [Safety & secrets](#safety--secrets): [`secrets`](#secrets)
+- [Safety & secrets](#safety--secrets): [`budget`](#budget), [`secrets`](#secrets)
 - [Execution & search](#execution--search): [`codemode`](#codemode), [`terminals`](#terminals), [`tool-spill`](#tool-spill), [`toolbelt`](#toolbelt)
 - [Integrations & diagnostics](#integrations--diagnostics): [`ask_user_question`](#ask_user_question), [`hooks`](#hooks), [`mermaid`](#mermaid), [`otel`](#otel), [`peers`](#peers), [`provider-vertex`](#provider-vertex)
 
@@ -14,6 +14,7 @@ Reference for the 24 plugins in `mare-plugins`: manifest metadata, slash command
 
 - **Lua-only vs. Web Panel RPC contracts (`expose = "lua"` vs. `expose = "both"`)**: Add-on service contracts (`btw`, `codemode`, `goals`, `plan_mode`, `presets`, `schedule`, `secrets`, `session_title`, `team`, `terminals`, `todo`, `workflows`) default to `expose = "lua"`, while the read-only snapshot/query and bounded primary interactive methods used by official Web Panels (`todo.snapshot`, `workflows.{tool_name,snapshot,inspect}`, `terminals.{list,snapshot,inspect,signal}`, `team.{list,snapshot,release_lease}`, and `schedule.{list,list_durable,view,history,delivery_limits,control,snapshot,toggle_durable}`) use `expose = "both"` (`access = "peer"` for read queries, `access = "primary"` for interactive actions). `scope = "host"` controls lifetime and ownership rather than RPC access; Lua-only methods such as `goals.pause` remain rejected over RPC (`method_not_found` / not exported).
 - **Optional dependency following**: Plugins dynamically follow optional services when loaded and degrade when absent:
+  - `budget` follows optional `session` (subagent spend records) and `subagent` (cancelling running children).
   - `goal` and `schedule` follow optional `plan_mode`.
   - `plan-mode` follows optional `usage` (omits the context-usage label in the review dialog when absent), `workflows` (reads the active registered workflow tool name for the plan-mode gate), and `options` (fallback lookup for `plugins.workflow.tool_name` when `workflows` is absent).
   - `codemode` follows optional `context` and `commands`.
@@ -24,7 +25,7 @@ Reference for the 24 plugins in `mare-plugins`: manifest metadata, slash command
 
 ### Core capability and runtime boundaries
 
-All 24 manifests omit `platforms`, allowing Mare to load them on Linux, macOS, and Windows. Several runtime boundaries apply across plugins:
+All 25 manifests omit `platforms`, allowing Mare to load them on Linux, macOS, and Windows. Several runtime boundaries apply across plugins:
 
 - `secrets`: Secret projection applies across calls routed through the projecting `llm` service as well as projecting accessors returned by `llm:provider(name)`. `/secrets stored` uses `llm:auth_keys()` (RPC `llm.list_auth_keys`).
 - `hooks`: `Stop` runs on `agent/turn-stopping` (`turn_id` and `cancel`) and forwards continuation `{ message, source }`. `PostToolUse` (`result_pipeline`) and `UserPromptSubmit` (`input_admission`) warn and skip if the host lacks those capabilities; `SessionEnd` subscribes to `session/closed`.
@@ -278,6 +279,21 @@ Token usage and cost across every saved session by local day, project, and model
 ---
 
 ## Safety & secrets
+
+### `budget`
+
+Run and session spend caps for unattended runs. See [plugins/budget/README.md](../plugins/budget/README.md).
+
+- **Category**: `agent`
+- **Injects**: `usage`, `policy` (follows optional `session` and `subagent`)
+- **Options** (all `apply = "live"`, default `nil` = off; a step is refused once `spent >= cap`):
+  - `max_run_cost_usd` (`number | nil`, min `0`): cost of this run (one turn), including subagents that finished during it.
+  - `max_run_tokens` (`integer | nil`, min `1`): tokens of this run (input + output + cache reads + cache writes).
+  - `max_session_cost_usd` (`number | nil`, min `0`): the `usage` totals of the session plus its finished subagents.
+  - `max_session_tokens` (`integer | nil`, min `1`): the same in tokens.
+- **Enforcement**: an `agent/step-ready` voter refuses the next model step with `budget cap reached: …`; a `tool/before` voter refuses `subagent` and `subagent_resume`; running subagents are cancelled on a refused step, on `subagent/completed` past a cap, and on `subagent/started` past a cap.
+- **Persistence**: finished subagents' spend is saved as `budget/child-v1` session records and recounted on `session/loaded`; the session's own spend comes from the `usage` service.
+- **Core boundary**: on a core whose policy fold keeps a deny's `kind` (detected once through the package's own `budget/kind-probe` decision point), the step deny carries `kind = "limit"` and a headless run exits `4` with `reason = "limit"`; Mare 1.2.2 counts that field as an invalid vote, so there the deny omits it and the run exits `1`.
 
 ### `secrets`
 

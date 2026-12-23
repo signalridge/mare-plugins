@@ -38,7 +38,7 @@ mare.plugins.add {
 }
 ```
 
-或者一次性启用全部 24 个插件与 37 套主题：
+或者一次性启用全部 25 个插件与 37 套主题：
 
 ```lua
 mare.plugins.add {
@@ -50,12 +50,13 @@ mare.plugins.add {
 
 ## 插件一览
 
-全部 24 个插件清单均省略 `platforms`，可在 Linux、macOS 与 Windows 上加载。完整参数、Lua 服务契约、能力依赖与运行时边界见 [docs/plugins.md](docs/plugins.md)（英文）。
+全部 25 个插件清单均省略 `platforms`，可在 Linux、macOS 与 Windows 上加载。完整参数、Lua 服务契约、能力依赖与运行时边界见 [docs/plugins.md](docs/plugins.md)（英文）。
 
 | 插件 | 入口 | 说明 |
 | --- | --- | --- |
 | [`ask_user_question`](plugins/ask_user_question/README.md) | `ask_user_question` | 结构化多选提问，支持推荐项、预览对比、自由输入与跳过。 |
 | [`btw`](plugins/btw/README.md) | `btw` 服务、`btw.*` 动作 | 基于核心 `conversations` 的侧边对话状态条、状态栏段与记录查看器。 |
+| [`budget`](plugins/budget/README.md) | `agent/step-ready`、`tool/before` | 按运行与会话设置花费和 token 上限，到达上限后停止无人值守运行及其子智能体。 |
 | [`codemode`](plugins/codemode/README.md) | `/codemode`、`codemode`、`codemode_wait` | 受限 Lua 脚本单元格，用于组合工具调用并过滤中间输出。 |
 | [`goal`](plugins/goal/README.md) | `/goal`、`get_goal`、`create_goal`、`update_goal` | 持久化会话目标，支持空闲续跑、预算上限与完成审计。 |
 | [`hooks`](plugins/hooks/README.md) | `/hooks` | 同步与受限异步 Claude Code / Codex 命令钩子，覆盖 9 个事件及 `notify`。 |

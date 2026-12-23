@@ -66,6 +66,7 @@ test:
     ./tests/run-e2e-step.sh ./tests/e2e-presets.sh
     ./tests/run-e2e-step.sh ./tests/e2e-presets-activation.sh
     ./tests/run-e2e-step.sh ./tests/e2e-btw.sh
+    ./tests/run-e2e-step.sh ./tests/e2e-budget.sh
     ./tests/run-e2e-step.sh ./tests/e2e-goal.sh
     ./tests/run-e2e-step.sh ./tests/e2e-memory.sh
     ./tests/run-e2e-step.sh ./tests/e2e-secrets.sh
