@@ -6,6 +6,5 @@
   "plugins/team/lua/team/store.lua": 999,
   "plugins/terminals/init.lua": 827,
   "plugins/toolbelt/lua/toolbelt/common.lua": 821,
-  "plugins/workflow/lua/workflow/engine.lua": 1940,
   "plugins/workflow/lua/workflow/summary.lua": 979
 }
