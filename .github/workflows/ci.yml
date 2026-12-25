@@ -156,6 +156,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The file-size ratchet compares its baseline with the one at the merge-base with origin/main.
+          fetch-depth: 0
 
       - name: Load pinned CI tool versions
         if: needs.changes.outputs.code == 'true'
@@ -263,6 +266,12 @@ jobs:
           python3 scripts/lua_api_rules.py
           python3 scripts/lua_typecheck.py --self-test
           python3 tests/test_lua_typecheck.py
+
+      - name: Check the file-size ratchet
+        if: needs.changes.outputs.code == 'true'
+        run: |
+          python3 scripts/check_file_size.py --self-test
+          python3 scripts/check_file_size.py
 
       - name: Check relative Markdown links
         run: |
