@@ -14,6 +14,10 @@
 - The root `mare-plugin.toml` and each `plugins/<name>/mare-plugin.toml` must declare `name`, `version` (matching `.release-please-manifest.json["."]`), `requires` (`>=1.1.0`), `description`, and `category`.
 - Plugin directory names must match their manifest `name` (without `.`).
 
+## One file, one job
+
+Put new code in the module it belongs to, or add a focused module. A Lua file over about 800 lines needs a stated reason, or a split. A split does not change behavior; specs change only where they must, such as adding a new module to a spec's `package.preload` list. `scripts/check_file_size.py` (run by `just lint` and the CI verify job, ported from Mare core) records the files already over the limit in `scripts/file_size_baseline.json` and only lets that list shrink: a listed file may not grow, no other file may cross the limit, and the change that shrinks or splits a listed file runs `python3 scripts/check_file_size.py --update` to lower or remove its entry. The baseline is compared with the one at the merge-base with `origin/main`, so a branch cannot raise or add entries, including by renaming a listed file. Not counted, as in core: any directory named `tests` or ending in `_tests`, `*_spec.lua` and `*.gen.lua` files, and the LuaLS declarations under `types/`.
+
 ## Verification Before Opening a PR
 
 Run these checks locally from the repository root:

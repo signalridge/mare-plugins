@@ -10,6 +10,8 @@ lint:
     python3 scripts/lua_typecheck.py --self-test
     python3 tests/test_lua_typecheck.py
     python3 scripts/lua_typecheck.py
+    python3 scripts/check_file_size.py --self-test
+    python3 scripts/check_file_size.py
     python3 scripts/verify_panel_sdk.py --self-test
     python3 scripts/verify_panel_sdk.py
     bun run verify:panels

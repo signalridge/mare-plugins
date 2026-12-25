@@ -1,0 +1,10 @@
+{
+  "plugins/goal/lua/goal/runtime.lua": 821,
+  "plugins/hooks/lua/hooks/runtime.lua": 911,
+  "plugins/mermaid/lua/mermaid/runtime.lua": 809,
+  "plugins/team/lua/team/board.lua": 929,
+  "plugins/team/lua/team/store.lua": 999,
+  "plugins/terminals/init.lua": 827,
+  "plugins/toolbelt/lua/toolbelt/common.lua": 821,
+  "plugins/workflow/lua/workflow/summary.lua": 979
+}
