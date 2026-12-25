@@ -2,6 +2,21 @@
 
 All notable changes to mare-plugins will be documented in this file.
 
+## [1.2.0](https://github.com/signalridge/mare-plugins/compare/v1.1.4...v1.2.0) (2026-12-25)
+
+
+### Features
+
+* **memory:** add agent-managed memory plugin ([#203](https://github.com/signalridge/mare-plugins/issues/203)) ([b17e1b0](https://github.com/signalridge/mare-plugins/commit/b17e1b0981d5366224a9003cd88420b08b2071fb))
+* **otel:** add opt-in OTLP/HTTP JSON export of turns, tool calls and usage ([#204](https://github.com/signalridge/mare-plugins/issues/204)) ([838d291](https://github.com/signalridge/mare-plugins/commit/838d2915e954b7ffb082b3544593abba88b5c571))
+* **provider-vertex:** add Google Vertex AI provider for Claude and Gemini ([#205](https://github.com/signalridge/mare-plugins/issues/205)) ([3ff97a7](https://github.com/signalridge/mare-plugins/commit/3ff97a7e943c0f520085c617e974c5fd0163dedd))
+* **usage-stats:** add /stats for cross-session usage and cost ([#201](https://github.com/signalridge/mare-plugins/issues/201)) ([94d5588](https://github.com/signalridge/mare-plugins/commit/94d5588711afa663d745a2defb23921f5f936277))
+
+
+### Dependencies
+
+* **actions:** bump the actions group with 2 updates ([#198](https://github.com/signalridge/mare-plugins/issues/198)) ([f3e6d98](https://github.com/signalridge/mare-plugins/commit/f3e6d98b0d22213c26efd1658f91834088e5159c))
+
 ## [1.1.4](https://github.com/signalridge/mare-plugins/compare/v1.1.3...v1.1.4) (2026-12-20)
 
 
