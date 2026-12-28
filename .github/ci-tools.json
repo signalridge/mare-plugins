@@ -1,6 +1,6 @@
 {
   "stylua": "2.7.0",
-  "bun": "1.4.5",
+  "bun": "1.5.0",
   "ast_grep": {
     "version": "0.51.4",
     "sha256": "d45e3e09868fe7feda84a8d3ea507529c651b5a251e4a39b628a4030180b02e1"
