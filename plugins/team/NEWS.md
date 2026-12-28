@@ -1,5 +1,9 @@
 # team news
 
+## 1.2.0
+
+- Remove a deleted session's shared board mirror (`<state>/team/<session_id>.json` and its lock).
+
 ## 1.1.4
 
 - Report `active` and `stale` lease counts instead of `in_progress`, rebuild bundled web panel, and remove dead `maps` helper (`#193`).

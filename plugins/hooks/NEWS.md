@@ -1,5 +1,9 @@
 # hooks news
 
+## 1.2.0
+
+- In a discovered hook file (such as a Claude Code `settings.json`), skip only a matcher group whose matcher the Rust `regex` engine cannot compile (lookaround, backreferences), with a startup warning, instead of blocking every request; explicit `sources` still fail startup.
+
 ## 1.1.4
 
 - Cover `powershell`/`PowerShell` under `Bash` aliases and `find` under `Glob` aliases (`#188`), and remove dead literal matcher branch (`#193`).

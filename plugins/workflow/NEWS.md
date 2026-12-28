@@ -1,5 +1,10 @@
 # workflow news
 
+## 1.2.0
+
+- `max_concurrent_agents = 0` now means a fixed default of 8 on every platform. It was derived from `/proc/cpuinfo`, so macOS and Windows ran 2 children at a time and Linux used the host CPU count (a 16-core host drops from 14 to 8).
+- Split `engine.lua` into focused modules with no behavior change (`#208`).
+
 ## 1.1.4
 
 - Disallow `subagent_resume` in workflow children (`#185`), set `approval_policy = "never"` on read-only children (`#186`), and remove dead `record_run` helper (`#193`).
