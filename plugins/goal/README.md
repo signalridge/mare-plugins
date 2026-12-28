@@ -4,6 +4,8 @@ Persistent session goals with idle continuation, round and token budgets, comple
 
 Automatic goal rounds wait while background subagents or workflow runs are still running. A background notification does not resume a goal you stopped.
 
+Opening a session does not continue its active goal by itself: after `mare -c`, `mare -r` or `/resume` the goal waits until you send a message or use `/goal resume` (the TUI offers to resume it). `/reload` keeps a running goal going.
+
 ## Command
 
 - `/goal <objective>`: start or replace the active session goal.

@@ -2,6 +2,7 @@
 
 ## 1.2.0
 
+- Opening a session with an active goal (`mare -c`, `mare -r`, `/resume`) no longer starts an unattended goal round at once: the goal waits for a message or `/goal resume`, and the resume prompt now also offers it. `/reload` still keeps a running goal going.
 - Wait with automatic goal rounds while a background subagent or workflow run is still running, and start the next round once the last one finishes. A notification turn for finished background work no longer resumes a goal the user stopped or resets the audit round count.
 - Count uncached input, cache writes and output toward the goal token budget; cache reads are no longer counted.
 - The `goal:state` prompt section keeps only the fixed update policy. The live goal data, whose usage counters changed on every request and invalidated the provider's prompt cache, reaches the model through the goal tool replies, goal-turn prompts and a context notice when those do not show the current goal, lifecycle revision or fault.

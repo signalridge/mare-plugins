@@ -16,6 +16,7 @@ local plugin = support.load_plugin("goal", {
 	"goal.input",
 	"goal.interface",
 	"goal.journal",
+	"goal.opening",
 	"goal.policy",
 	"goal.queue",
 	"goal.runtime",
@@ -178,6 +179,7 @@ describe("goal", function()
 		if type(mare.g) == "table" then
 			orig_goal_app_ready = mare.g["goal.app_ready"]
 			mare.g["goal.app_ready"] = nil
+			mare.g["goal.session"] = nil
 		else
 			orig_goal_app_ready = nil
 		end
@@ -267,6 +269,7 @@ describe("goal", function()
 		mare_any.app = orig_app_ns
 		if type(mare.g) == "table" then
 			mare.g["goal.app_ready"] = orig_goal_app_ready
+			mare.g["goal.session"] = nil
 		end
 	end)
 
@@ -1442,6 +1445,177 @@ describe("goal", function()
 	-- dsh goal-round-driver.spec.ts:993 ('reserves no round for a goal paused while descendants
 	-- progress') and Claude Code's fix for a background report restarting stopped work: a wake turn
 	-- for finished background work is not the user, so it neither re-arms nor resets the goal.
+	-- Opening a session does not start unattended goal work. Ports dsh packages/goal/
+	-- goal-round-driver/tests/goal-round-driver.spec.ts:229 (waits for explicit resume) and :1120
+	-- (session-start edge disarms; resume starts the round).
+	it("opening a session with an active goal waits for a human turn or /goal resume", function()
+		local function harness(session_id)
+			local saved = make_goal("open-" .. session_id)
+			saved.last_reason = "disposed"
+			local h = { listeners = {}, prompts = {}, selects = {}, notices = {}, session_id = session_id }
+			h.journal = { { version = 2, revision = 1, cleared = false, goal = saved } }
+			local journals = { [session_id] = h.journal }
+			h.journals = journals
+			h.ctx = {
+				session = {
+					info = function()
+						return { session_id = h.session_id, session_epoch = "e1" }
+					end,
+					identity = function()
+						return "owner:" .. h.session_id
+					end,
+					available = function()
+						return true
+					end,
+					list_records = function()
+						return { data = journals[h.session_id] or {} }
+					end,
+					add_record = function(_, _, value)
+						local list = journals[h.session_id]
+						list[#list + 1] = value
+						return { durable = true }
+					end,
+				},
+				agent = {
+					get = function()
+						return { busy = h.busy == true, queued = 0 }
+					end,
+					list_queue = function()
+						return { data = {} }
+					end,
+					resume_input = function()
+						return { status = "empty" }
+					end,
+					prompt = function(_, text)
+						h.busy = true
+						h.prompts[#h.prompts + 1] = text
+						return { status = "started", turn_id = "open-auto-" .. #h.prompts }
+					end,
+					cancel = function() end,
+					register_activity = function() end,
+					step_participant = function() end,
+				},
+				context = { invalidate = function() end, section = function() end },
+				ui = { invalidate = function() end },
+				commands = {
+					register = function(_, name, def)
+						if name == "goal" then
+							h.command = def
+						end
+					end,
+				},
+				tools = { register = function() end },
+				policy = { voter = function() end },
+				bus = { emit = function() end },
+				on = function(_, name, fn)
+					h.listeners[name] = h.listeners[name] or {}
+					h.listeners[name][#h.listeners[name] + 1] = fn
+				end,
+				provide = function(_, name, svc)
+					if name == "goals" then
+						h.goals = svc
+					end
+				end,
+				after = function(_, _, fn)
+					fn()
+					return { cancel = function() end }
+				end,
+				effect = function() end,
+				inject = function() end,
+			}
+			with_kernel_task(h.ctx)
+			function h.fire(name, ev)
+				for _, fn in ipairs(h.listeners[name] or {}) do
+					fn(ev)
+				end
+			end
+			function h.human_turn(turn_id)
+				h.fire("turn/started", { turn_id = turn_id, trigger = "prompt" })
+				h.fire("item/completed", { item = { type = "user_message", message = HUMAN } })
+				h.fire("turn/completed", { turn_id = turn_id, status = "completed", termination_reason = "completed" })
+			end
+			return h
+		end
+		local mare_any = mare --[[@as { app?: any }]]
+		mare_any.app = {
+			ready = function()
+				return false
+			end,
+		}
+		local cfg = { default_max_rounds = 16, blocked_after_consecutive_rounds = 3 }
+
+		-- cold start (`mare -c`): app/ready does not start a round; a human turn re-arms the goal
+		local cold = harness("cold")
+		mare.ui.select = function(opts)
+			cold.selects[#cold.selects + 1] = opts
+			return nil, "unavailable"
+		end
+		mare.ui.notify = function(msg)
+			cold.notices[#cold.notices + 1] = msg
+		end
+		plugin.apply(cold.ctx, cfg)
+		cold.fire("app/ready", {})
+		expect.eq(#cold.prompts, 0)
+		expect.eq(cold.goals:get().goal.activation, "disarmed")
+		expect.eq(#cold.selects, 1)
+		expect.match(cold.notices[#cold.notices], "/goal resume")
+		-- the same session restored again (a later session/changed) stays disarmed
+		cold.fire("session/changed", { reason = "resume" })
+		expect.eq(#cold.prompts, 0)
+		expect.eq(cold.goals:get().goal.activation, "disarmed")
+		cold.human_turn("open-h1")
+		expect.eq(#cold.prompts, 1)
+
+		-- cold start, then /goal resume re-arms it
+		local resumed = harness("cold-resume")
+		mare.ui.select = function()
+			return nil, "unavailable"
+		end
+		plugin.apply(resumed.ctx, cfg)
+		resumed.fire("app/ready", {})
+		expect.eq(#resumed.prompts, 0)
+		resumed.command.run("resume")
+		expect.eq(#resumed.prompts, 1)
+
+		-- a running app switches to another session that has an active goal: no round starts
+		local switch = harness("first")
+		switch.journals.first = {}
+		plugin.apply(switch.ctx, cfg)
+		switch.fire("app/ready", {})
+		local other = make_goal("open-second")
+		other.last_reason = "completed"
+		switch.journals.second = { { version = 2, revision = 1, cleared = false, goal = other } }
+		switch.session_id = "second"
+		switch.fire("session/changed", { reason = "resume" })
+		expect.eq(switch.goals:get().goal.id, "open-second")
+		expect.eq(#switch.prompts, 0)
+		expect.eq(switch.goals:get().goal.activation, "disarmed")
+		-- the same session changing again (e.g. after /reload) is not an opening
+		switch.human_turn("open-h2")
+		expect.eq(#switch.prompts, 1)
+		switch.fire("session/changed", { reason = "reload" })
+		expect.eq(switch.goals:get().goal.activation, "armed")
+
+		-- /reload applies into an app that is already ready: an app/ready seen afterwards is no
+		-- cold start, and the restored goal keeps going (#166)
+		mare_any.app = {
+			ready = function()
+				return true
+			end,
+		}
+		-- the new instance applies on a placeholder session, then gets the process's session back
+		mare.g["goal.session"] = "reloaded"
+		local reloaded = harness("reloaded")
+		reloaded.journals["reload-placeholder"] = {}
+		reloaded.session_id = "reload-placeholder"
+		plugin.apply(reloaded.ctx, cfg)
+		reloaded.session_id = "reloaded"
+		reloaded.fire("session/changed", { reason = "resume" })
+		reloaded.fire("reload/completed", { reloaded = { "goal" } })
+		mare.task.sleep(0)
+		expect.eq(#reloaded.prompts, 1)
+		expect.eq(reloaded.goals:get().goal.activation, "armed")
+	end)
 	it("a background notification turn does not resume a goal the user stopped", function()
 		local h = round_harness()
 		h.turn("h1", "prompt", HUMAN, "cancelled")

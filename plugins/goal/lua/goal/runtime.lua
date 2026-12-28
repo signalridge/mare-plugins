@@ -53,6 +53,7 @@ return function(ctx, store, serial, policy, cfg)
 	end
 	M.mutate = mutate
 	require("goal.turn_label")(ctx, store)
+	local opening = require("goal.opening")(M, store)
 	require("goal.control")(ctx, store, serial, cfg, M, mutate)
 	function M.resume_foreground(owner, input_id)
 		if not (ctx.agent and require("mare_lib").callable(ctx.agent.resume_input)) then
@@ -476,13 +477,14 @@ return function(ctx, store, serial, policy, cfg)
 		end
 		M.kick()
 	end
-	function M.restore()
+	function M.restore(changed) -- the session/changed event; nil for the apply-time restore
 		M.run = nil
 		M.pending_turn = nil
 		M.resume_pending = nil
 		M.reference_inputs = {}
 		M.pending_reference_delivery = nil
 		M.foreground_turn = nil
+		local was_stopped = M.stopped
 		M.stopped = false
 		store.restore()
 		local restored = store.get()
@@ -509,6 +511,7 @@ return function(ctx, store, serial, policy, cfg)
 			M.stopped = true
 			mare.ui.notify("Goal recovery requires /goal resume after checking interrupted work and usage", "warning")
 		end
+		opening.restored(restored, changed, was_stopped)
 		if not M.ready and not ready_pending and mare.app.ready() then
 			ready_pending = true
 			local kernel = assert(ctx:get("kernel"))
@@ -695,6 +698,7 @@ return function(ctx, store, serial, policy, cfg)
 	ctx:on("compact/completed", drain_pending)
 	ctx:on("turn/completed", guarded(M.finish, false))
 	ctx:on("session/changed", M.restore)
+	ctx:on("app/ready", opening.cold_start) -- before the readiness kick below
 	ctx:on("app/ready", mark_ready)
 	ctx:on("reload/completed", mark_ready)
 	local function plan_state_gated(s)

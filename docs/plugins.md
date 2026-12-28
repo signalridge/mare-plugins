@@ -43,7 +43,7 @@ Persistent session goals with idle continuation, round and token budgets, comple
 
 - **Category**: `agent` (`provide = { "goals" }`)
 - **Injects**: `session`, `agent`, `tools`, `context`, `commands`, `bus`, `policy`, `task` (follows optional `plan_mode` and `tasks`)
-- **Continuation**: an automatic goal round waits while a background subagent or workflow run is still running, and starts once the last one finishes. A notification turn for finished background work does not resume a goal the user stopped, and does not reset the audit round count.
+- **Continuation**: an automatic goal round waits while a background subagent or workflow run is still running, and starts once the last one finishes. A notification turn for finished background work does not resume a goal the user stopped, and does not reset the audit round count. Opening a session (`mare -c`, `mare -r`, `/resume` or another switch to a different session) does not continue its active goal: it stays disarmed until a human turn or `/goal resume`, and the TUI offers to resume it (without a UI responder it shows a notice instead). Same-process `/reload` and `/reload config` keep a running goal going.
 - **Tools** (mutating tools require an active model turn with `mare.exec.current()`; native callers use the `goals` service):
   - `get_goal`: no parameters. Returns the current goal, status, budgets, token usage, and elapsed time.
   - `create_goal`: required `objective` (`string`); optional `token_budget` (`integer`), `max_goal_rounds` (`integer`).
