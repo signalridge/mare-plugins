@@ -408,7 +408,7 @@ Runs Claude Code and Codex command hooks across 9 lifecycle event names plus Cod
   - `discover = true` (or `{ mare, packages, claude, codex, user, project }`) searches `<config>/hooks.json`, `<ws>/.mare/hooks.json`, installed package `hooks/hooks.json` and `hooks.json`, Claude `~/.claude/settings*.json` and `<ws>/.claude/settings*.json` (requires a top-level `hooks` key), and Codex `~/.codex/hooks.json` and `<ws>/.codex/hooks.json`. Family keys (`mare`, `packages`, `claude`, `codex`) act as an allow-list only when at least one is `true` (omitted keys default to `true`), while `user` and `project` act as scope filters (defaulting to `true`). Project files are skipped unless `mare.trusted == true`, and `hooks` reloads discovered project hooks on `trust/changed`.
   - Codex legacy `notify` maps to `Stop`; `timeoutSec` is accepted only in `dialect = "codex"`.
   - Windows hooks can supply `commandWindows` (or `command_windows`). String commands without `args` require a shell with `argv` transport (`mare.proc.shell().transport == "argv"`).
-  - Group `matcher` is ignored on `Stop` and `UserPromptSubmit`.
+  - Group `matcher` is ignored on `Stop` and `UserPromptSubmit`. A matcher the Rust `regex` engine cannot compile (lookaround, backreferences) fails startup in an explicit source; in a discovered file only that group is skipped, with a startup warning.
 - **Options**:
   - `sources` (`table[]`, default `{}`): explicit source objects (`{ dialect, path | hooks, plugin_root?, requireTrust?, notify? }`).
   - `discover` (`boolean | table | nil`, default `nil`): auto-discover hook files.

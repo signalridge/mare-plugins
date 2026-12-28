@@ -553,7 +553,27 @@ return function(cfg, opts)
 				local matcher = event ~= "Stop" and event ~= "UserPromptSubmit" and group.matcher or nil
 				optional_string(matcher, "matcher")
 				sequence(group.hooks, "group hooks")
-				local compiled_matcher = matcher_mod.compile(matcher, event)
+				local compiled_matcher
+				if source._discovered_path then
+					-- A discovered file is shared with Claude Code/Codex, whose matchers may use regex
+					-- features mare cannot compile: skip only that group, as Codex discovery does.
+					local ok_matcher, compiled = pcall(matcher_mod.compile, matcher, event)
+					if not ok_matcher then
+						local warning = source._discovered_path
+							.. ": skipping "
+							.. event
+							.. " matcher group "
+							.. gi
+							.. ": "
+							.. tostring(compiled)
+						warnings[#warnings + 1] = warning
+						ui_warnings[warning] = true
+						goto next_group
+					end
+					compiled_matcher = compiled
+				else
+					compiled_matcher = matcher_mod.compile(matcher, event)
+				end
 				local literal = compiled_matcher.literal
 				local regex = compiled_matcher.regex
 				for hi, hook in ipairs(group.hooks) do
@@ -737,6 +757,7 @@ return function(cfg, opts)
 						}, live_mt)
 					end
 				end
+				::next_group::
 			end
 		end
 	end
