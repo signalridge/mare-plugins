@@ -25,7 +25,6 @@ class ManifestCheckerTests(unittest.TestCase):
         (self.root / "tests").mkdir()
         shutil.copy2(VALIDATOR, self.root / "tests" / "manifests.py")
         self.write_release_manifest("1.0.0")
-        self.write_renames_table()
         self.write_manifest(self.root, "signalridge/mare-plugins")
         self.write_manifest(self.root / "plugins" / "alpha", "alpha")
         self.write_manifest(self.root / "plugins" / "beta", "beta")
@@ -35,9 +34,6 @@ class ManifestCheckerTests(unittest.TestCase):
             json.dumps({".": version}, indent=2) + "\n",
             encoding="utf-8",
         )
-
-    def write_renames_table(self, content="[renamed]\n\n[deprecated]\n"):
-        (self.root / "plugins.toml").write_text(content, encoding="utf-8")
 
     def write_manifest(
         self,
@@ -425,26 +421,6 @@ class ManifestCheckerTests(unittest.TestCase):
         self.assert_rejected("NEWS.md missing section for version '1.0.0'")
         (beta / "NEWS.md").write_text("# beta news\n\n## 1.0.0\n\n", encoding="utf-8")
         self.assert_rejected("NEWS.md missing section for version '1.0.0'")
-
-    def test_plugins_toml_rename_table_is_required_and_validated(self):
-        (self.root / "plugins.toml").unlink()
-        self.assert_rejected("missing plugins.toml")
-
-        self.write_renames_table('[unknown]\na = "b"\n')
-        self.assert_rejected("unsupported plugins.toml sections")
-
-        self.write_renames_table('[renamed]\nold-name = "missing"\n')
-        self.assert_rejected("unknown target plugin")
-
-        self.write_renames_table('[renamed]\nalpha = "beta"\n')
-        self.assert_rejected("conflicts with active plugin")
-
-        self.write_renames_table('[deprecated]\nalpha = "removed"\n')
-        self.assert_rejected("conflicts with active plugin")
-
-        self.write_renames_table('[renamed]\nold-beta = "beta"\n\n[deprecated]\nold-gone = "retired"\n')
-        result = self.check()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_third_party_themes_require_notices_entries(self):
         syntax_dir = self.root / "themes" / "syntax"

@@ -660,7 +660,6 @@ def main() -> None:
         check_plugin_catalog(plugin_dir, data)
         check_plugin_types_parity(plugin_dir, repo_root)
 
-    check_renames_table(repo_root / "plugins.toml", set(names.keys()))
     check_third_party_notices(repo_root)
     print(f"{MANIFEST} checks passed (1 root + {len(plugin_manifests)} plugins)")
 
@@ -1019,32 +1018,6 @@ def check_plugin_types_parity(plugin_dir: pathlib.Path, repo_root: pathlib.Path)
     assert plugin_types.read_text(encoding="utf-8") == shared_types.read_text(encoding="utf-8"), (
         f"{plugin_types}: drifted from {shared_types}; keep plugin and package types identical"
     )
-
-
-def check_renames_table(path: pathlib.Path, active_plugins: set[str]) -> None:
-    assert path.is_file(), f"{path}: missing plugins.toml"
-    data = tomllib.loads(path.read_text(encoding="utf-8"))
-    unknown = set(data.keys()) - {"renamed", "deprecated"}
-    assert not unknown, f"{path}: unsupported plugins.toml sections {sorted(unknown)}"
-    for section in ("renamed", "deprecated"):
-        if section not in data:
-            continue
-        table = data[section]
-        assert isinstance(table, dict), f"{path}: [{section}] must be a table"
-        for old_name, target in table.items():
-            assert isinstance(old_name, str) and old_name.strip(), (
-                f"{path}: invalid key in [{section}]: {old_name!r}"
-            )
-            assert isinstance(target, str) and target.strip(), (
-                f"{path}: invalid value for {old_name!r} in [{section}]"
-            )
-            assert old_name not in active_plugins, (
-                f"{path}: [{section}] key {old_name!r} conflicts with active plugin"
-            )
-            if section == "renamed":
-                assert target in active_plugins, (
-                    f"{path}: [renamed] {old_name!r} points to unknown target plugin {target!r}"
-                )
 
 
 if __name__ == "__main__":

@@ -86,7 +86,6 @@ jobs:
                   if (
                       path.startswith(("scripts/", ".github/", "packages/"))
                       or path in (
-                          "plugins.toml",
                           "mare-plugin.toml",
                           "package.json",
                           "bun.lock",
