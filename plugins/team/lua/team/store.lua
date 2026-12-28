@@ -1,4 +1,5 @@
 local board_mod = require("team.board")
+local mirror = require("team.mirror")
 
 local M = {}
 
@@ -23,10 +24,6 @@ local function emit_event(ctx, name, payload)
 	elseif type(ctx.emit) == "function" then
 		pcall(ctx.emit, ctx, name, payload)
 	end
-end
-
-local function safe_name(s)
-	return tostring(s):gsub("[^%w._-]", "_")
 end
 
 local function serialize_board(board)
@@ -282,7 +279,7 @@ function M.create(ctx, cfg, svc, on_change)
 			local sid = (type(cfg.session_id) == "string" and cfg.session_id ~= "") and cfg.session_id
 				or resolve_parent_session_id(info)
 			if sid then
-				return state_dir .. "/team/" .. safe_name(sid) .. ".json", sid
+				return mirror.path(state_dir, sid), sid
 			end
 			return nil, nil
 		end
@@ -290,7 +287,7 @@ function M.create(ctx, cfg, svc, on_change)
 			return nil, nil
 		end
 		local sid = (type(cfg.session_id) == "string" and cfg.session_id ~= "") and cfg.session_id or info.session_id
-		return state_dir .. "/team/" .. safe_name(sid) .. ".json", sid
+		return mirror.path(state_dir, sid), sid
 	end
 
 	local function read_disk_locked(path, session_id)

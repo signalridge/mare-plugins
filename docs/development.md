@@ -5,7 +5,6 @@ This page covers the repository layout, `mare-plugin.toml` manifest rules, servi
 ## Repository layout
 
 - `mare-plugin.toml`: root repository manifest (`name = "signalridge/mare-plugins"`, `version = "1.0.0"`).
-- `plugins.toml`: catalog migration table (`[renamed]` and `[deprecated]`) consumed by Mare's plugin manager on startup.
 - `NEWS.md`: repository release summary; each plugin also provides `plugins/<name>/NEWS.md` with a matching `## <version>` section surfaced by Mare's `/news` command.
 - `plugins/<name>/`: 24 plugin directories containing `mare-plugin.toml`, `init.lua`, `README.md`, `NEWS.md`, optional `lua/<mod>/...` modules, optional `types.lua`, and optional co-located Web Panel sources/assets (`web/`, `dist/`, `web-build.json`).
 - `packages/panel-sdk/`: lightweight workspace SDK (`@mare-web/panel-sdk`) implementing Mare's `mare.panel/1` iframe bridge, theme tokens, and shared panel UI helpers (`scripts/build_web_panels.mjs` builds and verifies plugin `dist/` bundles and `web-build.json`).

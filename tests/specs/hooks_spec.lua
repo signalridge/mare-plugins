@@ -1077,6 +1077,59 @@ describe("hooks", function()
 		expect.truthy(tostring(err_step):find("agent:step_participant", 1, true))
 	end)
 
+	it("skips only a discovered group whose matcher mare cannot compile, with a warning", function()
+		-- Ported from Codex hooks/src/engine/discovery.rs:1776
+		-- pre_tool_use_keeps_valid_matcher_during_discovery: Claude Code settings may hold JS-regex
+		-- matchers (lookaround); discovery drops that group and keeps the valid one.
+		local settings = "/proj/.claude/settings.json"
+		local files = {
+			[settings] = mare.json.encode_strict({
+				hooks = {
+					PreToolUse = {
+						{ matcher = "^(?!Read$).*", hooks = { { command = "check", timeout = 1 } } },
+						{ matcher = "Bash", hooks = { { command = "check", timeout = 1 } } },
+					},
+				},
+			}),
+		}
+		local orig_fs = mare.fs
+		mare.workspace = setmetatable({
+			dirs = function()
+				return { "/proj" }
+			end,
+		}, { __index = mare.workspace })
+		mare.fs = setmetatable({
+			exists = function(p)
+				return files[p] ~= nil
+			end,
+			realpath = function(p)
+				return p
+			end,
+			read = function(p)
+				return assert(files[p])
+			end,
+		}, { __index = orig_fs })
+		mare.trusted = true
+		S.skip_proc_assert = true
+		S.config = { discover = { claude = true, user = false, project = true } }
+		plugin.apply(ctx, S.config)
+
+		local function decide(name)
+			return S.events["tool/before"]({ id = "m-" .. name, name = name, cwd = "/actual", arguments = {} }).decision
+		end
+		expect.eq(decide("bash"), "allow")
+		expect.eq(S.runs, 1)
+		expect.eq(decide("write"), "allow")
+		expect.eq(S.runs, 1)
+		local warned = false
+		for _, n in ipairs(S.notifications) do
+			if n.text:find(settings, 1, true) and n.text:find("^(?!Read$).*", 1, true) then
+				warned = true
+			end
+		end
+		expect.truthy(warned)
+	end)
+
 	it("truncates multi-byte UTF-8 boundaries safely in hooks.spill.preview", function()
 		local spill = require("hooks.spill")
 		local multibyte = string.rep("界", 120) .. "é" .. string.rep("🚀", 80)

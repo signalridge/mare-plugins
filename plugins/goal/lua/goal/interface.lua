@@ -40,7 +40,7 @@ return function(ctx, store, runtime, policy, cfg)
 	end
 	register(
 		"get_goal",
-		"Read the current goal, status, budgets, token usage, elapsed activity time and remaining tokens. Supply goal.ref.goal_id and goal.ref.revision when calling update_goal (never top-level journal_revision).",
+		"Read the current goal, status, budgets, token usage (uncached input, cache writes and output; cache reads are not counted), elapsed activity time and remaining tokens. Supply goal.ref.goal_id and goal.ref.revision when calling update_goal (never top-level journal_revision).",
 		{},
 		{},
 		function()

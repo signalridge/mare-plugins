@@ -1,5 +1,9 @@
 # schedule news
 
+## 1.2.0
+
+- Remove the durable tasks that target a session when that session is deleted; before, they stayed `active` in every list, never fired, and could not be edited or deleted from another session.
+
 ## 1.1.4
 
 - Keep queued user input on `/loop` stop, retry busy-rejected due tasks with a bounded timer and settle/compact hooks, and map `not_future` to `invalid_schedule` (`#192`).

@@ -760,6 +760,7 @@ return {
 		ctx:on("session/loaded", function()
 			store.restore()
 		end)
+		require("team.mirror").attach(ctx)
 		ctx:on("session/changed", function()
 			store.restore()
 		end)

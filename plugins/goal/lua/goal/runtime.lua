@@ -52,40 +52,7 @@ return function(ctx, store, serial, policy, cfg)
 		return value, err, written
 	end
 	M.mutate = mutate
-	local function truncate_summary(text, max_width)
-		if utf8.len(text) then
-			return mare.text.trunc_width(text, max_width)
-		end
-		if #text <= max_width then
-			return text
-		end
-		return mare.text.cut(text, math.max(0, max_width - 3)) .. "..."
-	end
-	local function turn_display_summary(g)
-		local round = (g and tonumber(g.audit_rounds) or 0) + 1
-		local obj = g and type(g.objective) == "string" and (g.objective:gsub("%s+", " "):match("^%s*(.-)%s*$") or "")
-			or ""
-		obj = truncate_summary(obj, 80)
-		return obj ~= "" and ("Goal turn %d: %s"):format(round, obj) or ("Goal turn %d"):format(round)
-	end
-	ctx:on("input/transform", function(msg, ev)
-		if type(msg) == "table" and msg.source == "goal" and msg.notification ~= true then
-			local out = {}
-			for k, v in pairs(msg) do
-				out[k] = v
-			end
-			out.notification = true
-			out.display_text = turn_display_summary(store.get())
-			if type(ev) == "table" and type(ev.next) == "function" then
-				return ev.next(out)
-			end
-			return out
-		end
-		if type(ev) == "table" and type(ev.next) == "function" then
-			return ev.next(msg)
-		end
-		return msg
-	end)
+	require("goal.turn_label")(ctx, store)
 	require("goal.control")(ctx, store, serial, cfg, M, mutate)
 	function M.resume_foreground(owner, input_id)
 		if not (ctx.agent and require("mare_lib").callable(ctx.agent.resume_input)) then
@@ -171,6 +138,9 @@ return function(ctx, store, serial, policy, cfg)
 						return
 					end
 				end
+				if M.delegated_busy() then
+					return
+				end
 				local prompt = (M.sync_policy() or policy.audit)
 					.. "\nGoal turn "
 					.. tostring(g.audit_rounds + 1)
@@ -250,7 +220,8 @@ return function(ctx, store, serial, policy, cfg)
 			M.run = foreground and { turn_id = ev.turn_id, owner = owner, unrelated = true, foreground = true } or nil
 			return
 		end
-		if not automatic and not foreground and not M.plan and not M.recovery_unknown then
+		local notification = ev.trigger == "notification"
+		if not automatic and not foreground and not notification and not M.plan and not M.recovery_unknown then
 			M.stopped = false
 			M.ready = true
 		end
@@ -259,6 +230,7 @@ return function(ctx, store, serial, policy, cfg)
 			source = ev.source or ev.trigger,
 			automatic = automatic == true,
 			foreground = foreground,
+			notification = notification,
 			id = g.id,
 			revision = g.revision,
 			owner = owner,
@@ -301,7 +273,9 @@ return function(ctx, store, serial, policy, cfg)
 		end
 		run.entered = true
 		local g = store.get()
-		if not run.automatic and g and g.audit_rounds == 0 and not g.stop_reason then
+		-- A background notification is not the user: it keeps the audit and any stop reason.
+		local notified = run.notification or (type(msg) == "table" and msg.notification == true)
+		if not run.automatic and (notified or (g and g.audit_rounds == 0 and not g.stop_reason)) then
 			return
 		end
 		local _, err = mutate(function(v)
@@ -366,8 +340,8 @@ return function(ctx, store, serial, policy, cfg)
 		run.awaiting_usage = false
 		run.allow_final_usage = false
 		local usage = ev.usage or {}
-		-- Mare normalizes uncached input separately from cache reads/writes.
-		local amount = (usage.input or 0) + (usage.output or 0) + (usage.cache_read or 0) + (usage.cache_write or 0)
+		-- Mare's input excludes cache reads and writes; cache reads (re-read context) do not count.
+		local amount = (usage.input or 0) + (usage.cache_write or 0) + (usage.output or 0)
 		if amount == 0 then
 			return
 		end
@@ -817,5 +791,6 @@ return function(ctx, store, serial, policy, cfg)
 			end
 		end
 	end)
+	require("goal.defer")(ctx, M)
 	return M
 end

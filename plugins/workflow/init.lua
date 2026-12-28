@@ -181,7 +181,7 @@ return {
 			default = 0,
 			min = 0,
 			apply = "next_op",
-			desc = "Maximum concurrent subagents (0 = auto: min(16, max(1, cpus - 2))).",
+			desc = "Maximum concurrent subagents (0 = default 8).",
 		},
 		max_total_agents = {
 			type = "integer",

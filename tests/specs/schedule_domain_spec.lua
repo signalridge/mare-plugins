@@ -390,6 +390,112 @@ describe("schedule durable domain", function()
 		end
 	end)
 
+	-- dim crates/dim-agent-scheduler/tests/session_flow.rs:481 and :2370 (a job whose target is gone
+	-- stops looking live), adapted: a session target belongs to that session alone, so deleting the
+	-- session removes its durable tasks instead of leaving undeletable zombies.
+	it("removes durable tasks that target a deleted session and keeps the others", function()
+		local function create(title)
+			local task, err = domain.create(nil, nil, {
+				title = title,
+				prompt = "Check CI",
+				timing = { kind = "every", every_seconds = 60 },
+				target = { kind = "session", session_id = env.session.session_id },
+			})
+			assert(task, mare.json.encode(err))
+			return task
+		end
+		create("Deleted session task")
+		env.session = {
+			session_id = "sess-2",
+			session_epoch = "gen-2",
+			ephemeral = false,
+			readonly = false,
+			unstable = false,
+		}
+		local kept = create("Live session task")
+
+		local listeners, disposed, emitted = {}, {}, {}
+		local init_ctx = {
+			session = {
+				info = function()
+					return env.session
+				end,
+				switching = function()
+					return false
+				end,
+				entries = function()
+					return {}
+				end,
+			},
+			agent = {
+				get = function()
+					return { busy = false }
+				end,
+				list_queue = function()
+					return { data = mare.json.array({}) }
+				end,
+				messages = function()
+					return {}
+				end,
+				persist_error = function()
+					return nil
+				end,
+				notify = function()
+					return true
+				end,
+			},
+			tools = { register = function() end },
+			commands = { register = function() end },
+			on = function(_, name, fn)
+				listeners[name] = listeners[name] or {}
+				listeners[name][#listeners[name] + 1] = fn
+			end,
+			effect = function(_, setup)
+				disposed[#disposed + 1] = setup()
+			end,
+			provide = function() end,
+			spawn = function() end,
+			emit = function(_, name, payload)
+				emitted[#emitted + 1] = { name = name, payload = payload }
+			end,
+			log = function() end,
+		}
+		schedule_support.plugin.apply(init_ctx, support.default_config(schedule_support.plugin))
+		local function fire(name, ev)
+			for _, fn in ipairs(listeners[name] or {}) do
+				fn(ev)
+			end
+		end
+		local function ids()
+			local out = {}
+			local page, err = domain.list(nil, nil, { limit = 500 })
+			assert(page, mare.json.encode(err))
+			for _, task in ipairs(page.items) do
+				out[#out + 1] = task.record.id
+			end
+			return out
+		end
+
+		fire("session/changed", { session_id = "sess-2", reason = "archive" })
+		expect.eq(#ids(), 2)
+
+		fire("session/deleted", { session_id = "sess-1" })
+		local left = ids()
+		expect.eq(#left, 1)
+		expect.eq(left[1], kept.record.id)
+		local changed = false
+		for _, ev in ipairs(emitted) do
+			if ev.name == "schedule/changed" and ev.payload.change == "target_deleted" then
+				changed = true
+			end
+		end
+		expect.truthy(changed)
+
+		for _, fn in ipairs(disposed) do
+			fn()
+		end
+	end)
+
 	it("resets next_at when editing an after task with the same after_seconds", function()
 		local one = assert(domain.create(nil, nil, {
 			title = "Same after",

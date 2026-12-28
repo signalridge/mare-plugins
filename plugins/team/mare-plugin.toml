@@ -9,7 +9,7 @@ license = "MIT"
 [provides]
 tools = ["team_create", "team_list", "team_claim", "team_update", "team_complete"]
 commands = ["/team"]
-hooks = ["session/changed", "session/loaded", "option/changed", "subagent/completed"]
+hooks = ["session/changed", "session/loaded", "session/deleted", "option/changed", "subagent/completed"]
 services = ["team"]
 
 [web]

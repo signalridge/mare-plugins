@@ -1,5 +1,9 @@
 # mermaid news
 
+## 1.2.0
+
+- Align bundled plugin version to 1.2.0 (no plugin-specific changes).
+
 ## 1.1.4
 
 - Use zero-argument `invalidate_presentations()`, restore 200-row modal zoom default, slice summaries UTF-8 safely, keep streaming previews ephemeral, and deduplicate concurrent preview promotion (`#189`).

@@ -42,7 +42,8 @@ All 24 manifests omit `platforms`, allowing Mare to load them on Linux, macOS, a
 Persistent session goals with idle continuation, round and token budgets, completion audits, and optional reference attachments.
 
 - **Category**: `agent` (`provide = { "goals" }`)
-- **Injects**: `session`, `agent`, `tools`, `context`, `commands`, `bus`, `policy`, `task` (follows optional `plan_mode`)
+- **Injects**: `session`, `agent`, `tools`, `context`, `commands`, `bus`, `policy`, `task` (follows optional `plan_mode` and `tasks`)
+- **Continuation**: an automatic goal round waits while a background subagent or workflow run is still running, and starts once the last one finishes. A notification turn for finished background work does not resume a goal the user stopped, and does not reset the audit round count.
 - **Tools** (mutating tools require an active model turn with `mare.exec.current()`; native callers use the `goals` service):
   - `get_goal`: no parameters. Returns the current goal, status, budgets, token usage, and elapsed time.
   - `create_goal`: required `objective` (`string`); optional `token_budget` (`integer`), `max_goal_rounds` (`integer`).
@@ -53,6 +54,7 @@ Persistent session goals with idle continuation, round and token budgets, comple
   - `default_max_rounds` (`integer`, default `256`, min `1`): default round cap for new goals.
   - `blocked_after_consecutive_rounds` (`integer`, default `3`, min `1`): consecutive automatic goal rounds required before the model may mark a goal `blocked`.
   - `max_token_budget` (`integer | nil`, default `nil`, min `1`): optional ceiling and default token budget.
+- **Token budget**: counts uncached input, cache writes and output of the goal's model requests; cache reads are not counted.
 - **Core boundary**: `/goal` reference attachments use `ctx.agent:enqueue` and foreground recovery uses `ctx.agent:resume_input`. Failed or indeterminate enqueue receipts surface an explicit error; if `resume_input` is absent, foreground recovery returns `{ status = "empty" }` (failing only if `stop_reason == "references-pending"`).
 
 ### `plan-mode`
@@ -96,6 +98,7 @@ Durable scheduled prompts stored in `mare.state` (`schedule.tasks`) plus tempora
       - `cron`: `{ kind: "cron", cron: { expression, time_zone } }`
       - `rrule`: `{ kind: "rrule", rrule: "DTSTART..." }`
   - `/loop [interval] <prompt> | list | pause|resume|stop <id>` (temporary session-scoped loop with 7-day expiry; cleared across `-c` restarts/resumes and session forks, whereas durable `/schedule` definitions survive restarts and do not expire after 7 days).
+- **Session deletion**: deleting a session removes the durable definitions that target it (no other session can deliver, edit or delete them).
 - **Service (`schedule`)**:
   - `expose = "lua"`: `create`, `submit`, `create_durable`, `edit`, `delete_inactive`, `run`
   - `expose = "both"`: `list`, `list_durable`, `view`, `history`, `delivery_limits`, `snapshot` (`access = "peer"`), plus `control`, `toggle_durable` (`access = "primary"`)
@@ -168,7 +171,7 @@ Deterministic Lua multi-agent workflow orchestration running inside a bounded `m
 - **Bus events**: emits `workflow/changed`, `workflow/started`, `workflow/phase`, `workflow/log`, `workflow/agent-started`, `workflow/agent-completed`, and `workflow/completed` on `ctx.bus` with bus listener isolation.
 - **Options**:
   - Activation and naming: `tool_enabled` (`boolean`, default `false`), `tool_name` (`string`, default `"workflow"`).
-  - Execution limits: `max_result_chars` (`50000`), `child_result_chars` (`12000`), `child_timeout_ms` (`7200000` ms), `stop_grace_ms` (`3000` ms, `1..600000`), `max_concurrent_agents` (`0` = auto `min(16, max(1, cpus - 2))`), `max_total_agents` (`1000`), `max_items_per_call` (`4096`), `sync_timeout_ms` (`5000` ms).
+  - Execution limits: `max_result_chars` (`50000`), `child_result_chars` (`12000`), `child_timeout_ms` (`7200000` ms), `stop_grace_ms` (`3000` ms, `1..600000`), `max_concurrent_agents` (`0` = default `8`), `max_total_agents` (`1000`), `max_items_per_call` (`4096`), `sync_timeout_ms` (`5000` ms).
 
 ---
 
@@ -408,7 +411,7 @@ Runs Claude Code and Codex command hooks across 9 lifecycle event names plus Cod
   - `discover = true` (or `{ mare, packages, claude, codex, user, project }`) searches `<config>/hooks.json`, `<ws>/.mare/hooks.json`, installed package `hooks/hooks.json` and `hooks.json`, Claude `~/.claude/settings*.json` and `<ws>/.claude/settings*.json` (requires a top-level `hooks` key), and Codex `~/.codex/hooks.json` and `<ws>/.codex/hooks.json`. Family keys (`mare`, `packages`, `claude`, `codex`) act as an allow-list only when at least one is `true` (omitted keys default to `true`), while `user` and `project` act as scope filters (defaulting to `true`). Project files are skipped unless `mare.trusted == true`, and `hooks` reloads discovered project hooks on `trust/changed`.
   - Codex legacy `notify` maps to `Stop`; `timeoutSec` is accepted only in `dialect = "codex"`.
   - Windows hooks can supply `commandWindows` (or `command_windows`). String commands without `args` require a shell with `argv` transport (`mare.proc.shell().transport == "argv"`).
-  - Group `matcher` is ignored on `Stop` and `UserPromptSubmit`.
+  - Group `matcher` is ignored on `Stop` and `UserPromptSubmit`. A matcher the Rust `regex` engine cannot compile (lookaround, backreferences) fails startup in an explicit source; in a discovered file only that group is skipped, with a startup warning.
 - **Options**:
   - `sources` (`table[]`, default `{}`): explicit source objects (`{ dialect, path | hooks, plugin_root?, requireTrust?, notify? }`).
   - `discover` (`boolean | table | nil`, default `nil`): auto-discover hook files.

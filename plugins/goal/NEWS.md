@@ -1,5 +1,10 @@
 # goal news
 
+## 1.2.0
+
+- Wait with automatic goal rounds while a background subagent or workflow run is still running, and start the next round once the last one finishes. A notification turn for finished background work no longer resumes a goal the user stopped or resets the audit round count.
+- Count uncached input, cache writes and output toward the goal token budget; cache reads are no longer counted.
+
 ## 1.1.4
 
 - Remove dead pre-1.1.2 fallback branches and stale state guards (`#193`).

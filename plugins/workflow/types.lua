@@ -88,7 +88,7 @@ function Workflow:inspect(run_id) end
 ---@field child_result_chars? integer Max characters retained per child agent result (default 12000)
 ---@field child_timeout_ms? integer Per-child agent timeout in ms (default 7200000)
 ---@field stop_grace_ms? integer Cooperative cancel grace period in ms (default 3000)
----@field max_concurrent_agents? integer Max concurrent subagents (0 = auto: min(16, max(1, cpus - 2)))
+---@field max_concurrent_agents? integer Max concurrent subagents (0 = default 8)
 ---@field max_total_agents? integer Max total subagents per workflow run (default 1000)
 ---@field max_items_per_call? integer Max items per parallel/pipeline call (default 4096)
 ---@field sync_timeout_ms? integer Max synchronous Lua slice without host progress in ms (default 5000)

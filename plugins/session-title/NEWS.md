@@ -1,5 +1,9 @@
 # session-title news
 
+## 1.2.0
+
+- Align bundled plugin version to 1.2.0 (no plugin-specific changes).
+
 ## 1.1.4
 
 - Bound oversized inputs by encoded byte budget via binary search instead of failing retitling (`#190`).

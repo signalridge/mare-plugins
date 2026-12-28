@@ -30,27 +30,16 @@ function M.normalize(raw, warn_fn)
 	return cfg
 end
 
-function M.detect_cpus()
-	local ok, cpuinfo = pcall(mare.fs.read, "/proc/cpuinfo")
-	if ok and type(cpuinfo) == "string" and cpuinfo ~= "" then
-		local count = 0
-		for _ in cpuinfo:gmatch("processor%s*:") do
-			count = count + 1
-		end
-		if count > 0 then
-			return count
-		end
-	end
-	return 4
-end
+-- Children are network-bound model agents, so the default does not follow the host CPU count;
+-- the core's agents.max_active still bounds live children.
+local DEFAULT_CONCURRENCY = 8
 
 function M.resolve_concurrency(cfg)
 	local n = tonumber(cfg and cfg.max_concurrent_agents) or 0
 	if n > 0 then
 		return math.floor(n)
 	end
-	local cpus = M.detect_cpus()
-	return math.min(16, math.max(1, cpus - 2))
+	return DEFAULT_CONCURRENCY
 end
 
 function M.load_enabled(cfg)

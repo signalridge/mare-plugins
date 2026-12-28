@@ -25,6 +25,7 @@ hooks = [
     "app/ready",
     "reload/completed",
     "plan-mode/changed",
+    "tasks/changed",
     "app/shutdown",
     "goal/changed",
     "option/changed",

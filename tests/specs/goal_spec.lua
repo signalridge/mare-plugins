@@ -9,6 +9,7 @@ local expect = mare.test.expect
 local plugin = support.load_plugin("goal", {
 	"goal.activity",
 	"goal.control",
+	"goal.defer",
 	"goal.definition",
 	"goal.display",
 	"goal.input",
@@ -19,6 +20,7 @@ local plugin = support.load_plugin("goal", {
 	"goal.runtime",
 	"goal.service",
 	"goal.state",
+	"goal.turn_label",
 })
 local journal = require("goal.journal")
 local queue_factory = require("goal.queue")
@@ -62,6 +64,90 @@ local function make_goal(id)
 		updated_at = 1000,
 	}
 end
+
+-- A runtime on a mock session/agent whose goal prompts are recorded; h.running is the list the
+-- optional tasks service reports as unfinished.
+local function round_harness()
+	local h = { listeners = {}, prompts = {}, records = {}, running = {} }
+	local g_info = { session_id = "s-bg", session_epoch = "e1" }
+	h.ctx = {
+		session = {
+			info = function()
+				return g_info
+			end,
+			available = function()
+				return true
+			end,
+			list_records = function()
+				return { data = h.records }
+			end,
+			add_record = function(_, _, value)
+				h.records[#h.records + 1] = value
+				return true
+			end,
+		},
+		agent = {
+			get = function()
+				return { busy = false, queued = 0 }
+			end,
+			resume_input = function()
+				return { status = "empty" }
+			end,
+			prompt = function(_, _, opts)
+				h.prompts[#h.prompts + 1] = opts
+				return { status = "started", turn_id = "goal-" .. #h.prompts }
+			end,
+			cancel = function() end,
+			list_queue = function()
+				return { data = {} }
+			end,
+		},
+		tasks = {
+			list = function(_, opts)
+				expect.eq(opts.include_finished, false)
+				return { data = h.running }
+			end,
+		},
+		context = { invalidate = function() end },
+		policy = { voter = function() end },
+		bus = { emit = function() end },
+		on = function(_, name, fn)
+			h.listeners[name] = h.listeners[name] or {}
+			h.listeners[name][#h.listeners[name] + 1] = fn
+		end,
+		effect = function(_, setup)
+			setup()
+		end,
+		inject = function() end,
+	}
+	function h.fire(name, ev)
+		for _, fn in ipairs(h.listeners[name] or {}) do
+			fn(ev)
+		end
+	end
+	-- one whole turn: started, its first user message, completed with `status`
+	function h.turn(turn_id, trigger, msg, status)
+		h.fire("turn/started", { turn_id = turn_id, trigger = trigger })
+		h.fire("item/completed", { item = { type = "user_message", message = msg } })
+		h.fire("turn/completed", {
+			turn_id = turn_id,
+			status = status or "completed",
+			termination_reason = status == "cancelled" and "interrupted" or "completed",
+		})
+	end
+	h.store = state_factory(h.ctx)
+	h.runtime = runtime_factory(
+		support.adapt_mock(h.ctx, true),
+		h.store,
+		queue_factory(),
+		policy_mod.render(3),
+		{ default_max_rounds = 256, blocked_after_consecutive_rounds = 3 }
+	)
+	assert(h.runtime.create("Background work objective", nil, nil))
+	return h
+end
+local NOTE = { role = "user", notification = true, content = { { type = "text", text = "subagent finished" } } }
+local HUMAN = { role = "user", content = { { type = "text", text = "do this first" } } }
 
 describe("goal", function()
 	local records, fail, switched, info, ctx
@@ -430,7 +516,15 @@ describe("goal", function()
 			request_id = "metered-request",
 			usage = { input = 80, output = 30, cache_read = 5, cache_write = 7 },
 		})
-		expect.eq(runtime.view().goal.tokens_used, 122)
+		-- uncached input + cache writes + output; cache reads are left out (Codex accounting.rs:570)
+		expect.eq(runtime.view().goal.tokens_used, 117)
+		runtime.usage({
+			purpose = "agent",
+			request_id = "metered-request",
+			usage = { input = 1, output = 0, cache_read = 100000 },
+		})
+		expect.eq(runtime.view().goal.tokens_used, 118)
+		expect.eq(runtime.view().goal.status, "active")
 		expect.eq(runtime.view().goal.revision, 1)
 		expect.eq(runtime.view().goal.rounds_started, 0)
 		expect.truthy(runtime.status("paused", false, { goal_id = "metered-goal", revision = 1 }))
@@ -1334,6 +1428,56 @@ describe("goal", function()
 		fire("session/switch-completed", { committed = true })
 		expect.eq(store.get().status, "active")
 		expect.eq(prompts, 1)
+	end)
+
+	-- dsh goal-round-driver.spec.ts:993 ('reserves no round for a goal paused while descendants
+	-- progress') and Claude Code's fix for a background report restarting stopped work: a wake turn
+	-- for finished background work is not the user, so it neither re-arms nor resets the goal.
+	it("a background notification turn does not resume a goal the user stopped", function()
+		local h = round_harness()
+		h.turn("h1", "prompt", HUMAN, "cancelled")
+		expect.eq(h.store.get().stop_reason, "interrupted")
+		local epoch = h.store.get().audit_epoch
+		h.turn("n1", "notification", NOTE)
+		expect.eq(#h.prompts, 0)
+		expect.eq(h.store.get().stop_reason, "interrupted")
+		expect.eq(h.store.get().audit_epoch, epoch)
+		expect.falsy(h.store.fault)
+	end)
+
+	it("notification turns do not reset the goal audit counter", function()
+		local h = round_harness()
+		h.fire("app/ready", {})
+		expect.eq(#h.prompts, 1)
+		h.turn("goal-1", "prompt", { role = "user", notification = true, content = {} })
+		expect.eq(h.store.get().audit_rounds, 1)
+		h.turn("n1", "notification", NOTE)
+		expect.eq(h.store.get().audit_rounds, 1)
+		expect.falsy(h.store.fault)
+	end)
+
+	-- dsh goal-round-driver.spec.ts:953 ('reserves a round only after progressing descendants
+	-- settle') and :977 (human work that arrives meanwhile still runs first).
+	it("automatic rounds wait for running background subagent and workflow tasks", function()
+		local h = round_harness()
+		h.fire("app/ready", {})
+		expect.eq(#h.prompts, 1)
+		h.running = { { task_id = "subagent-1", kind = "subagent", status = "running" } }
+		h.turn("goal-1", "prompt", { role = "user", notification = true, content = {} })
+		expect.eq(#h.prompts, 1)
+		h.fire("tasks/changed", { action = "updated" })
+		expect.eq(#h.prompts, 1)
+		-- human work is unaffected while the goal waits
+		h.turn("h1", "prompt", HUMAN)
+		expect.eq(#h.prompts, 1)
+		h.running = { { task_id = "workflow-1", kind = "workflow", status = "running" } }
+		h.fire("tasks/changed", { action = "finished" })
+		expect.eq(#h.prompts, 1)
+		h.running = {}
+		h.fire("tasks/changed", { action = "finished" })
+		expect.eq(#h.prompts, 2)
+		expect.eq(h.prompts[2].source, "goal")
+		expect.falsy(h.store.fault)
 	end)
 
 	it("restores pre-compaction goal journal records without faulting on tail-only replay", function()

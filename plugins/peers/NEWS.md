@@ -1,5 +1,9 @@
 # peers news
 
+## 1.2.0
+
+- Align bundled plugin version to 1.2.0 (no plugin-specific changes).
+
 ## 1.1.4
 
 - Remove dead pre-1.1.2 PEERS-3 fallback branches (`#193`).

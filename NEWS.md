@@ -1,5 +1,14 @@
 # mare-plugins news
 
+## 1.2.0
+
+- Add four plugins: `usage-stats` (`/stats` for cross-session usage and cost, `#201`), `memory` (agent-managed project and user notes, `#203`), `otel` (opt-in OTLP/HTTP JSON export of turns, tool calls and usage, `#204`) and `provider-vertex` (Claude and Gemini on Google Vertex AI, `#205`).
+- `goal`: automatic rounds wait for running background subagents and workflow runs, background notifications no longer resume a stopped goal or reset its audit, and the token budget no longer counts cache reads.
+- `hooks`: a discovered matcher group whose matcher mare's regex engine cannot compile is skipped with a warning instead of blocking every request.
+- `workflow`: `max_concurrent_agents = 0` is a fixed default of 8 on every platform instead of a `/proc/cpuinfo` count; `engine.lua` is split into focused modules (`#208`).
+- `team` and `schedule`: deleting a session removes its shared board mirror and the durable tasks that target it.
+- Remove the unused `plugins.toml` migration table (Mare stopped reading it in v1.1.1) and add the shrink-only file-size ratchet to `just lint` (`#208`).
+
 ## 1.1.4
 
 - Gate `subagent_resume` in `plan-mode` and `workflow` children, and align read-only `workflow` children with Mare's non-interactive `approval_policy = "never"` contract (`#185`, `#186`).

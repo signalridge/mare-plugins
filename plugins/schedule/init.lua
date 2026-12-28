@@ -692,6 +692,22 @@ return {
 				nudge()
 			end)
 		end
+		ctx:on("session/deleted", function(ev)
+			local sid = type(ev) == "table" and ev.session_id or nil
+			if type(sid) ~= "string" or sid == "" then
+				return
+			end
+			local ok, result, err = pcall(engine.purge_target, sid, nil)
+			local failure = (not ok and result) or err
+			if failure then
+				local reason = type(failure) == "table" and (failure.code or failure.message) or failure
+				mare.log(
+					"warn",
+					("schedule: could not remove tasks of deleted session %s: %s"):format(sid, tostring(reason))
+				)
+			end
+			nudge()
+		end)
 		ctx:on("app/shutdown", function()
 			stopped = true
 			lifetime:cancel()

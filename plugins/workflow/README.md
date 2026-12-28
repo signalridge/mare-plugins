@@ -69,7 +69,7 @@ mare.plugin("workflow", {
   child_result_chars = 12000,
   child_timeout_ms = 7200000,
   stop_grace_ms = 3000, -- 1..600000 ms
-  max_concurrent_agents = 0, -- 0 = auto: min(16, max(1, cpus - 2))
+  max_concurrent_agents = 0, -- 0 = default 8
   max_total_agents = 1000,
   max_items_per_call = 4096,
   sync_timeout_ms = 5000,

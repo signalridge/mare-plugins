@@ -2,12 +2,14 @@
 
 Persistent session goals with idle continuation, round and token budgets, completion audits, and optional reference attachments.
 
+Automatic goal rounds wait while background subagents or workflow runs are still running. A background notification does not resume a goal you stopped.
+
 ## Command
 
 - `/goal <objective>`: start or replace the active session goal.
 - `/goal status`: show current objective, status, round/token budgets, and elapsed time.
 - `/goal pause | resume | clear`: pause, resume, or clear the active goal.
-- `/goal edit <objective> | budget <tokens> | rounds <count>`: update goal fields.
+- `/goal edit <objective> | budget <tokens> | rounds <count>`: update goal fields. The token budget counts uncached input, cache writes and output; cache reads are not counted.
 
 ## Tools
 

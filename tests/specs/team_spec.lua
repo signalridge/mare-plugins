@@ -6,8 +6,10 @@ local before_each = mare.test.before_each
 local after_each = mare.test.after_each
 local expect = mare.test.expect
 
-local team_plugin =
-	support.load_plugin("team", { "team.journal", "team.board", "team.store", "team.view", "team.snapshot" })
+local team_plugin = support.load_plugin(
+	"team",
+	{ "team.journal", "team.board", "team.mirror", "team.store", "team.view", "team.snapshot" }
+)
 local board_mod = require("team.board")
 local view_mod = require("team.view")
 
@@ -1997,6 +1999,63 @@ describe("team", function()
 			expect.eq(bad_ctx_records, nil)
 		end
 	)
+
+	-- Codex thread-store/src/local/delete_thread.rs:449 delete_thread_removes_active_and_archived_rollouts:
+	-- deleting a session removes the data it alone owns, here its shared board mirror.
+	it("removes only the deleted session's board mirror and creates nothing for sessions without one", function()
+		local orig_state_path, orig_log = mare.paths.state, mare.log
+		local tmp_dir = orig_state_path .. "/team-delete-" .. mare.crypto.random_hex(4)
+		local warned = {}
+		local _restore <close> = setmetatable({}, {
+			__close = function()
+				mare.paths.state, mare.log = orig_state_path, orig_log
+			end,
+		})
+		mare.fs.mkdir(tmp_dir)
+		mare.paths.state = tmp_dir
+		mare.log = function(level, msg)
+			if level == "warn" then
+				warned[#warned + 1] = msg
+			end
+		end
+		local store_mod = require("team.store")
+		local function session_store(sid)
+			return store_mod.create({}, { shared_file = true, default_lease_ms = 5000 }, {
+				session = {
+					info = function()
+						return { session_id = sid, session_epoch = "g1", ephemeral = false, readonly = false }
+					end,
+					list_records = function()
+						return { data = {} }
+					end,
+					add_record = function()
+						return { durable = true }
+					end,
+				},
+			})
+		end
+		for _, sid in ipairs({ "s1", "s2" }) do
+			local _, err = session_store(sid).create({ title = "Task of " .. sid })
+			expect.falsy(err)
+		end
+		local team = tmp_dir .. "/team/"
+		expect.truthy(mare.fs.exists(team .. "s1.json"))
+		expect.truthy(mare.fs.exists(team .. "s1.json.lock"))
+		local s2_before = mare.fs.read(team .. "s2.json")
+
+		events["session/deleted"]({ session_id = "s1" })
+		expect.falsy(mare.fs.exists(team .. "s1.json"))
+		expect.falsy(mare.fs.exists(team .. "s1.json.lock"))
+		expect.eq(mare.fs.read(team .. "s2.json"), s2_before)
+
+		-- a user who never used team has no <state>/team directory: nothing is created or logged
+		local fresh = tmp_dir .. "/fresh-state"
+		mare.fs.mkdir(fresh)
+		mare.paths.state = fresh
+		events["session/deleted"]({ session_id = "never-had-a-board" })
+		expect.falsy(mare.fs.exists(fresh .. "/team"))
+		expect.eq(#warned, 0)
+	end)
 
 	it("places the summary widget below-editor so notifications do not cover it (#87)", function()
 		expect.eq(widgets.team.slot, "below-editor")
