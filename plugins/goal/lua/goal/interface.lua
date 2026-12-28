@@ -60,8 +60,7 @@ return function(ctx, store, runtime, policy, cfg)
 		function(a)
 			local g, err = runtime.create(a.objective, a.token_budget, a.max_goal_rounds)
 			if g then
-				runtime.stopped = false
-				runtime.ready = true
+				runtime.arm()
 				runtime.attach()
 				runtime.kick()
 			end
@@ -149,16 +148,14 @@ return function(ctx, store, runtime, policy, cfg)
 				if has_references then
 					local res = runtime.resume_foreground(prepared.owner, ref_input_id)
 					if res.status == "started" then
-						runtime.stopped = false
-						runtime.ready = true
+						runtime.arm()
 						if attach then
 							runtime.attach()
 						end
 						return true
 					end
 					if res.status == "empty" then
-						runtime.stopped = false
-						runtime.ready = true
+						runtime.arm()
 						if attach then
 							runtime.attach()
 						end
@@ -180,8 +177,7 @@ return function(ctx, store, runtime, policy, cfg)
 					end
 					return false, res.error or ("Goal reference resume " .. tostring(res.status))
 				end
-				runtime.stopped = false
-				runtime.ready = true
+				runtime.arm()
 				if attach then
 					runtime.attach()
 				end
@@ -219,8 +215,7 @@ return function(ctx, store, runtime, policy, cfg)
 			elseif action == "resume" then
 				local g, err, kind = runtime.resume_user()
 				if kind == "goal" and g and g.status == "active" then
-					runtime.stopped = false
-					runtime.ready = true
+					runtime.arm()
 					runtime.attach()
 					runtime.kick()
 				end

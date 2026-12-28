@@ -1477,9 +1477,6 @@ describe("goal", function()
 		expect.eq(prompts, 1)
 	end)
 
-	-- dsh goal-round-driver.spec.ts:993 ('reserves no round for a goal paused while descendants
-	-- progress') and Claude Code's fix for a background report restarting stopped work: a wake turn
-	-- for finished background work is not the user, so it neither re-arms nor resets the goal.
 	-- Opening a session does not start unattended goal work. Ports dsh packages/goal/
 	-- goal-round-driver/tests/goal-round-driver.spec.ts:229 (waits for explicit resume) and :1120
 	-- (session-start edge disarms; resume starts the round).
@@ -1650,7 +1647,47 @@ describe("goal", function()
 		mare.task.sleep(0)
 		expect.eq(#reloaded.prompts, 1)
 		expect.eq(reloaded.goals:get().goal.activation, "armed")
+
+		-- a goal still disarmed from opening the session stays disarmed across a full /reload
+		mare_any.app.ready = function()
+			return false
+		end
+		local disarmed = harness("dis")
+		plugin.apply(disarmed.ctx, cfg)
+		disarmed.fire("app/ready", {})
+		expect.eq(#disarmed.prompts, 0)
+		expect.eq(disarmed.goals:get().goal.activation, "disarmed")
+		mare_any.app.ready = function()
+			return true
+		end
+		local again = harness("dis")
+		again.journals["reload-placeholder"] = {}
+		again.session_id = "reload-placeholder"
+		plugin.apply(again.ctx, cfg)
+		again.session_id = "dis"
+		again.fire("session/changed", { reason = "resume" })
+		again.fire("reload/completed", { reloaded = { "goal" } })
+		mare.task.sleep(0)
+		expect.eq(#again.prompts, 0)
+		expect.eq(again.goals:get().goal.activation, "disarmed")
+		-- a human turn lifts the disarm, and the next /reload keeps the goal going
+		again.human_turn("open-h3")
+		expect.eq(#again.prompts, 1)
+		local third = harness("dis")
+		third.journals["reload-placeholder"] = {}
+		third.session_id = "reload-placeholder"
+		plugin.apply(third.ctx, cfg)
+		third.session_id = "dis"
+		third.fire("session/changed", { reason = "resume" })
+		third.fire("reload/completed", { reloaded = { "goal" } })
+		mare.task.sleep(0)
+		expect.eq(#third.prompts, 1)
+		expect.eq(third.goals:get().goal.activation, "armed")
 	end)
+
+	-- dsh goal-round-driver.spec.ts:993 ('reserves no round for a goal paused while descendants
+	-- progress') and Claude Code's fix for a background report restarting stopped work: a wake turn
+	-- for finished background work is not the user, so it neither re-arms nor resets the goal.
 	it("a background notification turn does not resume a goal the user stopped", function()
 		local h = round_harness()
 		h.turn("h1", "prompt", HUMAN, "cancelled")

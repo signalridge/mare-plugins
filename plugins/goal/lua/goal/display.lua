@@ -112,8 +112,7 @@ return function(ctx, store, runtime)
 			return
 		end
 		if kind == "goal" and value and value.status == "active" then
-			runtime.stopped = false
-			runtime.ready = true
+			runtime.arm()
 			runtime.attach()
 			runtime.kick()
 		end
@@ -210,8 +209,7 @@ return function(ctx, store, runtime)
 				return
 			end
 			if value and value.status == "active" then
-				runtime.stopped = false
-				runtime.ready = true
+				runtime.arm()
 				runtime.attach()
 				runtime.kick()
 			end
