@@ -2,6 +2,8 @@
 
 Persistent session goals with idle continuation, round and token budgets, completion audits, and optional reference attachments.
 
+Automatic goal rounds wait while background subagents or workflow runs are still running. A background notification does not resume a goal you stopped.
+
 ## Command
 
 - `/goal <objective>`: start or replace the active session goal.

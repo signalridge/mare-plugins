@@ -42,7 +42,8 @@ All 24 manifests omit `platforms`, allowing Mare to load them on Linux, macOS, a
 Persistent session goals with idle continuation, round and token budgets, completion audits, and optional reference attachments.
 
 - **Category**: `agent` (`provide = { "goals" }`)
-- **Injects**: `session`, `agent`, `tools`, `context`, `commands`, `bus`, `policy`, `task` (follows optional `plan_mode`)
+- **Injects**: `session`, `agent`, `tools`, `context`, `commands`, `bus`, `policy`, `task` (follows optional `plan_mode` and `tasks`)
+- **Continuation**: an automatic goal round waits while a background subagent or workflow run is still running, and starts once the last one finishes. A notification turn for finished background work does not resume a goal the user stopped, and does not reset the audit round count.
 - **Tools** (mutating tools require an active model turn with `mare.exec.current()`; native callers use the `goals` service):
   - `get_goal`: no parameters. Returns the current goal, status, budgets, token usage, and elapsed time.
   - `create_goal`: required `objective` (`string`); optional `token_budget` (`integer`), `max_goal_rounds` (`integer`).
