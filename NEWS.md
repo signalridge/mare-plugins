@@ -9,6 +9,7 @@
 - `workflow`: `max_concurrent_agents = 0` is a fixed default of 8 on every platform instead of a `/proc/cpuinfo` count; `engine.lua` is split into focused modules (`#208`).
 - `goal`: opening a session with an active goal no longer starts an unattended round; the goal waits for a message or `/goal resume`.
 - `team` and `schedule`: deleting a session removes its shared board mirror and the durable tasks that target it.
+- `goal`: a new or edited objective is limited to 4000 characters.
 - Remove the unused `plugins.toml` migration table (Mare stopped reading it in v1.1.1) and add the shrink-only file-size ratchet to `just lint` (`#208`).
 
 ## 1.1.4

@@ -111,8 +111,11 @@ return function(ctx, store, serial, cfg, M, mutate)
 		if not cur then
 			return nil, "no current goal"
 		end
-		if objective ~= nil and (type(objective) ~= "string" or not objective:find("%S")) then
-			return nil, "objective must be non-empty"
+		-- /goal budget and /goal rounds pass the current objective back: one restored from before
+		-- the length cap must not block them
+		local objective_err = objective ~= nil and require("goal.definition").objective_error(objective)
+		if objective_err and (type(objective) ~= "string" or objective:match("^%s*(.-)%s*$") ~= cur.objective) then
+			return nil, objective_err
 		end
 		if budget ~= nil and not require("goal.journal").integer(budget, 1) then
 			return nil, "token budget must be a positive integer"

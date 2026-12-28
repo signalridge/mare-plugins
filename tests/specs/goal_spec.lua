@@ -846,6 +846,41 @@ describe("goal", function()
 		end
 	)
 
+	-- Ports Codex tui/src/chatwidget/tests/goal_validation.rs:52 (accepts an objective at the
+	-- limit); the rejection above it follows Codex protocol.rs:4692-4700 via ext/goal/src/tool.rs:220.
+	it("caps a new goal objective at 4000 characters but keeps longer restored objectives editable", function()
+		local h = round_harness()
+		local at_limit = string.rep("é", 4000)
+		expect.truthy(h.runtime.status("complete", true))
+		local over, err = h.runtime.create(at_limit .. "x")
+		expect.falsy(over)
+		expect.match(err, "at most 4000 characters")
+		expect.match(err, "reference its path")
+		local ok = h.runtime.create("  " .. at_limit .. "\n")
+		expect.truthy(ok)
+		expect.eq(ok.objective, at_limit)
+
+		-- a goal written before the cap still restores and its budget and rounds can change
+		local legacy = make_goal("legacy-long")
+		legacy.objective = string.rep("a", 5000)
+		local restored = round_harness()
+		for i = #restored.records, 1, -1 do
+			restored.records[i] = nil
+		end
+		restored.records[1] = { version = 2, revision = 1, cleared = false, goal = legacy }
+		restored.store.restore()
+		local cur = assert(restored.store.get())
+		expect.eq(cur.id, "legacy-long")
+		expect.eq(#cur.objective, 5000)
+		local edited = restored.runtime.edit(cur.objective, 100)
+		expect.truthy(edited)
+		expect.eq(edited.token_budget, 100)
+		expect.truthy(restored.runtime.edit(cur.objective, nil, 10))
+		local changed, changed_err = restored.runtime.edit(string.rep("b", 4001))
+		expect.falsy(changed)
+		expect.match(changed_err, "at most 4000 characters")
+		expect.eq(#assert(restored.store.get()).objective, 5000)
+	end)
 	it("preserves fold isolation, preview_replace isolation, and snapshot immutability", function()
 		local state = state_factory(ctx)
 		records = {}

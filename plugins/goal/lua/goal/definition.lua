@@ -1,9 +1,25 @@
 -- Independent validation of goal objective, token budget, and automatic round allowance.
 local M = {}
+-- The objective is resent in every goal turn and goal record; long task descriptions belong in a
+-- file the objective references.
+M.MAX_OBJECTIVE_CHARS = 4000
+-- Error for an objective that is blank or longer than the cap (characters of the trimmed text).
+function M.objective_error(objective)
+	if type(objective) ~= "string" or not objective:find("%S") then
+		return "objective must be non-empty"
+	end
+	local trimmed = objective:match("^%s*(.-)%s*$")
+	if (utf8.len(trimmed) or #trimmed) > M.MAX_OBJECTIVE_CHARS then
+		return "objective must be at most "
+			.. M.MAX_OBJECTIVE_CHARS
+			.. " characters; put long task descriptions in a file and reference its path"
+	end
+end
 function M.validate(cfg, objective, budget, max_rounds)
 	local integer = require("goal.journal").integer
-	if type(objective) ~= "string" or not objective:find("%S") then
-		return nil, "objective must be non-empty"
+	local objective_err = M.objective_error(objective)
+	if objective_err then
+		return nil, objective_err
 	end
 	if budget == nil then
 		budget = cfg.max_token_budget

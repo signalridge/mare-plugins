@@ -48,10 +48,14 @@ return function(ctx, store, runtime, policy, cfg)
 		end,
 		true
 	)
+	local objective = {
+		type = "string",
+		description = "Concise objective, at most 4000 characters; reference long task descriptions by file path.",
+	}
 	register(
 		"create_goal",
 		policy.create,
-		{ objective = { type = "string" }, token_budget = { type = "integer" }, max_goal_rounds = { type = "integer" } },
+		{ objective = objective, token_budget = { type = "integer" }, max_goal_rounds = { type = "integer" } },
 		{ "objective" },
 		function(a)
 			local g, err = runtime.create(a.objective, a.token_budget, a.max_goal_rounds)
