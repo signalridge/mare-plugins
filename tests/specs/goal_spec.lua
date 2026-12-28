@@ -3302,6 +3302,16 @@ describe("goal", function()
 		fire("app/ready")
 		local goals = assert(services.goals)
 		expect.eq(participant(nil, { messages = {} }), nil)
+		-- the model was last told of a fault that has since cleared: the fault-free view is disclosed
+		local faulted = {
+			role = "user",
+			notification = true,
+			content = { { type = "text", text = "goal fault" } },
+			context_disclosure = { namespace = "goal", state = { fault = "goal journal fault" } },
+		}
+		local cleared = participant(nil, { messages = { faulted } })
+		expect.eq(#cleared.disclosures, 1)
+		expect.eq(cleared.state.fault, nil)
 		goals:create(nil, "Static section objective")
 		expect.eq(#prompts, 1)
 		local before = sections["goal:state"].text()

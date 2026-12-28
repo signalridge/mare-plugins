@@ -62,7 +62,11 @@ return function(ctx, runtime)
 		local view = runtime.model_view()
 		local current = key_of(view)
 		local seen = visible(step.messages)
-		if current.goal_id == nil and current.fault == nil and (seen == nil or (seen and seen.goal_id == nil)) then
+		if
+			current.goal_id == nil
+			and current.fault == nil
+			and (seen == nil or (seen and seen.goal_id == nil and seen.fault == nil))
+		then
 			return nil
 		end
 		if
