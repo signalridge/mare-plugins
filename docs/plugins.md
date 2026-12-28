@@ -55,6 +55,7 @@ Persistent session goals with idle continuation, round and token budgets, comple
   - `blocked_after_consecutive_rounds` (`integer`, default `3`, min `1`): consecutive automatic goal rounds required before the model may mark a goal `blocked`.
   - `max_token_budget` (`integer | nil`, default `nil`, min `1`): optional ceiling and default token budget.
 - **Token budget**: counts uncached input, cache writes and output of the goal's model requests; cache reads are not counted.
+- **Model view**: the `goal:state` prompt section holds only the fixed update policy while a goal exists. The live goal data is in the goal tool replies and goal-turn prompts; a context notice (`agent:step_participant`) adds it when the newest of those shows another goal, lifecycle revision or fault.
 - **Core boundary**: `/goal` reference attachments use `ctx.agent:enqueue` and foreground recovery uses `ctx.agent:resume_input`. Failed or indeterminate enqueue receipts surface an explicit error; if `resume_input` is absent, foreground recovery returns `{ status = "empty" }` (failing only if `stop_reason == "references-pending"`).
 
 ### `plan-mode`
@@ -62,12 +63,12 @@ Persistent session goals with idle continuation, round and token budgets, comple
 Session-scoped planning mode with an active local-write gate and plan review tool. See [plugins/plan-mode/README.md](../plugins/plan-mode/README.md).
 
 - **Category**: `agent` (`provide = { "plan_mode" }`)
-- **Injects**: `session`, `context`, `commands`, `ui`, `agent`, `tools`, `bus`, `policy`, `task`, `llm` (follows optional `usage`, `workflows`, and `options`)
+- **Injects**: `session`, `commands`, `ui`, `agent`, `tools`, `bus`, `policy`, `task`, `llm` (follows optional `usage`, `workflows`, and `options`)
 - **Tool**: `exit_plan_mode` (admitted only while plan mode is active or entered). Required `plan` (`string`, Markdown starting with a `# ` heading). Returns `interaction_unavailable` and keeps plan mode active when no interactive responder (`mare.ui.can_respond()`) is available, or `plan_review_stale` if user input is queued.
 - **Command**: `/plan [off|status|effort|message]`
 - **Service (`plan_mode`, `expose = "lua"`)**: `active`, `state`, `effort` (all `session` scope)
 - **Options**:
-  - `section` (`string`): system prompt policy text injected while plan mode is active.
+  - `section` (`string`): policy text sent to the model as a context notice when plan mode turns on, and again after compaction while it stays on; leaving plan mode sends a one-line notice that the policy no longer applies. The system prompt does not change with plan mode.
   - `plan_effort` (`string | nil`, default `nil`): optional reasoning effort level applied in plan mode.
   - `effort_scope` (`"plan" | "global"`, default `"plan"`): scope of reasoning effort overrides.
   - `enforce` (`boolean`, default `true`): enforce local-write denial (including `todo_write`, `subagent`, `subagent_steer`, `workflow`, `terminal_*`, `job_write`, and `job_kill`), per-call prompts on `peer_send` and `unconfined` tools, and `read-only` sandboxing on confined shells and external tools; `false` falls back to soft guidance.
@@ -143,7 +144,8 @@ Shared multi-agent task board with directed acyclic dependencies, exclusive owne
 Whole-list task checklists with diff tracking, collapsible UI progress widget, and `plan-mode` guard.
 
 - **Category**: `agent` (`provide = { "todo" }`)
-- **Injects**: `tools`, `session`, `context`, `commands`, `ui`, `agent`, `policy`
+- **Injects**: `tools`, `session`, `commands`, `ui`, `agent`, `policy`
+- **Model view**: the checklist is not in the system prompt. The model sees it in the `todo_write` result; a context notice (`agent:step_participant`) repeats it only when no result is in view, such as after compaction, or says the list was reset.
 - **Tool**: `todo_write`
   - Required: `todos` (complete array replacing any previous list; pass `[]` to clear). Each entry requires `content` (`string`) and `status` (`"pending" | "in_progress" | "completed"`).
   - Optional: `explanation` (`string`).

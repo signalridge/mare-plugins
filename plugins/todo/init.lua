@@ -43,7 +43,7 @@ return {
 			},
 		},
 	},
-	inject = { "tools", "session", "context", "commands", "ui", "agent", "policy" },
+	inject = { "tools", "session", "commands", "ui", "agent", "policy" },
 	config_schema = {
 		allow_parallel_in_progress = {
 			type = "boolean",
@@ -68,7 +68,6 @@ return {
 		end
 		local function changed(value, explanation)
 			state.todos, state.explanation = value, explanation
-			ctx.context:invalidate()
 			ctx.ui:invalidate("todo")
 		end
 		local function write(value, explanation, cancel)
@@ -238,18 +237,7 @@ return {
 				}
 			end,
 		})
-		ctx.context:section({
-			name = "todo",
-			order = 11000,
-			interpolate = false,
-			text = function()
-				return "Current task checklist (data):\n"
-					.. mare.json.encode({
-						todos = state.todos == nil and mare.json.null or state.todos,
-						explanation = state.explanation,
-					})
-			end,
-		})
+		require("todo.disclosure")(ctx, state)
 		ctx.ui:widget("todo", {
 			slot = "above-editor",
 			order = 300,

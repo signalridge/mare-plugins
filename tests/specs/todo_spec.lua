@@ -6,12 +6,12 @@ local before_each = mare.test.before_each
 local after_each = mare.test.after_each
 local expect = mare.test.expect
 
-local plugin = support.load_plugin("todo", { "todo.model", "todo.view" })
+local plugin = support.load_plugin("todo", { "todo.disclosure", "todo.model", "todo.view" })
 local model = require("todo.model")
 local view = require("todo.view")
 
 describe("todo", function()
-	local events, tool, section, widget, cmd
+	local events, tool, sections, widget, cmd, participant, participant_opts
 	local info, records, writes, invalidations, tool_invalidations
 	local fail, switch_during_write
 	local activity_provider, provided
@@ -22,9 +22,13 @@ describe("todo", function()
 	local function put(content)
 		return tool.execute({ todos = mare.json.array({ { content = content, status = "pending" } }) })
 	end
+	-- what the checklist service reports (the plugin's public view of its state)
+	local function checklist()
+		return mare.json.encode(provided.snapshot())
+	end
 
 	before_each(function()
-		events, tool, section, widget, cmd = {}, nil, nil, nil, nil
+		events, tool, sections, widget, cmd, participant, participant_opts = {}, nil, {}, nil, nil, nil, nil
 		info = { session_epoch = "one", readonly = false }
 		records, writes, invalidations, tool_invalidations = {}, 0, 0, 0
 		fail, switch_during_write = false, false
@@ -47,6 +51,10 @@ describe("todo", function()
 					expect.eq(name, "todo")
 					activity_provider = callback
 				end,
+				step_participant = function(_, name, fn, opts)
+					expect.eq(name, "todo")
+					participant, participant_opts = fn, opts
+				end,
 			},
 			tools = {
 				register = function(_, _, def)
@@ -57,15 +65,15 @@ describe("todo", function()
 				end,
 			},
 			context = {
-				invalidate = function()
-					invalidations = invalidations + 1
-				end,
+				invalidate = function() end,
 				section = function(_, def)
-					section = def
+					sections[#sections + 1] = def
 				end,
 			},
 			ui = {
-				invalidate = function() end,
+				invalidate = function()
+					invalidations = invalidations + 1
+				end,
 				widget = function(_, _, def)
 					widget = def
 				end,
@@ -138,7 +146,7 @@ describe("todo", function()
 		expect.truthy(fail_res.is_error)
 		expect.eq(fail_res.error_code, "persist_failed")
 		expect.eq(invalidations, before)
-		expect.match(section.text(), "kept")
+		expect.match(checklist(), "kept")
 
 		info.readonly = true
 		local prior_writes = writes
@@ -146,7 +154,7 @@ describe("todo", function()
 		expect.truthy(ro_res.is_error)
 		expect.eq(ro_res.error_code, "readonly_session")
 		expect.eq(writes, prior_writes)
-		expect.match(section.text(), "kept")
+		expect.match(checklist(), "kept")
 
 		-- Read-only sessions allow prompts without bricking request/ready.
 		events["turn/started"]({ text = "new work" })
@@ -160,11 +168,11 @@ describe("todo", function()
 		fail = true
 		events["turn/started"]({ text = "new work" })
 		expect.eq(events["request/ready"]().decision, "deny")
-		expect.match(section.text(), "kept")
+		expect.match(checklist(), "kept")
 
 		fail = false
 		expect.eq(events["request/ready"](), nil)
-		expect.falsy(section.text():find("kept", 1, true))
+		expect.falsy(checklist():find("kept", 1, true))
 		expect.truthy(invalidations > before)
 		expect.eq(provided.snapshot().todos, mare.json.null)
 		expect.falsy(put("restored").is_error)
@@ -172,8 +180,8 @@ describe("todo", function()
 		records = { { version = 1, todos = mare.json.array({ { content = "other session", status = "completed" } }) } }
 		info.session_epoch = "two"
 		events["session/changed"]()
-		expect.match(section.text(), "other session")
-		expect.falsy(section.text():find("restored", 1, true))
+		expect.match(checklist(), "other session")
+		expect.falsy(checklist():find("restored", 1, true))
 		expect.eq(#widget.render(5, 0), 0)
 		expect.truthy(#widget.render(5, 1) <= 1)
 
@@ -188,7 +196,7 @@ describe("todo", function()
 		expect.truthy(cancelled.cancelled)
 		expect.eq(cancelled.error_code, "cancelled")
 		expect.eq(writes, cancel_writes)
-		expect.falsy(section.text():find("cancelled", 1, true))
+		expect.falsy(checklist():find("cancelled", 1, true))
 	end)
 
 	it("validates canonical items and computes diffs", function()
@@ -256,7 +264,7 @@ describe("todo", function()
 		local stale_res = put("stale")
 		expect.truthy(stale_res.is_error)
 		expect.eq(stale_res.error_code, "stale_session")
-		expect.falsy(section.text():find("stale", 1, true))
+		expect.falsy(checklist():find("stale", 1, true))
 		switch_during_write = false
 
 		expect.eq(plugin.config_schema.allow_parallel_in_progress.type, "boolean")
@@ -278,7 +286,7 @@ describe("todo", function()
 		expect.match(child_res.content, "child session storage is unavailable")
 		expect.eq(writes, child_writes)
 		expect.eq(provided.snapshot().todos, mare.json.null)
-		expect.falsy(section.text():find("child-item", 1, true))
+		expect.falsy(checklist():find("child-item", 1, true))
 	end)
 
 	it("renders view cards, bounded widget overflow, and /todos modal states", function()
@@ -369,7 +377,7 @@ describe("todo", function()
 
 	it("isolates corrupted restore() records and clears stale checklists on session/changed", function()
 		expect.falsy(put("session-a-task").is_error)
-		expect.match(section.text(), "session%-a%-task")
+		expect.match(checklist(), "session%-a%-task")
 
 		local logs = {}
 		local orig_log = mare.log
@@ -382,7 +390,7 @@ describe("todo", function()
 		mare.log = orig_log
 
 		expect.eq(provided.snapshot().todos, mare.json.null)
-		expect.falsy(section.text():find("session-a-task", 1, true))
+		expect.falsy(checklist():find("session-a-task", 1, true))
 		expect.truthy(#logs >= 1)
 	end)
 
@@ -417,7 +425,7 @@ describe("todo", function()
 
 	it("preserves confirmed checklist when all_records fails in the same session", function()
 		expect.falsy(put("keep-on-error").is_error)
-		expect.match(section.text(), "keep%-on%-error")
+		expect.match(checklist(), "keep%-on%-error")
 
 		local logs = {}
 		local orig_log = mare.log
@@ -441,7 +449,7 @@ describe("todo", function()
 		local snap = provided.snapshot()
 		expect.eq(#snap.todos, 1)
 		expect.eq(snap.todos[1].content, "keep-on-error")
-		expect.match(section.text(), "keep%-on%-error")
+		expect.match(checklist(), "keep%-on%-error")
 
 		-- Different session identity: still clears stale prior session checklist and logs structured error message.
 		logs = {}
@@ -506,5 +514,78 @@ describe("todo", function()
 		cmd.run("toggle")
 		expect.eq(last_notice.level, "info")
 		expect.truthy(last_notice.msg:find("expanded", 1, true))
+	end)
+	-- Port of Codex core/src/context/world_state/collaboration_mode_tests.rs:40
+	-- (instruction_updates_are_applied_once_in_retained_history): an update is sent once, never
+	-- again while it stays in history, and again once compaction removed it.
+	it("keeps the system prompt unchanged across todo_write and discloses the checklist only when unseen", function()
+		local function prompt_text()
+			local parts = {}
+			for _, def in ipairs(sections) do
+				parts[#parts + 1] = tostring(def.text() or "")
+			end
+			return table.concat(parts, "\0")
+		end
+		local function step(messages)
+			return participant(nil, { messages = messages, turn_id = "t1", step = 1 })
+		end
+		local function result_message(res)
+			return {
+				role = "tool_result",
+				tool_name = "todo_write",
+				content = { { type = "text", text = res.content } },
+			}
+		end
+		local function disclosure_message(out)
+			return {
+				role = "user",
+				notification = true,
+				content = { { type = "text", text = out.disclosures[1].text } },
+				context_disclosure = { namespace = "todo", state = out.state },
+			}
+		end
+		local user = { role = "user", content = { { type = "text", text = "track work" } } }
+
+		local before = prompt_text()
+		local res = put("first step")
+		expect.falsy(res.is_error)
+		expect.eq(prompt_text(), before)
+		expect.eq(participant_opts.output, "transaction")
+
+		-- the todo_write result already shows the current list
+		expect.eq(step({ user, result_message(res) }), nil)
+		-- after compaction neither carrier is left: exactly one disclosure carries the list
+		local restored = step({ user })
+		expect.eq(#restored.disclosures, 1)
+		expect.match(restored.disclosures[1].text, "first step")
+		expect.eq(step({ user, disclosure_message(restored) }), nil)
+		-- a failed write is not what the model sees: the earlier result still is
+		expect.eq(
+			step({
+				user,
+				result_message(res),
+				{
+					role = "tool_result",
+					tool_name = "todo_write",
+					is_error = true,
+					content = { { type = "text", text = "boom" } },
+				},
+			}),
+			nil
+		)
+
+		-- a new user prompt resets the list; the stale list in view gets one short notice
+		events["turn/started"]({ text = "new work" })
+		expect.eq(prompt_text(), before)
+		local cleared = step({ result_message(res), user })
+		expect.eq(#cleared.disclosures, 1)
+		expect.eq(cleared.disclosures[1].text, "Task checklist cleared.")
+		expect.eq(step({ result_message(res), user, disclosure_message(cleared) }), nil)
+		expect.eq(step({ user }), nil)
+
+		-- a child session owns no checklist
+		expect.falsy(put("again").is_error)
+		mare.mode = "child"
+		expect.eq(step({ user }), nil)
 	end)
 end)

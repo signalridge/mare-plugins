@@ -262,8 +262,7 @@ try:
         json.loads(line)["system"]
         for line in script_file.with_name("requests.jsonl").read_text(encoding="utf-8").splitlines()
     ]
-    assert any('"todos":null' in system for system in systems), systems[-1]
-    assert '"todos":[]' in systems[-1], systems[-1]
+    assert systems and all("Current task checklist" not in system for system in systems), systems[-1]
 finally:
     c.close()
 write_script([{"text": "new work"}])

@@ -71,13 +71,15 @@ jq -e '.ok == true and .detail == "passed"' "$tmp_root/contracts.json" >/dev/nul
 jq -s -e 'length == 1 and (.[0].active | not) and (.[0].system | contains("Plan mode (soft guidance) is active") | not)' "$PLAN_CAPTURE" >/dev/null
 : >"$PLAN_CAPTURE"
 PLAN_ACTION=on "$mare_bin" -C "$tmp_root/work" -p --json --session-id plan-e2e 'design the change' >"$tmp_root/run.jsonl"
-jq -s -e 'length == 1 and .[0].active and (.[0].system | contains("Plan mode (soft guidance) is active")) and (.[0].tools | any(.[]; .name == "exit_plan_mode"))' "$PLAN_CAPTURE" >/dev/null
+# The policy arrives as a context notice in the messages; the cached system prompt never changes.
+jq -s -e 'length == 1 and .[0].active and (.[0].system | contains("Plan mode (soft guidance) is active") | not) and (.[0].messages | tostring | contains("Plan mode (soft guidance) is active")) and (.[0].tools | any(.[]; .name == "exit_plan_mode"))' "$PLAN_CAPTURE" >/dev/null
 : >"$PLAN_CAPTURE"
 "$mare_bin" -C "$tmp_root/work" -p --resume plan-e2e 'refine the design' >"$tmp_root/resume.txt"
-jq -s -e 'length == 1 and .[0].active and (.[0].system | contains("Plan mode (soft guidance) is active"))' "$PLAN_CAPTURE" >/dev/null
+# Resuming with plan mode still on keeps the notice already in history instead of repeating it.
+jq -s -e 'length == 1 and .[0].active and (.[0].system | contains("Plan mode (soft guidance) is active") | not) and ([.[0].messages | tostring | match("Plan mode \\(soft guidance\\) is active"; "g")] | length == 1)' "$PLAN_CAPTURE" >/dev/null
 : >"$PLAN_CAPTURE"
 PLAN_ACTION=off "$mare_bin" -C "$tmp_root/work" -p --resume plan-e2e 'continue normally' >"$tmp_root/off.txt"
-jq -s -e 'length == 1 and (.[0].active | not) and (.[0].system | contains("Plan mode (soft guidance) is active") | not)' "$PLAN_CAPTURE" >/dev/null
+jq -s -e 'length == 1 and (.[0].active | not) and (.[0].system | contains("Plan mode (soft guidance) is active") | not) and (.[0].messages | tostring | (contains("Plan mode ended.") or contains("The user switched plan mode off.")))' "$PLAN_CAPTURE" >/dev/null
 : >"$PLAN_CAPTURE"
 "$mare_bin" -C "$tmp_root/work" -p --resume plan-e2e 'still normal' >"$tmp_root/off-resume.txt"
 jq -s -e 'length == 1 and (.[0].active | not)' "$PLAN_CAPTURE" >/dev/null
@@ -93,7 +95,7 @@ printf '[{"tool_calls":[{"name":"read","arguments":{"path":"input.txt"}}]},{"tex
 PLAN_FREEZE_RACE=1 PLAN_TRANSFORM_CHAIN="$tmp_root/transform-chain.jsonl" "$mare_bin" -C "$tmp_root/work" --yolo -p --no-session 'frozen selection race' >"$tmp_root/frozen.txt"
 # the probe's context/transform listener took (history, model, next) and the rest of the chain ran
 jq -s -e 'length >= 1 and all(.[]; .history and .model and .returned)' "$tmp_root/transform-chain.jsonl" >/dev/null
-jq -s -e 'length >= 2 and .[0].active and .[0].pending == false and (.[0].system | contains("Plan mode (soft guidance) is active")) and (.[1:] | all(.[]; (.active | not) and (.system | contains("Plan mode (soft guidance) is active") | not)))' "$PLAN_CAPTURE" >/dev/null
+jq -s -e 'length >= 2 and .[0].active and .[0].pending == false and (.[0].messages | tostring | contains("Plan mode (soft guidance) is active")) and all(.[]; .system | contains("Plan mode (soft guidance) is active") | not) and (.[1:] | all(.[]; .active | not))' "$PLAN_CAPTURE" >/dev/null
 
 # Compare plan-only and global effort scopes, including a model without an effort parameter.
 printf '[{"text":"ok"}]' >"$tmp_root/script.json"

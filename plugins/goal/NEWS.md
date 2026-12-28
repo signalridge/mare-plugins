@@ -4,6 +4,7 @@
 
 - Wait with automatic goal rounds while a background subagent or workflow run is still running, and start the next round once the last one finishes. A notification turn for finished background work no longer resumes a goal the user stopped or resets the audit round count.
 - Count uncached input, cache writes and output toward the goal token budget; cache reads are no longer counted.
+- The `goal:state` prompt section keeps only the fixed update policy. The live goal data, whose usage counters changed on every request and invalidated the provider's prompt cache, reaches the model through the goal tool replies, goal-turn prompts and a context notice when those do not show the current goal, lifecycle revision or fault.
 
 ## 1.1.4
 

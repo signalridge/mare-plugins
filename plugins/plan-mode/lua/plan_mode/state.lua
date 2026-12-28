@@ -69,10 +69,14 @@ return function(ctx, changed)
 	local kick_tx, kick_rx = mare.task.channel()
 	local worker
 
+	local function narration(active)
+		return "The user switched plan mode " .. (active and "on" or "off") .. "."
+	end
+
 	local function maybe_narrate(active, narrate)
 		if narrate and last_request_active ~= nil and last_request_active ~= active then
 			last_request_active = active
-			ctx.agent:notify("The user switched plan mode " .. (active and "on" or "off") .. ".", { wake = false })
+			ctx.agent:notify(narration(active), { wake = false })
 		end
 	end
 
@@ -114,7 +118,6 @@ return function(ctx, changed)
 		if e ~= E then
 			return
 		end
-		ctx.context:invalidate()
 		changed(reason)
 	end
 	function deps.alive(e)
@@ -186,6 +189,9 @@ return function(ctx, changed)
 
 	local M = {}
 
+	--- The notice a user switch adds to the conversation (see maybe_narrate).
+	M.narration = narration
+
 	local function matches_coordinator(e, info)
 		if not e then
 			return false
@@ -209,7 +215,6 @@ return function(ctx, changed)
 				mare.log("warn", "Plan mode restore failed: " .. tostring(err))
 				E.fault = tostring(err)
 				E.fault_kind = fault_kind
-				ctx.context:invalidate()
 				changed("restore")
 				return
 			end
@@ -221,7 +226,6 @@ return function(ctx, changed)
 			close("Session changed while saving plan mode", "session_changed")
 			build(info)
 		end
-		ctx.context:invalidate()
 		changed("restore")
 	end
 
@@ -233,7 +237,7 @@ return function(ctx, changed)
 		return E
 	end
 
-	--- Every reader (gate, prompt section, banner, plan_mode.active) sees `active = gate`.
+	--- Every reader (gate, context notice, banner, plan_mode.active) sees `active = gate`.
 	function M.current()
 		local e = E
 		if not e then
@@ -310,13 +314,11 @@ return function(ctx, changed)
 		then
 			e.desired = nil
 			e.seq = e.seq + 1 -- the latest choice changed: an open review becomes stale.
-			ctx.context:invalidate()
 			changed("cancelled")
 			return true, "cancelled"
 		end
 		e:intend(active, narrate == true, plan, recovering_corrupt)
 		if busy and not e.running then
-			ctx.context:invalidate()
 			changed("queued")
 			return true, "queued"
 		end

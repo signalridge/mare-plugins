@@ -348,18 +348,15 @@ return function(ctx, store, runtime, policy, cfg)
 			end
 		end,
 	})
+	-- Static while a goal exists: the live goal data goes to the model as step disclosures.
 	ctx.context:section({
 		name = "goal:state",
 		order = 1510,
 		interpolate = false,
 		text = function()
 			sync_guidance()
-			local g = store.get()
-			return g
-					and (policy.update .. "\nCurrent goal data (use get_goal for authoritative state):\n" .. mare.json.encode(
-						runtime.model_view()
-					))
-				or nil
+			return store.get() and policy.update or nil
 		end,
 	})
+	require("goal.disclosure")(ctx, runtime)
 end

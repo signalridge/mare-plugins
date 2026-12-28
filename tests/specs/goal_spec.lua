@@ -11,6 +11,7 @@ local plugin = support.load_plugin("goal", {
 	"goal.control",
 	"goal.defer",
 	"goal.definition",
+	"goal.disclosure",
 	"goal.display",
 	"goal.input",
 	"goal.interface",
@@ -87,6 +88,7 @@ local function round_harness()
 			end,
 		},
 		agent = {
+			step_participant = function() end,
 			get = function()
 				return { busy = false, queued = 0 }
 			end,
@@ -495,6 +497,7 @@ describe("goal", function()
 			return "metered-goal"
 		end
 		ctx.agent = {
+			step_participant = function() end,
 			get = function()
 				return { busy = false, turn_id = "human-meter" }
 			end,
@@ -538,6 +541,7 @@ describe("goal", function()
 			return "metered-goal"
 		end
 		ctx.agent = {
+			step_participant = function() end,
 			get = function()
 				return { busy = false, turn_id = "human-meter" }
 			end,
@@ -624,6 +628,7 @@ describe("goal", function()
 			local steered = {}
 			local active_turn_id = "human-parity"
 			ctx.agent = {
+				step_participant = function() end,
 				get = function()
 					return { busy = true, turn_id = active_turn_id, queued = 0 }
 				end,
@@ -928,6 +933,7 @@ describe("goal", function()
 			local resume_mode = "started"
 			local commands, listeners = {}, {}
 			ctx.agent = {
+				step_participant = function() end,
 				get = function()
 					return { busy = agent_busy, queued = 0 }
 				end,
@@ -1091,6 +1097,7 @@ describe("goal", function()
 					end,
 				},
 				agent = {
+					step_participant = function() end,
 					get = function()
 						return { busy = false }
 					end,
@@ -1245,6 +1252,7 @@ describe("goal", function()
 					end,
 				},
 				agent = {
+					step_participant = function() end,
 					get = function()
 						return { busy = false, queued = 0 }
 					end,
@@ -1362,6 +1370,7 @@ describe("goal", function()
 				end,
 			},
 			agent = {
+				step_participant = function() end,
 				get = function()
 					return { busy = false, queued = 0 }
 				end,
@@ -1614,6 +1623,7 @@ describe("goal", function()
 						end,
 					},
 					agent = {
+						step_participant = function() end,
 						get = function()
 							return { busy = false, queued = 0 }
 						end,
@@ -1946,6 +1956,7 @@ describe("goal", function()
 						end,
 					})
 					s_ctx:provide("agent", {
+						step_participant = function() end,
 						get = function()
 							return { busy = false, queued = 0 }
 						end,
@@ -2072,6 +2083,7 @@ describe("goal", function()
 					end,
 				},
 				agent = {
+					step_participant = function() end,
 					get = function()
 						return { busy = agent_busy, queued = 0 }
 					end,
@@ -2294,6 +2306,7 @@ describe("goal", function()
 				end,
 			},
 			agent = {
+				step_participant = function() end,
 				get = function()
 					return { busy = false, queued = 0 }
 				end,
@@ -2347,7 +2360,11 @@ describe("goal", function()
 		"disambiguates model journal_revision from goal.ref.revision across get_goal -> journal advance -> update_goal",
 		function()
 			info = { session_id = "rev-session", session_epoch = "rev-epoch" }
+			local goal_participant
 			ctx.agent = {
+				step_participant = function(_, _, fn)
+					goal_participant = fn
+				end,
 				get = function()
 					return { busy = true, turn_id = "rev-turn", queued = 0 }
 				end,
@@ -2407,7 +2424,8 @@ describe("goal", function()
 			expect.eq(created.details.goal.ref.revision, 1)
 			expect.eq(provided.get().revision, 1)
 
-			local sec_json = sections["goal:state"].text():match("Current goal data .-\n(.+)$")
+			local disclosed = goal_participant(nil, { messages = {} })
+			local sec_json = disclosed.disclosures[1].text:match("Current goal data .-\n(.+)$")
 			local sec_view = mare.json.decode(sec_json)
 			expect.eq(sec_view.revision, nil)
 			expect.eq(sec_view.journal_revision, 1)
@@ -2485,6 +2503,7 @@ describe("goal", function()
 				end,
 			},
 			agent = {
+				step_participant = function() end,
 				get = function()
 					return { busy = false, queued = 0 }
 				end,
@@ -2568,6 +2587,7 @@ describe("goal", function()
 				end,
 			},
 			agent = {
+				step_participant = function() end,
 				get = function()
 					return { busy = false, queued = 0 }
 				end,
@@ -2672,6 +2692,7 @@ describe("goal", function()
 					end,
 				},
 				agent = {
+					step_participant = function() end,
 					get = function()
 						return { busy = false, queued = 0 }
 					end,
@@ -2826,6 +2847,7 @@ describe("goal", function()
 					end,
 				},
 				agent = {
+					step_participant = function() end,
 					get = function()
 						return { busy = false, queued = 0 }
 					end,
@@ -2947,5 +2969,130 @@ describe("goal", function()
 		expect.error(function()
 			plugin.apply(h5.ctx, { default_max_rounds = 16, blocked_after_consecutive_rounds = 3 })
 		end)
+	end)
+	-- Ports the shape of Codex core/src/context/world_state/collaboration_mode_tests.rs:40: an
+	-- update is sent once, not again while a carrier of it stays in history, and again after
+	-- compaction. The goal tool replies and goal-turn prompts are carriers too.
+	it("keeps the goal section static and discloses the live goal view only when unseen", function()
+		local listeners, prompts, tools, sections, services, g_records = {}, {}, {}, {}, {}, {}
+		local participant
+		local busy = false
+		local g_ctx = with_kernel_task({
+			session = {
+				info = function()
+					return { session_id = "s-view", session_epoch = "e1", ephemeral = false, readonly = false }
+				end,
+				available = function()
+					return true
+				end,
+				list_records = function()
+					return { data = g_records }
+				end,
+				add_record = function(_, _, value)
+					g_records[#g_records + 1] = value
+					return { durable = true }
+				end,
+			},
+			agent = {
+				get = function()
+					return { busy = busy, queued = 0 }
+				end,
+				list_queue = function()
+					return { data = {} }
+				end,
+				prompt = function(_, text)
+					busy = true
+					prompts[#prompts + 1] = text
+					return { status = "started", turn_id = "auto-view-" .. #prompts }
+				end,
+				cancel = function() end,
+				register_activity = function() end,
+				step_participant = function(_, name, fn, opts)
+					expect.eq(name, "goal")
+					expect.eq(opts.output, "transaction")
+					participant = fn
+				end,
+			},
+			context = {
+				invalidate = function() end,
+				section = function(_, spec)
+					sections[spec.name] = spec
+				end,
+			},
+			ui = { invalidate = function() end },
+			commands = { register = function() end },
+			tools = {
+				register = function(_, name, spec)
+					tools[name] = spec
+					return function() end
+				end,
+			},
+			policy = { voter = function() end },
+			bus = { emit = function() end },
+			on = function(_, name, fn)
+				listeners[name] = listeners[name] or {}
+				listeners[name][#listeners[name] + 1] = fn
+			end,
+			provide = function(_, name, svc)
+				services[name] = svc
+			end,
+			after = function()
+				return { cancel = function() end }
+			end,
+			effect = function() end,
+			inject = function() end,
+		})
+		local function fire(name, ev)
+			for _, fn in ipairs(listeners[name] or {}) do
+				fn(ev)
+			end
+		end
+		mare.exec = setmetatable({
+			current = function()
+				return true
+			end,
+		}, { __index = orig_exec })
+		plugin.apply(g_ctx, { default_max_rounds = 256, blocked_after_consecutive_rounds = 3 })
+		fire("app/ready")
+		local goals = assert(services.goals)
+		expect.eq(participant(nil, { messages = {} }), nil)
+		goals:create(nil, "Static section objective")
+		expect.eq(#prompts, 1)
+		local before = sections["goal:state"].text()
+		local function step(messages)
+			return participant(nil, { messages = messages, turn_id = "t1", step = 1 })
+		end
+		local turn_prompt =
+			{ role = "user", source = "goal", notification = true, content = { { type = "text", text = prompts[1] } } }
+		expect.eq(step({ turn_prompt }), nil)
+
+		-- usage accounting moves the counters and the journal, not what the model must be told
+		fire("turn/started", { turn_id = "auto-view-1", trigger = "prompt", source = "goal" })
+		fire("step/started", { request_id = "req-view-1" })
+		fire("llm/usage", { purpose = "agent", request_id = "req-view-1", usage = { input = 50, output = 10 } })
+		expect.truthy(goals:get().goal.tokens_used > 0)
+		expect.eq(sections["goal:state"].text(), before)
+		expect.eq(step({ turn_prompt }), nil)
+
+		-- a lifecycle change: the section stays, the update_goal reply is the newest view
+		local ref = goals:get().goal.ref
+		local paused = tools.update_goal.execute({ status = "paused", goal_id = ref.goal_id, revision = ref.revision })
+		expect.falsy(paused.is_error)
+		expect.eq(sections["goal:state"].text(), before)
+		local reply =
+			{ role = "tool_result", tool_name = "update_goal", content = { { type = "text", text = paused.content } } }
+		expect.eq(step({ turn_prompt, reply }), nil)
+		-- without the reply (compaction kept only the older prompt) the new view is disclosed once
+		local out = step({ turn_prompt })
+		expect.eq(#out.disclosures, 1)
+		expect.match(out.disclosures[1].text, '"status":"paused"')
+		local shown = {
+			role = "user",
+			notification = true,
+			content = { { type = "text", text = out.disclosures[1].text } },
+			context_disclosure = { namespace = "goal", state = out.state },
+		}
+		expect.eq(step({ turn_prompt, shown }), nil)
+		expect.truthy(step({}))
 	end)
 end)

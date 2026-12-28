@@ -4,6 +4,7 @@
 
 - Add four plugins: `usage-stats` (`/stats` for cross-session usage and cost, `#201`), `memory` (agent-managed project and user notes, `#203`), `otel` (opt-in OTLP/HTTP JSON export of turns, tool calls and usage, `#204`) and `provider-vertex` (Claude and Gemini on Google Vertex AI, `#205`).
 - `goal`: automatic rounds wait for running background subagents and workflow runs, background notifications no longer resume a stopped goal or reset its audit, and the token budget no longer counts cache reads.
+- `todo`, `plan-mode` and `goal`: live checklist, plan-mode policy and goal data no longer sit in the system prompt, where each change invalidated the provider's prompt cache for the whole conversation; they reach the model through tool results and context notices sent only on a change.
 - `hooks`: a discovered matcher group whose matcher mare's regex engine cannot compile is skipped with a warning instead of blocking every request.
 - `workflow`: `max_concurrent_agents = 0` is a fixed default of 8 on every platform instead of a `/proc/cpuinfo` count; `engine.lua` is split into focused modules (`#208`).
 - `team` and `schedule`: deleting a session removes its shared board mirror and the durable tasks that target it.
