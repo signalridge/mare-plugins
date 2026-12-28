@@ -11,10 +11,12 @@ local plugin = support.load_plugin("goal", {
 	"goal.control",
 	"goal.defer",
 	"goal.definition",
+	"goal.disclosure",
 	"goal.display",
 	"goal.input",
 	"goal.interface",
 	"goal.journal",
+	"goal.opening",
 	"goal.policy",
 	"goal.queue",
 	"goal.runtime",
@@ -87,6 +89,7 @@ local function round_harness()
 			end,
 		},
 		agent = {
+			step_participant = function() end,
 			get = function()
 				return { busy = false, queued = 0 }
 			end,
@@ -176,6 +179,7 @@ describe("goal", function()
 		if type(mare.g) == "table" then
 			orig_goal_app_ready = mare.g["goal.app_ready"]
 			mare.g["goal.app_ready"] = nil
+			mare.g["goal.session"] = nil
 		else
 			orig_goal_app_ready = nil
 		end
@@ -265,6 +269,7 @@ describe("goal", function()
 		mare_any.app = orig_app_ns
 		if type(mare.g) == "table" then
 			mare.g["goal.app_ready"] = orig_goal_app_ready
+			mare.g["goal.session"] = nil
 		end
 	end)
 
@@ -495,6 +500,7 @@ describe("goal", function()
 			return "metered-goal"
 		end
 		ctx.agent = {
+			step_participant = function() end,
 			get = function()
 				return { busy = false, turn_id = "human-meter" }
 			end,
@@ -538,6 +544,7 @@ describe("goal", function()
 			return "metered-goal"
 		end
 		ctx.agent = {
+			step_participant = function() end,
 			get = function()
 				return { busy = false, turn_id = "human-meter" }
 			end,
@@ -624,6 +631,7 @@ describe("goal", function()
 			local steered = {}
 			local active_turn_id = "human-parity"
 			ctx.agent = {
+				step_participant = function() end,
 				get = function()
 					return { busy = true, turn_id = active_turn_id, queued = 0 }
 				end,
@@ -838,6 +846,41 @@ describe("goal", function()
 		end
 	)
 
+	-- Ports Codex tui/src/chatwidget/tests/goal_validation.rs:52 (accepts an objective at the
+	-- limit); the rejection above it follows Codex protocol.rs:4692-4700 via ext/goal/src/tool.rs:220.
+	it("caps a new goal objective at 4000 characters but keeps longer restored objectives editable", function()
+		local h = round_harness()
+		local at_limit = string.rep("é", 4000)
+		expect.truthy(h.runtime.status("complete", true))
+		local over, err = h.runtime.create(at_limit .. "x")
+		expect.falsy(over)
+		expect.match(err, "at most 4000 characters")
+		expect.match(err, "reference its path")
+		local ok = h.runtime.create("  " .. at_limit .. "\n")
+		expect.truthy(ok)
+		expect.eq(ok.objective, at_limit)
+
+		-- a goal written before the cap still restores and its budget and rounds can change
+		local legacy = make_goal("legacy-long")
+		legacy.objective = string.rep("a", 5000)
+		local restored = round_harness()
+		for i = #restored.records, 1, -1 do
+			restored.records[i] = nil
+		end
+		restored.records[1] = { version = 2, revision = 1, cleared = false, goal = legacy }
+		restored.store.restore()
+		local cur = assert(restored.store.get())
+		expect.eq(cur.id, "legacy-long")
+		expect.eq(#cur.objective, 5000)
+		local edited = restored.runtime.edit(cur.objective, 100)
+		expect.truthy(edited)
+		expect.eq(edited.token_budget, 100)
+		expect.truthy(restored.runtime.edit(cur.objective, nil, 10))
+		local changed, changed_err = restored.runtime.edit(string.rep("b", 4001))
+		expect.falsy(changed)
+		expect.match(changed_err, "at most 4000 characters")
+		expect.eq(#assert(restored.store.get()).objective, 5000)
+	end)
 	it("preserves fold isolation, preview_replace isolation, and snapshot immutability", function()
 		local state = state_factory(ctx)
 		records = {}
@@ -928,6 +971,7 @@ describe("goal", function()
 			local resume_mode = "started"
 			local commands, listeners = {}, {}
 			ctx.agent = {
+				step_participant = function() end,
 				get = function()
 					return { busy = agent_busy, queued = 0 }
 				end,
@@ -1091,6 +1135,7 @@ describe("goal", function()
 					end,
 				},
 				agent = {
+					step_participant = function() end,
 					get = function()
 						return { busy = false }
 					end,
@@ -1245,6 +1290,7 @@ describe("goal", function()
 					end,
 				},
 				agent = {
+					step_participant = function() end,
 					get = function()
 						return { busy = false, queued = 0 }
 					end,
@@ -1362,6 +1408,7 @@ describe("goal", function()
 				end,
 			},
 			agent = {
+				step_participant = function() end,
 				get = function()
 					return { busy = false, queued = 0 }
 				end,
@@ -1428,6 +1475,214 @@ describe("goal", function()
 		fire("session/switch-completed", { committed = true })
 		expect.eq(store.get().status, "active")
 		expect.eq(prompts, 1)
+	end)
+
+	-- Opening a session does not start unattended goal work. Ports dsh packages/goal/
+	-- goal-round-driver/tests/goal-round-driver.spec.ts:229 (waits for explicit resume) and :1120
+	-- (session-start edge disarms; resume starts the round).
+	it("opening a session with an active goal waits for a human turn or /goal resume", function()
+		local function harness(session_id)
+			local saved = make_goal("open-" .. session_id)
+			saved.last_reason = "disposed"
+			local h = { listeners = {}, prompts = {}, selects = {}, notices = {}, session_id = session_id }
+			h.journal = { { version = 2, revision = 1, cleared = false, goal = saved } }
+			local journals = { [session_id] = h.journal }
+			h.journals = journals
+			h.ctx = {
+				session = {
+					info = function()
+						return { session_id = h.session_id, session_epoch = "e1" }
+					end,
+					identity = function()
+						return "owner:" .. h.session_id
+					end,
+					available = function()
+						return true
+					end,
+					list_records = function()
+						return { data = journals[h.session_id] or {} }
+					end,
+					add_record = function(_, _, value)
+						local list = journals[h.session_id]
+						list[#list + 1] = value
+						return { durable = true }
+					end,
+				},
+				agent = {
+					get = function()
+						return { busy = h.busy == true, queued = 0 }
+					end,
+					list_queue = function()
+						return { data = {} }
+					end,
+					resume_input = function()
+						return { status = "empty" }
+					end,
+					prompt = function(_, text)
+						h.busy = true
+						h.prompts[#h.prompts + 1] = text
+						return { status = "started", turn_id = "open-auto-" .. #h.prompts }
+					end,
+					cancel = function() end,
+					register_activity = function() end,
+					step_participant = function() end,
+				},
+				context = { invalidate = function() end, section = function() end },
+				ui = { invalidate = function() end },
+				commands = {
+					register = function(_, name, def)
+						if name == "goal" then
+							h.command = def
+						end
+					end,
+				},
+				tools = { register = function() end },
+				policy = { voter = function() end },
+				bus = { emit = function() end },
+				on = function(_, name, fn)
+					h.listeners[name] = h.listeners[name] or {}
+					h.listeners[name][#h.listeners[name] + 1] = fn
+				end,
+				provide = function(_, name, svc)
+					if name == "goals" then
+						h.goals = svc
+					end
+				end,
+				after = function(_, _, fn)
+					fn()
+					return { cancel = function() end }
+				end,
+				effect = function() end,
+				inject = function() end,
+			}
+			with_kernel_task(h.ctx)
+			function h.fire(name, ev)
+				for _, fn in ipairs(h.listeners[name] or {}) do
+					fn(ev)
+				end
+			end
+			function h.human_turn(turn_id)
+				h.fire("turn/started", { turn_id = turn_id, trigger = "prompt" })
+				h.fire("item/completed", { item = { type = "user_message", message = HUMAN } })
+				h.fire("turn/completed", { turn_id = turn_id, status = "completed", termination_reason = "completed" })
+			end
+			return h
+		end
+		local mare_any = mare --[[@as { app?: any }]]
+		mare_any.app = {
+			ready = function()
+				return false
+			end,
+		}
+		local cfg = { default_max_rounds = 16, blocked_after_consecutive_rounds = 3 }
+
+		-- cold start (`mare -c`): app/ready does not start a round; a human turn re-arms the goal
+		local cold = harness("cold")
+		mare.ui.select = function(opts)
+			cold.selects[#cold.selects + 1] = opts
+			return nil, "unavailable"
+		end
+		mare.ui.notify = function(msg)
+			cold.notices[#cold.notices + 1] = msg
+		end
+		plugin.apply(cold.ctx, cfg)
+		cold.fire("app/ready", {})
+		expect.eq(#cold.prompts, 0)
+		expect.eq(cold.goals:get().goal.activation, "disarmed")
+		expect.eq(#cold.selects, 1)
+		expect.match(cold.notices[#cold.notices], "/goal resume")
+		-- the same session restored again (a later session/changed) stays disarmed
+		cold.fire("session/changed", { reason = "resume" })
+		expect.eq(#cold.prompts, 0)
+		expect.eq(cold.goals:get().goal.activation, "disarmed")
+		cold.human_turn("open-h1")
+		expect.eq(#cold.prompts, 1)
+
+		-- cold start, then /goal resume re-arms it
+		local resumed = harness("cold-resume")
+		mare.ui.select = function()
+			return nil, "unavailable"
+		end
+		plugin.apply(resumed.ctx, cfg)
+		resumed.fire("app/ready", {})
+		expect.eq(#resumed.prompts, 0)
+		resumed.command.run("resume")
+		expect.eq(#resumed.prompts, 1)
+
+		-- a running app switches to another session that has an active goal: no round starts
+		local switch = harness("first")
+		switch.journals.first = {}
+		plugin.apply(switch.ctx, cfg)
+		switch.fire("app/ready", {})
+		local other = make_goal("open-second")
+		other.last_reason = "completed"
+		switch.journals.second = { { version = 2, revision = 1, cleared = false, goal = other } }
+		switch.session_id = "second"
+		switch.fire("session/changed", { reason = "resume" })
+		expect.eq(switch.goals:get().goal.id, "open-second")
+		expect.eq(#switch.prompts, 0)
+		expect.eq(switch.goals:get().goal.activation, "disarmed")
+		-- the same session changing again (e.g. after /reload) is not an opening
+		switch.human_turn("open-h2")
+		expect.eq(#switch.prompts, 1)
+		switch.fire("session/changed", { reason = "reload" })
+		expect.eq(switch.goals:get().goal.activation, "armed")
+
+		-- /reload applies into an app that is already ready: an app/ready seen afterwards is no
+		-- cold start, and the restored goal keeps going (#166)
+		mare_any.app = {
+			ready = function()
+				return true
+			end,
+		}
+		-- the new instance applies on a placeholder session, then gets the process's session back
+		mare.g["goal.session"] = "reloaded"
+		local reloaded = harness("reloaded")
+		reloaded.journals["reload-placeholder"] = {}
+		reloaded.session_id = "reload-placeholder"
+		plugin.apply(reloaded.ctx, cfg)
+		reloaded.session_id = "reloaded"
+		reloaded.fire("session/changed", { reason = "resume" })
+		reloaded.fire("reload/completed", { reloaded = { "goal" } })
+		mare.task.sleep(0)
+		expect.eq(#reloaded.prompts, 1)
+		expect.eq(reloaded.goals:get().goal.activation, "armed")
+
+		-- a goal still disarmed from opening the session stays disarmed across a full /reload
+		mare_any.app.ready = function()
+			return false
+		end
+		local disarmed = harness("dis")
+		plugin.apply(disarmed.ctx, cfg)
+		disarmed.fire("app/ready", {})
+		expect.eq(#disarmed.prompts, 0)
+		expect.eq(disarmed.goals:get().goal.activation, "disarmed")
+		mare_any.app.ready = function()
+			return true
+		end
+		local again = harness("dis")
+		again.journals["reload-placeholder"] = {}
+		again.session_id = "reload-placeholder"
+		plugin.apply(again.ctx, cfg)
+		again.session_id = "dis"
+		again.fire("session/changed", { reason = "resume" })
+		again.fire("reload/completed", { reloaded = { "goal" } })
+		mare.task.sleep(0)
+		expect.eq(#again.prompts, 0)
+		expect.eq(again.goals:get().goal.activation, "disarmed")
+		-- a human turn lifts the disarm, and the next /reload keeps the goal going
+		again.human_turn("open-h3")
+		expect.eq(#again.prompts, 1)
+		local third = harness("dis")
+		third.journals["reload-placeholder"] = {}
+		third.session_id = "reload-placeholder"
+		plugin.apply(third.ctx, cfg)
+		third.session_id = "dis"
+		third.fire("session/changed", { reason = "resume" })
+		third.fire("reload/completed", { reloaded = { "goal" } })
+		mare.task.sleep(0)
+		expect.eq(#third.prompts, 1)
+		expect.eq(third.goals:get().goal.activation, "armed")
 	end)
 
 	-- dsh goal-round-driver.spec.ts:993 ('reserves no round for a goal paused while descendants
@@ -1614,6 +1869,7 @@ describe("goal", function()
 						end,
 					},
 					agent = {
+						step_participant = function() end,
 						get = function()
 							return { busy = false, queued = 0 }
 						end,
@@ -1946,6 +2202,7 @@ describe("goal", function()
 						end,
 					})
 					s_ctx:provide("agent", {
+						step_participant = function() end,
 						get = function()
 							return { busy = false, queued = 0 }
 						end,
@@ -2072,6 +2329,7 @@ describe("goal", function()
 					end,
 				},
 				agent = {
+					step_participant = function() end,
 					get = function()
 						return { busy = agent_busy, queued = 0 }
 					end,
@@ -2294,6 +2552,7 @@ describe("goal", function()
 				end,
 			},
 			agent = {
+				step_participant = function() end,
 				get = function()
 					return { busy = false, queued = 0 }
 				end,
@@ -2347,7 +2606,11 @@ describe("goal", function()
 		"disambiguates model journal_revision from goal.ref.revision across get_goal -> journal advance -> update_goal",
 		function()
 			info = { session_id = "rev-session", session_epoch = "rev-epoch" }
+			local goal_participant
 			ctx.agent = {
+				step_participant = function(_, _, fn)
+					goal_participant = fn
+				end,
 				get = function()
 					return { busy = true, turn_id = "rev-turn", queued = 0 }
 				end,
@@ -2407,7 +2670,8 @@ describe("goal", function()
 			expect.eq(created.details.goal.ref.revision, 1)
 			expect.eq(provided.get().revision, 1)
 
-			local sec_json = sections["goal:state"].text():match("Current goal data .-\n(.+)$")
+			local disclosed = goal_participant(nil, { messages = {} })
+			local sec_json = disclosed.disclosures[1].text:match("Current goal data .-\n(.+)$")
 			local sec_view = mare.json.decode(sec_json)
 			expect.eq(sec_view.revision, nil)
 			expect.eq(sec_view.journal_revision, 1)
@@ -2485,6 +2749,7 @@ describe("goal", function()
 				end,
 			},
 			agent = {
+				step_participant = function() end,
 				get = function()
 					return { busy = false, queued = 0 }
 				end,
@@ -2568,6 +2833,7 @@ describe("goal", function()
 				end,
 			},
 			agent = {
+				step_participant = function() end,
 				get = function()
 					return { busy = false, queued = 0 }
 				end,
@@ -2672,6 +2938,7 @@ describe("goal", function()
 					end,
 				},
 				agent = {
+					step_participant = function() end,
 					get = function()
 						return { busy = false, queued = 0 }
 					end,
@@ -2826,6 +3093,7 @@ describe("goal", function()
 					end,
 				},
 				agent = {
+					step_participant = function() end,
 					get = function()
 						return { busy = false, queued = 0 }
 					end,
@@ -2947,5 +3215,140 @@ describe("goal", function()
 		expect.error(function()
 			plugin.apply(h5.ctx, { default_max_rounds = 16, blocked_after_consecutive_rounds = 3 })
 		end)
+	end)
+	-- Ports the shape of Codex core/src/context/world_state/collaboration_mode_tests.rs:40: an
+	-- update is sent once, not again while a carrier of it stays in history, and again after
+	-- compaction. The goal tool replies and goal-turn prompts are carriers too.
+	it("keeps the goal section static and discloses the live goal view only when unseen", function()
+		local listeners, prompts, tools, sections, services, g_records = {}, {}, {}, {}, {}, {}
+		local participant
+		local busy = false
+		local g_ctx = with_kernel_task({
+			session = {
+				info = function()
+					return { session_id = "s-view", session_epoch = "e1", ephemeral = false, readonly = false }
+				end,
+				available = function()
+					return true
+				end,
+				list_records = function()
+					return { data = g_records }
+				end,
+				add_record = function(_, _, value)
+					g_records[#g_records + 1] = value
+					return { durable = true }
+				end,
+			},
+			agent = {
+				get = function()
+					return { busy = busy, queued = 0 }
+				end,
+				list_queue = function()
+					return { data = {} }
+				end,
+				prompt = function(_, text)
+					busy = true
+					prompts[#prompts + 1] = text
+					return { status = "started", turn_id = "auto-view-" .. #prompts }
+				end,
+				cancel = function() end,
+				register_activity = function() end,
+				step_participant = function(_, name, fn, opts)
+					expect.eq(name, "goal")
+					expect.eq(opts.output, "transaction")
+					participant = fn
+				end,
+			},
+			context = {
+				invalidate = function() end,
+				section = function(_, spec)
+					sections[spec.name] = spec
+				end,
+			},
+			ui = { invalidate = function() end },
+			commands = { register = function() end },
+			tools = {
+				register = function(_, name, spec)
+					tools[name] = spec
+					return function() end
+				end,
+			},
+			policy = { voter = function() end },
+			bus = { emit = function() end },
+			on = function(_, name, fn)
+				listeners[name] = listeners[name] or {}
+				listeners[name][#listeners[name] + 1] = fn
+			end,
+			provide = function(_, name, svc)
+				services[name] = svc
+			end,
+			after = function()
+				return { cancel = function() end }
+			end,
+			effect = function() end,
+			inject = function() end,
+		})
+		local function fire(name, ev)
+			for _, fn in ipairs(listeners[name] or {}) do
+				fn(ev)
+			end
+		end
+		mare.exec = setmetatable({
+			current = function()
+				return true
+			end,
+		}, { __index = orig_exec })
+		plugin.apply(g_ctx, { default_max_rounds = 256, blocked_after_consecutive_rounds = 3 })
+		fire("app/ready")
+		local goals = assert(services.goals)
+		expect.eq(participant(nil, { messages = {} }), nil)
+		-- the model was last told of a fault that has since cleared: the fault-free view is disclosed
+		local faulted = {
+			role = "user",
+			notification = true,
+			content = { { type = "text", text = "goal fault" } },
+			context_disclosure = { namespace = "goal", state = { fault = "goal journal fault" } },
+		}
+		local cleared = participant(nil, { messages = { faulted } })
+		expect.eq(#cleared.disclosures, 1)
+		expect.eq(cleared.state.fault, nil)
+		goals:create(nil, "Static section objective")
+		expect.eq(#prompts, 1)
+		local before = sections["goal:state"].text()
+		local function step(messages)
+			return participant(nil, { messages = messages, turn_id = "t1", step = 1 })
+		end
+		local turn_prompt =
+			{ role = "user", source = "goal", notification = true, content = { { type = "text", text = prompts[1] } } }
+		expect.eq(step({ turn_prompt }), nil)
+
+		-- usage accounting moves the counters and the journal, not what the model must be told
+		fire("turn/started", { turn_id = "auto-view-1", trigger = "prompt", source = "goal" })
+		fire("step/started", { request_id = "req-view-1" })
+		fire("llm/usage", { purpose = "agent", request_id = "req-view-1", usage = { input = 50, output = 10 } })
+		expect.truthy(goals:get().goal.tokens_used > 0)
+		expect.eq(sections["goal:state"].text(), before)
+		expect.eq(step({ turn_prompt }), nil)
+
+		-- a lifecycle change: the section stays, the update_goal reply is the newest view
+		local ref = goals:get().goal.ref
+		local paused = tools.update_goal.execute({ status = "paused", goal_id = ref.goal_id, revision = ref.revision })
+		expect.falsy(paused.is_error)
+		expect.eq(sections["goal:state"].text(), before)
+		local reply =
+			{ role = "tool_result", tool_name = "update_goal", content = { { type = "text", text = paused.content } } }
+		expect.eq(step({ turn_prompt, reply }), nil)
+		-- without the reply (compaction kept only the older prompt) the new view is disclosed once
+		local out = step({ turn_prompt })
+		expect.eq(#out.disclosures, 1)
+		expect.match(out.disclosures[1].text, '"status":"paused"')
+		local shown = {
+			role = "user",
+			notification = true,
+			content = { { type = "text", text = out.disclosures[1].text } },
+			context_disclosure = { namespace = "goal", state = out.state },
+		}
+		expect.eq(step({ turn_prompt, shown }), nil)
+		expect.truthy(step({}))
 	end)
 end)

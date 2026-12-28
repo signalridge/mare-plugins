@@ -67,13 +67,15 @@ return function(ctx, store, runtime)
 	local function offer_resume()
 		local g = store.get()
 		local owner = store.owner()
-		if not g or g.status ~= "paused" or (offered_owner and store.same(offered_owner, owner)) then
+		-- an active goal the session brought along is disarmed when it is opened (goal.opening)
+		local disarmed = g and g.status == "active" and runtime.open_disarmed and runtime.stopped
+		if not g or (g.status ~= "paused" and not disarmed) or (offered_owner and store.same(offered_owner, owner)) then
 			return
 		end
 		offered_owner = owner
 		local revision = store.revision
-		local selected = mare.ui.select({
-			title = "Resume paused goal?",
+		local selected, reason = mare.ui.select({
+			title = disarmed and "Resume goal?" or "Resume paused goal?",
 			body = M.summary(),
 			items = {
 				{ label = "Resume goal", detail = "Continue toward the saved objective" },
@@ -81,6 +83,9 @@ return function(ctx, store, runtime)
 			},
 		})
 		if selected ~= 1 then
+			if disarmed and reason == "unavailable" then
+				mare.ui.notify("Goal active: send a message or use /goal resume to continue.", "info")
+			end
 			return
 		end
 		-- `session/changed` fires before `finish_switch` releases its switch lease; wait for
@@ -107,8 +112,7 @@ return function(ctx, store, runtime)
 			return
 		end
 		if kind == "goal" and value and value.status == "active" then
-			runtime.stopped = false
-			runtime.ready = true
+			runtime.arm()
 			runtime.attach()
 			runtime.kick()
 		end
@@ -117,7 +121,7 @@ return function(ctx, store, runtime)
 		ctx:after(0, offer_resume)
 	end)
 	ctx:on("session/changed", function(ev)
-		if ev.reason == "resume" then
+		if ev.reason == "resume" or runtime.open_disarmed then
 			ctx:after(0, offer_resume)
 		end
 	end)
@@ -205,8 +209,7 @@ return function(ctx, store, runtime)
 				return
 			end
 			if value and value.status == "active" then
-				runtime.stopped = false
-				runtime.ready = true
+				runtime.arm()
 				runtime.attach()
 				runtime.kick()
 			end

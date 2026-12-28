@@ -47,7 +47,7 @@ local schedule_plugin = support.load_plugin("schedule", {
 	"schedule.interface",
 	"schedule.management",
 })
-local todo_plugin = support.load_plugin("todo", { "todo.model", "todo.view" })
+local todo_plugin = support.load_plugin("todo", { "todo.disclosure", "todo.model", "todo.view" })
 
 describe("web panel service projections", function()
 	local orig_state_read, orig_state_set, orig_notify, orig_now, orig_spawn
@@ -1586,10 +1586,9 @@ describe("web panel service projections", function()
 					return { durable = true }
 				end,
 			},
-			context = { section = function() end, invalidate = function() end },
 			commands = { register = function() end },
 			ui = { widget = function() end, invalidate = function() end },
-			agent = { register_activity = function() end },
+			agent = { register_activity = function() end, step_participant = function() end },
 			policy = { voter = function() end },
 			provide = function(_, name, impl)
 				services[name] = impl

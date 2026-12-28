@@ -1,6 +1,6 @@
 return {
 	name = "todo-probe",
-	inject = { "tools", "context", "session", "agent", "policy" },
+	inject = { "tools", "context", "session", "agent", "policy", "todo" },
 	apply = function(ctx)
 		local capture = mare.env("TODO_CAPTURE")
 		if mare.env("TODO_CANCEL_APPROVAL") then
@@ -54,7 +54,13 @@ return {
 				local result = put({ { content = "  probe {{literal}}  ", status = "in_progress" } })
 				assert(not result.is_error and result.details.todos[1].content == "probe {{literal}}")
 				assert(mare.json.decode(result.content).counts.in_progress == 1)
-				assert(ctx.context:system_prompt():find("probe {{literal}}", 1, true))
+				-- the checklist reaches the model through the tool result and step disclosures, never
+				-- the cached system prompt
+				local function kept()
+					local todos = ctx.todo:snapshot().todos
+					return type(todos) == "table" and todos[1] ~= nil and todos[1].content == "probe {{literal}}"
+				end
+				assert(kept() and not ctx.context:system_prompt():find("probe {{literal}}", 1, true))
 				for _, items in ipairs({
 					{ { content = " ", status = "pending" } },
 					{ { content = "x", status = "in_progress" }, { content = "y", status = "in_progress" } },
@@ -62,13 +68,13 @@ return {
 					assert(not pcall(put, items), "invalid list was accepted")
 				end
 				ctx:emit("turn/started", { trigger = "continue" })
-				assert(ctx.context:system_prompt():find("probe {{literal}}", 1, true))
+				assert(kept())
 				ctx:emit("turn/started", { trigger = "notification" })
-				assert(ctx.context:system_prompt():find("probe {{literal}}", 1, true))
+				assert(kept())
 				ctx:emit("step/started", { turn = 2 })
-				assert(ctx.context:system_prompt():find("probe {{literal}}", 1, true))
+				assert(kept())
 				ctx:emit("turn/started", { trigger = "prompt", text = "new work" })
-				assert(not ctx.context:system_prompt():find("probe {{literal}}", 1, true))
+				assert(not kept())
 				assert(not put({}).is_error)
 			end)
 			assert(mare.fs.write(report, mare.json.encode({ ok = ok, detail = ok and "passed" or tostring(err) })))

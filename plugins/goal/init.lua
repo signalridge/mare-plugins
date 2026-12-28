@@ -56,7 +56,7 @@ return {
 					params = {
 						type = "object",
 						properties = {
-							objective = { type = "string" },
+							objective = { type = "string", description = "At most 4000 characters." },
 							token_budget = { type = { "integer", "null" } },
 							max_goal_rounds = { type = { "integer", "null" } },
 						},
@@ -75,7 +75,7 @@ return {
 						type = "object",
 						properties = {
 							ref = { type = "object" },
-							objective = { type = "string" },
+							objective = { type = "string", description = "At most 4000 characters." },
 							token_budget = { type = { "integer", "null" } },
 							max_goal_rounds = { type = { "integer", "null" } },
 						},

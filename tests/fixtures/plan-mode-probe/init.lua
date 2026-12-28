@@ -15,7 +15,8 @@ return {
 				end)
 				ctx.commands:run("/plan on")
 				assert(ctx.plan_mode:active())
-				assert(ctx.context:system_prompt():find("Plan mode (soft guidance) is active", 1, true))
+				-- the policy is a context notice in the conversation, never part of the cached system prompt
+				assert(not ctx.context:system_prompt():find("Plan mode (soft guidance) is active", 1, true))
 				ctx.commands:run("/plan on")
 				assert(ctx.plan_mode:active(), "on must be idempotent")
 				assert(events == 1, "idempotent on must not emit extra event")

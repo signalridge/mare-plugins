@@ -2,7 +2,7 @@
 
 ## 1.2.0
 
-- Align bundled plugin version to 1.2.0 (no plugin-specific changes).
+- Take the live checklist out of the system prompt, where every `todo_write` invalidated the provider's prompt cache for the whole conversation. The model sees the list in the `todo_write` result; a context notice repeats it only when no result is in view (after compaction) or reports a reset list.
 
 ## 1.1.4
 

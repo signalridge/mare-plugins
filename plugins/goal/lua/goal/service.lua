@@ -57,8 +57,7 @@ return function(ctx, store, runtime)
 			fail(classify_error(err), err)
 		end
 		if value and value.status == "active" then
-			runtime.stopped = false
-			runtime.ready = true
+			runtime.arm()
 			runtime.attach()
 			runtime.kick()
 		end

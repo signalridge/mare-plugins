@@ -202,7 +202,11 @@ return {
 					ctx.commands:run("/goal edit persistent objective")
 					assert(view().goal.status == "active")
 					assert(not call("update_goal", { status = "paused" }).is_error)
-					assert(ctx.context:system_prompt():find("persistent objective", 1, true))
+					-- the goal section carries only the fixed update policy; live goal data is a step
+					-- disclosure, so the cached system prompt does not change with the goal
+					local system = ctx.context:system_prompt()
+					assert(system:find("Update status only.", 1, true))
+					assert(not system:find("persistent objective", 1, true))
 					ctx.commands:run("/plan off")
 				end
 			end)

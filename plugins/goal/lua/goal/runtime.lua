@@ -53,6 +53,8 @@ return function(ctx, store, serial, policy, cfg)
 	end
 	M.mutate = mutate
 	require("goal.turn_label")(ctx, store)
+	local opening = require("goal.opening")(M, store)
+	M.arm = opening.arm -- a human turn or an explicit resume
 	require("goal.control")(ctx, store, serial, cfg, M, mutate)
 	function M.resume_foreground(owner, input_id)
 		if not (ctx.agent and require("mare_lib").callable(ctx.agent.resume_input)) then
@@ -222,8 +224,7 @@ return function(ctx, store, serial, policy, cfg)
 		end
 		local notification = ev.trigger == "notification"
 		if not automatic and not foreground and not notification and not M.plan and not M.recovery_unknown then
-			M.stopped = false
-			M.ready = true
+			opening.arm()
 		end
 		M.run = {
 			turn_id = ev.turn_id,
@@ -476,7 +477,7 @@ return function(ctx, store, serial, policy, cfg)
 		end
 		M.kick()
 	end
-	function M.restore()
+	function M.restore(changed) -- the session/changed event; nil for the apply-time restore
 		M.run = nil
 		M.pending_turn = nil
 		M.resume_pending = nil
@@ -509,6 +510,7 @@ return function(ctx, store, serial, policy, cfg)
 			M.stopped = true
 			mare.ui.notify("Goal recovery requires /goal resume after checking interrupted work and usage", "warning")
 		end
+		opening.restored(restored, changed)
 		if not M.ready and not ready_pending and mare.app.ready() then
 			ready_pending = true
 			local kernel = assert(ctx:get("kernel"))
@@ -640,16 +642,14 @@ return function(ctx, store, serial, policy, cfg)
 					local result = M.resume_foreground(pending_resume.owner, pending_resume.input_id)
 					if result.status == "started" then
 						if pending_resume.arm and g.status == "active" then
-							M.stopped = false
-							M.ready = true
+							opening.arm()
 							if pending_resume.attach then
 								M.attach()
 							end
 						end
 					elseif result.status == "empty" then
 						if pending_resume.arm and g.status == "active" then
-							M.stopped = false
-							M.ready = true
+							opening.arm()
 							if pending_resume.attach then
 								M.attach()
 							end
@@ -672,8 +672,7 @@ return function(ctx, store, serial, policy, cfg)
 					if err then
 						mare.ui.notify(err, "error")
 					elseif kind == "goal" and value then
-						M.stopped = false
-						M.ready = true
+						opening.arm()
 						M.attach()
 						M.kick()
 					end
@@ -695,6 +694,7 @@ return function(ctx, store, serial, policy, cfg)
 	ctx:on("compact/completed", drain_pending)
 	ctx:on("turn/completed", guarded(M.finish, false))
 	ctx:on("session/changed", M.restore)
+	ctx:on("app/ready", opening.cold_start) -- before the readiness kick below
 	ctx:on("app/ready", mark_ready)
 	ctx:on("reload/completed", mark_ready)
 	local function plan_state_gated(s)

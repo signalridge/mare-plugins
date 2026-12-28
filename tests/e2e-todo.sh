@@ -33,13 +33,15 @@ cat >"$tmp_root/script.json" <<'JSON'
 JSON
 export MARE_FAUX_SCRIPT="$tmp_root/script.json"
 "$mare_bin" -C "$tmp_root/work" --yolo -p --json --session-id todo-e2e 'track work' >"$tmp_root/run.jsonl"
-jq -s -e 'length == 3 and (.[0].tools | any(.[]; .name == "todo_write")) and (.[0].system | contains("first step") | not) and (.[1].system | contains("first step {{literal}}")) and (.[2].system | contains("replacement only")) and (.[2].system | contains("first step") | not)' "$TODO_CAPTURE" >/dev/null
+# The checklist never enters the cached system prompt: the todo_write result carries it, so no
+# extra disclosure repeats it.
+jq -s -e 'length == 3 and (.[0].tools | any(.[]; .name == "todo_write")) and all(.[]; .system | (contains("first step") or contains("replacement only")) | not) and (.[1].messages | tostring | contains("first step {{literal}}")) and (.[2].messages | tostring | contains("replacement only")) and all(.[]; .messages | tostring | contains("Current task checklist") | not)' "$TODO_CAPTURE" >/dev/null
 # Results must contain model-visible content, including both the canonical list and counts.
 jq -s -e 'tostring | contains("replacement only") and contains("counts")' "$tmp_root/run.jsonl" >/dev/null
 printf '[{"text":"fresh work"}]' >"$tmp_root/script.json"
 : >"$TODO_CAPTURE"
 "$mare_bin" -C "$tmp_root/work" --yolo -p --resume todo-e2e 'new user work' >"$tmp_root/resume.txt"
-jq -s -e 'length == 1 and (.[0].system | contains("replacement only") | not)' "$TODO_CAPTURE" >/dev/null
+jq -s -e 'length == 1 and (.[0].system | contains("replacement only") | not) and (.[0].messages | tostring | contains("Task checklist cleared."))' "$TODO_CAPTURE" >/dev/null
 # Ephemeral sessions must still support checklist writes without persistence.
 printf '[{"tool_calls":[{"name":"todo_write","arguments":{"todos":[]}}]},{"text":"ephemeral done"}]' >"$tmp_root/script.json"
 "$mare_bin" -C "$tmp_root/work" --yolo -p --no-session --json 'ephemeral work' >"$tmp_root/ephemeral.jsonl"

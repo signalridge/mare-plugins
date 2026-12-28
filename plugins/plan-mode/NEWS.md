@@ -2,7 +2,7 @@
 
 ## 1.2.0
 
-- Align bundled plugin version to 1.2.0 (no plugin-specific changes).
+- Send the plan-mode policy as a context notice when plan mode turns on (again after compaction while it stays on) and a short notice when it ends, instead of a system prompt section that came and went and invalidated the provider's prompt cache for the whole conversation.
 
 ## 1.1.4
 

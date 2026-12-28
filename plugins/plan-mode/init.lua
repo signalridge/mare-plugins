@@ -73,12 +73,12 @@ return {
 	},
 	-- usage is optional (a user can turn it off; then the context-usage label is omitted): a
 	-- follower below, so its absence does not prevent the plugin from starting.
-	inject = { "session", "context", "commands", "ui", "agent", "tools", "bus", "policy", "task", "llm" },
+	inject = { "session", "commands", "ui", "agent", "tools", "bus", "policy", "task", "llm" },
 	config_schema = {
 		section = {
 			type = "string",
 			default = "Plan mode (soft guidance) is active. Investigate existing facts, requirements and constraints, then propose a concrete implementation plan and validation. Do not implement while this mode is active; an execution request does not itself leave it. Present the complete plan with exit_plan_mode for explicit user review. A task checklist is separate from plan mode. Tool permissions and sandbox policy apply independently.",
-			desc = "System prompt policy section injected while plan mode is active.",
+			desc = "Policy text sent to the model as a context notice when plan mode becomes active.",
 			apply = "next_op",
 		},
 		plan_effort = {
@@ -217,14 +217,7 @@ return {
 		local function mode_tag()
 			return cfg.enforce == false and "soft guidance" or "local writes blocked"
 		end
-		ctx.context:section({
-			name = "plan-mode:policy",
-			order = 1500,
-			interpolate = false,
-			text = function()
-				return state.request_active() and cfg.section or nil
-			end,
-		})
+		require("plan_mode.disclosure")(ctx, cfg, state)
 		ctx.ui:widget("plan-mode", {
 			slot = "above-editor",
 			render = function(_, height)

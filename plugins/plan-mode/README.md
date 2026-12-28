@@ -19,4 +19,4 @@ Session-scoped planning mode with an active local-write gate (`enforce = true` b
 - `/plan off`: leave plan mode.
 - `/plan status`: show current plan mode state and scoped effort.
 - `/plan effort ...`: inspect or override reasoning effort for plan mode.
-- `config_schema`: `enforce` (`true`), `allow_tools` (`{}`), `plan_effort` (`nil`), `effort_scope` (`"plan"` or `"global"`), `section` (policy prompt text).
+- `config_schema`: `enforce` (`true`), `allow_tools` (`{}`), `plan_effort` (`nil`), `effort_scope` (`"plan"` or `"global"`), `section` (policy text, sent as a context notice when plan mode turns on and again after compaction while it stays on; leaving plan mode sends a one-line notice).

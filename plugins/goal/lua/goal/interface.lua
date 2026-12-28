@@ -48,16 +48,19 @@ return function(ctx, store, runtime, policy, cfg)
 		end,
 		true
 	)
+	local objective = {
+		type = "string",
+		description = "Concise objective, at most 4000 characters; reference long task descriptions by file path.",
+	}
 	register(
 		"create_goal",
 		policy.create,
-		{ objective = { type = "string" }, token_budget = { type = "integer" }, max_goal_rounds = { type = "integer" } },
+		{ objective = objective, token_budget = { type = "integer" }, max_goal_rounds = { type = "integer" } },
 		{ "objective" },
 		function(a)
 			local g, err = runtime.create(a.objective, a.token_budget, a.max_goal_rounds)
 			if g then
-				runtime.stopped = false
-				runtime.ready = true
+				runtime.arm()
 				runtime.attach()
 				runtime.kick()
 			end
@@ -145,16 +148,14 @@ return function(ctx, store, runtime, policy, cfg)
 				if has_references then
 					local res = runtime.resume_foreground(prepared.owner, ref_input_id)
 					if res.status == "started" then
-						runtime.stopped = false
-						runtime.ready = true
+						runtime.arm()
 						if attach then
 							runtime.attach()
 						end
 						return true
 					end
 					if res.status == "empty" then
-						runtime.stopped = false
-						runtime.ready = true
+						runtime.arm()
 						if attach then
 							runtime.attach()
 						end
@@ -176,8 +177,7 @@ return function(ctx, store, runtime, policy, cfg)
 					end
 					return false, res.error or ("Goal reference resume " .. tostring(res.status))
 				end
-				runtime.stopped = false
-				runtime.ready = true
+				runtime.arm()
 				if attach then
 					runtime.attach()
 				end
@@ -215,8 +215,7 @@ return function(ctx, store, runtime, policy, cfg)
 			elseif action == "resume" then
 				local g, err, kind = runtime.resume_user()
 				if kind == "goal" and g and g.status == "active" then
-					runtime.stopped = false
-					runtime.ready = true
+					runtime.arm()
 					runtime.attach()
 					runtime.kick()
 				end
@@ -348,18 +347,15 @@ return function(ctx, store, runtime, policy, cfg)
 			end
 		end,
 	})
+	-- Static while a goal exists: the live goal data goes to the model as step disclosures.
 	ctx.context:section({
 		name = "goal:state",
 		order = 1510,
 		interpolate = false,
 		text = function()
 			sync_guidance()
-			local g = store.get()
-			return g
-					and (policy.update .. "\nCurrent goal data (use get_goal for authoritative state):\n" .. mare.json.encode(
-						runtime.model_view()
-					))
-				or nil
+			return store.get() and policy.update or nil
 		end,
 	})
+	require("goal.disclosure")(ctx, runtime)
 end

@@ -6,10 +6,14 @@ local before_each = mare.test.before_each
 local after_each = mare.test.after_each
 local expect = mare.test.expect
 
-local plugin = support.load_plugin(
-	"plan-mode",
-	{ "plan_mode.coordinator", "plan_mode.effort", "plan_mode.gate", "plan_mode.review", "plan_mode.state" }
-)
+local plugin = support.load_plugin("plan-mode", {
+	"plan_mode.coordinator",
+	"plan_mode.disclosure",
+	"plan_mode.effort",
+	"plan_mode.gate",
+	"plan_mode.review",
+	"plan_mode.state",
+})
 
 local function spawn(_, fn, ...)
 	return mare.task.spawn(fn, ...)
@@ -46,11 +50,11 @@ describe("plan-mode", function()
 			return false
 		end
 		local events, changes, records, staged, tools = {}, {}, {}, {}, {}
-		local command, service, section, participant
+		local command, service, participant
 		local preview, preview_id
 		local busy, readonly, ephemeral, fail, switch_during_write = false, false, false, false, false
 		local on_record = nil
-		local generation, invalidations, writes = "one", 0, 0
+		local generation, writes = "one", 0
 		local ctx = {
 			session = {
 				info = function()
@@ -97,14 +101,6 @@ describe("plan-mode", function()
 					end
 					records[#records + 1] = value
 					return { durable = true }
-				end,
-			},
-			context = {
-				invalidate = function()
-					invalidations = invalidations + 1
-				end,
-				section = function(_, v)
-					section = v
 				end,
 			},
 			ui = { invalidate = function() end, widget = function() end },
@@ -172,10 +168,14 @@ describe("plan-mode", function()
 			return true
 		end
 		plugin.apply(ctx, support.default_config(plugin))
-		assert(service.state and not service.active() and not section.text(nil, {}))
+		-- the participant discloses the policy only while plan mode is active
+		local function policy_disclosed()
+			return participant(nil, { messages = {} }) ~= nil
+		end
+		assert(service.state and not service.active() and not policy_disclosed())
 		assert(command.availability == nil, "commands must support runtime pending selections")
 		command.run("on")
-		assert(service.active() and section.text(nil, {}) and writes == 1)
+		assert(service.active() and policy_disclosed() and writes == 1)
 		assert(changes[#changes].active and changes[#changes].reason == "committed")
 		command.run("on")
 		assert(writes == 1 and notices[#notices]:find("already active", 1, true), "idempotent on must not write")
@@ -208,7 +208,7 @@ describe("plan-mode", function()
 				:find("No interactive", 1, true)
 		)
 		assert(tools.exit_plan_mode.admit({}), "entered session retains exit declaration")
-		-- Restoring another session ignores bad records, invalidates cached prompt and emits even if active is unchanged.
+		-- Restoring another session ignores bad records and emits even if active is unchanged.
 		records = {
 			{ version = 1, active = true },
 			{ version = 8, active = false },
@@ -224,9 +224,8 @@ describe("plan-mode", function()
 		staged = {}
 		generation = "three"
 		events["session/changed"]()
-		assert(not service.active() and not section.text(nil, {}))
+		assert(not service.active() and not policy_disclosed())
 		assert(not tools.exit_plan_mode.admit({}))
-		assert(invalidations >= 4)
 		ephemeral = true
 		command.run("")
 		assert(service.active() and notices[#notices]:find("This run only", 1, true))
@@ -521,6 +520,7 @@ describe("plan-mode", function()
 					end,
 				},
 				agent = {
+					step_participant = function() end,
 					get = function()
 						return { busy = st.busy, queued = 0, turn_id = 1 }
 					end,
@@ -1103,7 +1103,7 @@ describe("plan-mode", function()
 	it(
 		"routes todo_write through the real plan-mode gate for default enforce, allow_tools, and enforce = false",
 		function()
-			local todo_plugin = support.load_plugin("todo", { "todo.model", "todo.view" })
+			local todo_plugin = support.load_plugin("todo", { "todo.disclosure", "todo.model", "todo.view" })
 			local function run_case(opts)
 				local bus, tools, recs, todo_svc = {}, {}, {}, nil
 				local cfg = {
@@ -1235,6 +1235,7 @@ describe("plan-mode", function()
 			},
 			context = { invalidate = function() end },
 			agent = {
+				step_participant = function() end,
 				get = function()
 					return { busy = false }
 				end,
@@ -1321,6 +1322,7 @@ describe("plan-mode", function()
 			commands = { register = function() end },
 			tools = { register = function() end },
 			agent = {
+				step_participant = function() end,
 				get = function()
 					return { busy = false }
 				end,
@@ -1416,6 +1418,7 @@ describe("plan-mode", function()
 			},
 			tools = { register = function() end },
 			agent = {
+				step_participant = function() end,
 				get = function()
 					return { busy = false }
 				end,
@@ -1502,7 +1505,7 @@ describe("plan-mode", function()
 		}
 		local post_compaction_tail = {}
 		local epoch = "compact-e1"
-		local service, section, tool_before_voter
+		local service, participant, tool_before_voter
 		local tools = {}
 
 		local c_ctx = {
@@ -1526,12 +1529,6 @@ describe("plan-mode", function()
 					return { durable = true }
 				end,
 			},
-			context = {
-				invalidate = function() end,
-				section = function(_, def)
-					section = def
-				end,
-			},
 			ui = { invalidate = function() end, widget = function() end },
 			commands = { register = function() end },
 			tools = {
@@ -1540,6 +1537,9 @@ describe("plan-mode", function()
 				end,
 			},
 			agent = {
+				step_participant = function(_, _, fn)
+					participant = fn
+				end,
 				get = function()
 					return { busy = false }
 				end,
@@ -1601,7 +1601,7 @@ describe("plan-mode", function()
 		expect.eq(service.active(), true)
 		expect.eq(service.state().entered, true)
 		expect.eq(service.state().revision, 1)
-		expect.truthy(section.text(nil, {}))
+		expect.truthy(participant(nil, { messages = {} }))
 		expect.eq(tools.exit_plan_mode.admit({}), true)
 		local blocked = tool_before_voter({ name = "write", arguments = {} }, { side_effect = "write" })
 		expect.eq(blocked.decision, "deny")
@@ -1727,6 +1727,7 @@ describe("plan-mode", function()
 			},
 			tools = { register = function() end },
 			agent = {
+				step_participant = function() end,
 				get = function()
 					return { busy = false, queued = 0 }
 				end,
@@ -1974,6 +1975,7 @@ describe("plan-mode", function()
 				},
 				tools = { register = function() end },
 				agent = {
+					step_participant = function() end,
 					get = function()
 						return { busy = false, queued = 0 }
 					end,
@@ -2281,6 +2283,7 @@ describe("plan-mode", function()
 			},
 			tools = { register = function() end },
 			agent = {
+				step_participant = function() end,
 				get = function()
 					return { busy = false, queued = 0 }
 				end,
@@ -3097,6 +3100,7 @@ describe("plan-mode", function()
 				end,
 			},
 			agent = {
+				step_participant = function() end,
 				get = function()
 					return { busy = false }
 				end,
@@ -3356,6 +3360,7 @@ describe("plan-mode", function()
 					end,
 				},
 				agent = {
+					step_participant = function() end,
 					get = function()
 						return { busy = false, queued = 0, turn_id = 1 }
 					end,
@@ -3446,4 +3451,119 @@ describe("plan-mode", function()
 			assert(ok_tiny, err_tiny)
 		end
 	)
+	-- Ports Codex core/src/context/world_state/collaboration_mode_tests.rs:40 (an update is applied
+	-- once and not again while it stays in history) and dsh packages/plan/plan-mode/tests/
+	-- integration.spec.ts:277 (policy on entry, a short status on exit).
+	it("keeps the system prompt unchanged and discloses the plan policy once per transition", function()
+		local evs, sections, recs = {}, {}, {}
+		local participant, participant_opts, cmd
+		local orig_notify = mare.ui.notify
+		local _restore <close> = setmetatable({}, {
+			__close = function()
+				mare.ui.notify = orig_notify
+			end,
+		})
+		mare.ui.notify = function() end
+		local ctx = {
+			session = {
+				info = function()
+					return { session_id = "s-policy", session_epoch = "g1", readonly = false, ephemeral = false }
+				end,
+				list_records = function()
+					return { data = recs }
+				end,
+				add_record = function(_, _, v)
+					recs[#recs + 1] = v
+					return { durable = true }
+				end,
+			},
+			context = {
+				invalidate = function() end,
+				section = function(_, def)
+					sections[#sections + 1] = def
+				end,
+			},
+			ui = { invalidate = function() end, widget = function() end },
+			commands = {
+				register = function(_, _, def)
+					cmd = def
+				end,
+			},
+			tools = { register = function() end },
+			agent = {
+				step_participant = function(_, name, fn, opts)
+					expect.eq(name, "plan-mode")
+					participant, participant_opts = fn, opts
+				end,
+				get = function()
+					return { busy = false }
+				end,
+				register_activity = function() end,
+				notify = function() end,
+			},
+			on = function(_, name, fn)
+				evs[name] = evs[name] or {}
+				table.insert(evs[name], fn)
+			end,
+			emit = function() end,
+			effect = function(_, setup)
+				setup()
+			end,
+			spawn = spawn,
+			provide = function() end,
+		}
+		local cfg = support.default_config(plugin)
+		plugin.apply(ctx, cfg)
+		expect.eq(participant_opts.output, "transaction")
+		local function prompt_text()
+			local parts = {}
+			for _, def in ipairs(sections) do
+				parts[#parts + 1] = tostring(def.text() or "")
+			end
+			return table.concat(parts, "\0")
+		end
+		local function step(messages)
+			return participant(nil, { messages = messages, turn_id = "t1", step = 1 })
+		end
+		local function shown(out)
+			return {
+				role = "user",
+				notification = true,
+				content = { { type = "text", text = out.disclosures[1].text } },
+				context_disclosure = { namespace = "plan-mode", state = out.state },
+			}
+		end
+		local user = { role = "user", content = { { type = "text", text = "plan the change" } } }
+		local before = prompt_text()
+
+		expect.eq(step({ user }), nil)
+		cmd.run("on")
+		expect.eq(prompt_text(), before)
+		local entered = step({ user })
+		expect.eq(#entered.disclosures, 1)
+		expect.eq(entered.disclosures[1].text, cfg.section)
+		local history = { user, shown(entered) }
+		expect.eq(step(history), nil)
+		-- compaction removed the notice while plan mode is still on: the policy comes back once
+		expect.eq(step({ user }).disclosures[1].text, cfg.section)
+
+		cmd.run("off")
+		expect.eq(prompt_text(), before)
+		local left = step(history)
+		expect.eq(left.state.active, false)
+		expect.match(left.disclosures[1].text, "^Plan mode ended%.")
+		history[#history + 1] = shown(left)
+		expect.eq(step(history), nil)
+		expect.eq(step({ user }), nil)
+		-- the user-switch narration already told the model that plan mode is off
+		local narrated = {
+			role = "user",
+			notification = true,
+			content = { { type = "text", text = "The user switched plan mode off." } },
+		}
+		expect.eq(step({ user, shown(entered), narrated }), nil)
+
+		cmd.run("on")
+		expect.eq(step(history).disclosures[1].text, cfg.section)
+	end)
 end)
