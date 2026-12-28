@@ -516,7 +516,15 @@ describe("goal", function()
 			request_id = "metered-request",
 			usage = { input = 80, output = 30, cache_read = 5, cache_write = 7 },
 		})
-		expect.eq(runtime.view().goal.tokens_used, 122)
+		-- uncached input + cache writes + output; cache reads are left out (Codex accounting.rs:570)
+		expect.eq(runtime.view().goal.tokens_used, 117)
+		runtime.usage({
+			purpose = "agent",
+			request_id = "metered-request",
+			usage = { input = 1, output = 0, cache_read = 100000 },
+		})
+		expect.eq(runtime.view().goal.tokens_used, 118)
+		expect.eq(runtime.view().goal.status, "active")
 		expect.eq(runtime.view().goal.revision, 1)
 		expect.eq(runtime.view().goal.rounds_started, 0)
 		expect.truthy(runtime.status("paused", false, { goal_id = "metered-goal", revision = 1 }))

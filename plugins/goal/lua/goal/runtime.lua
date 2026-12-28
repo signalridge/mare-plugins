@@ -340,8 +340,8 @@ return function(ctx, store, serial, policy, cfg)
 		run.awaiting_usage = false
 		run.allow_final_usage = false
 		local usage = ev.usage or {}
-		-- Mare normalizes uncached input separately from cache reads/writes.
-		local amount = (usage.input or 0) + (usage.output or 0) + (usage.cache_read or 0) + (usage.cache_write or 0)
+		-- Mare's input excludes cache reads and writes; cache reads (re-read context) do not count.
+		local amount = (usage.input or 0) + (usage.cache_write or 0) + (usage.output or 0)
 		if amount == 0 then
 			return
 		end

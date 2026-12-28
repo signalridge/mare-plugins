@@ -54,6 +54,7 @@ Persistent session goals with idle continuation, round and token budgets, comple
   - `default_max_rounds` (`integer`, default `256`, min `1`): default round cap for new goals.
   - `blocked_after_consecutive_rounds` (`integer`, default `3`, min `1`): consecutive automatic goal rounds required before the model may mark a goal `blocked`.
   - `max_token_budget` (`integer | nil`, default `nil`, min `1`): optional ceiling and default token budget.
+- **Token budget**: counts uncached input, cache writes and output of the goal's model requests; cache reads are not counted.
 - **Core boundary**: `/goal` reference attachments use `ctx.agent:enqueue` and foreground recovery uses `ctx.agent:resume_input`. Failed or indeterminate enqueue receipts surface an explicit error; if `resume_input` is absent, foreground recovery returns `{ status = "empty" }` (failing only if `stop_reason == "references-pending"`).
 
 ### `plan-mode`
