@@ -169,10 +169,17 @@ describe("workflow", function()
 				return orig_fs_read(path, ...)
 			end
 		end
-		stub_cpus(10)
-		expect.eq(config.resolve_concurrency({ max_concurrent_agents = 0 }), 8)
+		-- auto concurrency must not depend on the host CPU probe: /proc/cpuinfo is missing on
+		-- macOS and Windows, and Linux containers see every host core
+		mare.fs.read = function(path, ...)
+			if path == "/proc/cpuinfo" then
+				error("no such file: /proc/cpuinfo")
+			end
+			return orig_fs_read(path, ...)
+		end
+		local without_probe = config.resolve_concurrency({ max_concurrent_agents = 0 })
 		stub_cpus(32)
-		expect.eq(config.resolve_concurrency({ max_concurrent_agents = 0 }), 16)
+		expect.eq(config.resolve_concurrency({ max_concurrent_agents = 0 }), without_probe)
 		expect.eq(config.resolve_concurrency({ max_concurrent_agents = 5 }), 5)
 
 		local valid_schema = {
