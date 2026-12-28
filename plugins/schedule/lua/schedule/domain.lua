@@ -393,6 +393,22 @@ return function(ctx, cfg)
 		end, options and options.cancel, { change = "delete_inactive" })
 	end
 
+	-- A session target is only ever the creating or editing session, so its tasks belong to that
+	-- session alone: once it is deleted they could never fire, nor be edited from another session.
+	function engine.purge_target(session_id, cancel)
+		return store.mutate(function(data)
+			local count = 0
+			for i = #data.tasks, 1, -1 do
+				local target = data.tasks[i].target
+				if type(target) == "table" and target.kind == "session" and target.session_id == session_id then
+					table.remove(data.tasks, i)
+					count = count + 1
+				end
+			end
+			return count > 0, { deleted = count }
+		end, cancel, { source = "session", change = "target_deleted" })
+	end
+
 	function service.run(_, _, request, options)
 		local valid, problem = V.options(options)
 		if not valid then

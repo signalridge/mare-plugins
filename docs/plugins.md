@@ -98,6 +98,7 @@ Durable scheduled prompts stored in `mare.state` (`schedule.tasks`) plus tempora
       - `cron`: `{ kind: "cron", cron: { expression, time_zone } }`
       - `rrule`: `{ kind: "rrule", rrule: "DTSTART..." }`
   - `/loop [interval] <prompt> | list | pause|resume|stop <id>` (temporary session-scoped loop with 7-day expiry; cleared across `-c` restarts/resumes and session forks, whereas durable `/schedule` definitions survive restarts and do not expire after 7 days).
+- **Session deletion**: deleting a session removes the durable definitions that target it (no other session can deliver, edit or delete them).
 - **Service (`schedule`)**:
   - `expose = "lua"`: `create`, `submit`, `create_durable`, `edit`, `delete_inactive`, `run`
   - `expose = "both"`: `list`, `list_durable`, `view`, `history`, `delivery_limits`, `snapshot` (`access = "peer"`), plus `control`, `toggle_durable` (`access = "primary"`)

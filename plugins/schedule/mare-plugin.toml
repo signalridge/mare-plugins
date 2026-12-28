@@ -27,6 +27,7 @@ hooks = [
     "plan-mode/changed",
     "turn/started",
     "session/changed",
+    "session/deleted",
     "session/loaded",
     "session/started",
     "session/switch-completed",
