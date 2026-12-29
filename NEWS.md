@@ -11,6 +11,9 @@
 - `team` and `schedule`: deleting a session removes its shared board mirror and the durable tasks that target it.
 - `goal`: a new or edited objective is limited to 4000 characters.
 - Remove the unused `plugins.toml` migration table (Mare stopped reading it in v1.1.1) and add the shrink-only file-size ratchet to `just lint` (`#208`).
+- `workflow`: continue an interrupted, cancelled or failed run with `resume = "<run_id>"` without running its finished agents again; a completed run returns its stored result, and after a crash the model is told once which runs can be continued.
+- `schedule`: `/loop` tasks are kept in the session and come back when the same session is resumed, until they expire or are stopped; an overdue one runs once, and forks start without them.
+- Add `external-agents`: `delegate_codex` hands a self-contained task to the locally installed Codex CLI and returns its final answer. Needs Codex 0.181.0 or later; older versions are refused because they mark a project as trusted on their own.
 
 ## 1.1.4
 
