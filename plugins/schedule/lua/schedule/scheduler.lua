@@ -26,8 +26,12 @@ return function(ctx, plan_mode_of)
 		task.pending, task.run_token, task.candidate = false, nil, nil
 	end
 	local function expire(task)
+		if task.status == "expired" then
+			return
+		end
 		invalidate(task)
 		task.status, task.next_due = "expired", nil
+		loops.save(task)
 	end
 	local function live(task)
 		if not owner_ok(task) then
@@ -138,9 +142,7 @@ return function(ctx, plan_mode_of)
 		for _, task in pairs(entries) do
 			if owner_ok(task) then
 				if now >= task.expires_at then
-					if task.status ~= "expired" then
-						expire(task)
-					end
+					expire(task)
 				elseif
 					task.status == "active"
 					and not task.pending
@@ -178,9 +180,7 @@ return function(ctx, plan_mode_of)
 		for _, task in pairs(entries) do
 			if owner_ok(task) then
 				if now >= task.expires_at then
-					if task.status ~= "expired" then
-						expire(task)
-					end
+					expire(task)
 				elseif task.status ~= "expired" then
 					local wakeup = task.expires_at
 					if task.status == "active" and task.pending and not task.owned_turn_id then
@@ -272,7 +272,7 @@ return function(ctx, plan_mode_of)
 		local out = mare.json.array({})
 		for _, task in pairs(entries) do
 			if owner_ok(task) then
-				if mare.task.now() >= task.expires_at and task.status ~= "expired" then
+				if mare.task.now() >= task.expires_at then
 					expire(task)
 				end
 				local row = {}

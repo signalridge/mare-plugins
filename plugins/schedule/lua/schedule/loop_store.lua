@@ -54,13 +54,15 @@ return function(ctx)
 		end)
 	end
 
-	--- Queue a snapshot of `task` without yielding; `status` overrides the task's own.
+	--- Queue a snapshot of `task` without yielding; `status` overrides the task's own. An expired loop
+	--- has ended, as a stopped one has.
 	function M.save(task, status)
 		local info = ctx.session:info()
 		if not enabled or info.ephemeral or info.readonly or info.unstable then
 			return
 		end
 		task.store_rev = (task.store_rev or 0) + 1
+		status = status or task.status
 		tx:send({
 			owner = ctx.session:identity(),
 			record = {
@@ -74,7 +76,7 @@ return function(ctx)
 				delay_reason = task.delay_reason,
 				created_at = task.created_at,
 				expires_at = task.expires_at,
-				status = status or task.status,
+				status = status == "expired" and "stopped" or status,
 				revision = task.revision,
 				next_due = task.next_due,
 				error = task.error,
@@ -144,41 +146,36 @@ return function(ctx)
 		return out
 	end
 
-	--- Tell the user which loops came back, once per loop and session in this process.
+	--- Tell the user which loops came back, once per loop and session in this process. The loops that
+	--- expired meanwhile are counted there once: their end is saved with it.
 	function M.announce(tasks, expired)
 		-- `mare --rpc -c` restores before a client is there to show the notice
 		if not mare.ui.connected() then
 			waiting = { tasks, expired }
 			return
 		end
-		local announced = mare.g[ANNOUNCED] or {}
-		local function unseen(list)
-			local fresh = {}
-			for _, task in ipairs(list) do
-				local seen = announced[task.session_id] or {}
-				if not seen[task.id] then
-					seen[task.id] = true
-					announced[task.session_id] = seen
-					fresh[#fresh + 1] = task
-				end
-			end
-			return fresh
+		for _, task in ipairs(expired) do
+			M.save(task, "stopped")
 		end
-		local fresh = unseen(tasks)
-		if #fresh == 0 then
+		local announced, names = mare.g[ANNOUNCED] or {}, {}
+		for _, task in ipairs(tasks) do
+			local seen = announced[task.session_id] or {}
+			if not seen[task.id] then
+				seen[task.id] = true
+				announced[task.session_id] = seen
+				names[#names + 1] = describe(task)
+			end
+		end
+		if #names == 0 then
 			return
 		end
-		local gone, names = #unseen(expired), {}
 		mare.g[ANNOUNCED] = announced
-		for _, task in ipairs(fresh) do
-			names[#names + 1] = describe(task)
-		end
 		mare.ui.notify(
 			("Restored %d /loop %s from this session: %s%s. /loop stop <id> ends one."):format(
-				#fresh,
-				#fresh == 1 and "task" or "tasks",
+				#names,
+				#names == 1 and "task" or "tasks",
 				table.concat(names, ", "),
-				gone > 0 and ("; %d expired"):format(gone) or ""
+				#expired > 0 and ("; %d expired"):format(#expired) or ""
 			),
 			"info"
 		)
