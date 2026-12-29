@@ -12,18 +12,31 @@ The `workflow` tool starts disabled by default (`tool_enabled = false`) and togg
 
 ## Tool (`workflow`)
 
-The plugin registers `workflow` (or a custom `tool_name`) unconditionally at startup, so the name is already occupied in the tool registry while disabled; `/workflow on` and `/workflow off` toggle its `enabled` predicate and prompt guidance. Parameters:
+The plugin registers `workflow` (or a custom `tool_name`) unconditionally at startup, so the name is already occupied in the tool registry while disabled; `/workflow on` and `/workflow off` toggle its `enabled` predicate and prompt guidance. A call passes either `script` with `meta`, or `resume` alone (`run_in_background` goes with both). Parameters:
 
-- `script` (required, `string`): Lua orchestration script ending with `return <json-value>`.
-- `meta` (required, `object`):
+- `script` (`string`): Lua orchestration script ending with `return <json-value>`.
+- `meta` (`object`, required with `script`):
   - `name` (required, `string`): lowercase kebab-case identifier (1 to 64 chars matching `^[a-z][a-z0-9-]*$`, with no consecutive `--` and no trailing `-`).
   - `description` (required, `string`): one-line run summary.
   - `when_to_use` (optional, `string`)
   - `phases` (optional, array of `{ title, detail?, model? }`)
 - `args` (optional, JSON object): exposed as the `args` global inside `script`.
+- `resume` (`string`): the `run_id` of a recorded run to continue; see [Resuming a run](#resuming-a-run). Not allowed together with `script`, `meta` or `args`.
 - `run_in_background` (optional, `boolean`): requires the optional `jobs` service; starts the workflow asynchronously and returns a job ID for `job_output` and `job_kill`.
 
 Subagents cannot start nested workflows (depth limit 1, enforced via `mare.mode == "child"`). Spawned subagents automatically disable `subagent` and `workflow`, strip the exact built-in names (`subagent`, `subagent_wait`, `subagent_steer`, `subagent_cancel`, `subagent_list`) plus the configured `tool_name` from `opts.tools`, and inherit `team = { session_id = origin_session.id }` on durable sessions so child agents share the parent's team board.
+
+Every result names its run, for example `workflow "pr-review" (run wf-1a2b3c4d5e6f) completed (40 agents).`, and the background start message carries the run id too.
+
+## Resuming a run
+
+A run that was interrupted, cancelled or failed can be continued with `resume = "<run_id>"`, in the same session. It becomes a new run with its own id that executes the recorded script with the recorded `args`, `meta` and working directory. Agents that already finished are not run again: their recorded values are returned to the script at once. All others (failed, cancelled, interrupted or never started) run live. The result reports the counts, for example `(run wf-new, resumed from wf-old) completed (40 agents, 35 reused, 5 ran again).`
+
+- **What is reused**: an `agent()` call whose input is identical to that of a finished agent. The input is the prompt, the type, `model`, `effort` and `system` (after type and phase defaults), `tools`, `cwd` and `schema` as the script gave them. `label` and `phase` do not count, and neither does the order in which agents finished.
+- **Pass results on**: when a rerun agent's output goes into a later prompt, that prompt changes and the later agent runs again as well. A script that ignores a `nil` from a failed `agent()` and then starts an agent with a constant prompt that relies on the failed agent's file changes gets the old value of that later agent. Put upstream results into downstream prompts, or check for `nil`.
+- **Completed runs**: resuming one returns its stored result and runs nothing, even if some of its agents failed. This is also how to get back the result of a background run whose job output is gone.
+- **Refused**: runs that are still running or already being resumed, runs recorded by older versions, runs whose script is larger than 256 KiB, and runs whose working directory no longer exists.
+- **After a crash**: when a session is opened and the tool is enabled, the model is told once which resumable runs were still running when the session was last closed. Nothing continues on its own; the model is asked to resume a run only if you want it to.
 
 ## Script globals and helpers
 
@@ -56,7 +69,7 @@ return { count = reviews.n, reviews = reviews, errors = errors }
 
 - **Live `tasks` dock integration**: runs register with the optional core `tasks` service (`kind = "workflow"`, phase progress, cooperative cancellation) and attach each member under `parent_id = run_id` with `phase`, `subagent_id` binding, live tool progress, and per-member cancellation.
 - **Service (`workflows`, `expose = "both"`, `access = "peer"`)**: `workflows:tool_name()` (`host` scope) returns the active registered workflow tool name captured at plugin startup/reload (never an un-reloaded `plugins.workflow.tool_name` option update); `workflows:snapshot()` and `workflows:inspect(run_id)` (`session` scope) return detached read-only run/phase/agent projections for the Web Panel (`panel_id = "runs"`, `slot = "inspector"`, `scope = "session"`).
-- **Durable history**: on writable non-ephemeral parent sessions, the engine writes serialized monotonic records (`workflow/run-start`, `workflow/agent-start`, `workflow/agent-end`, `workflow/run-end`) and registers a `workflow/run-start` entry renderer so `/resume` reconstructs run summaries (marking unfinished runs `interrupted`). Switching sessions cancels active runs for the previous session.
+- **Durable history**: on writable non-ephemeral parent sessions, the engine writes serialized monotonic records (`workflow/run-start`, `workflow/agent-start`, `workflow/agent-end`, `workflow/run-end`) and registers a `workflow/run-start` entry renderer so `/resume` reconstructs run summaries (marking unfinished runs `interrupted`). Three more kinds are read only to resume a run: `workflow/run-input` (script, args and working directory), `workflow/agent-value` (the value of a finished agent) and `workflow/run-result` (the result text). Switching sessions cancels active runs for the previous session; they can be resumed later.
 - **Bus events**: emits `workflow/changed`, `workflow/started`, `workflow/phase`, `workflow/log`, `workflow/agent-started`, `workflow/agent-completed`, and `workflow/completed` on `ctx.bus` with bus listener isolation.
 
 ## Configuration

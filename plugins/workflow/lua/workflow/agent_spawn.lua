@@ -1,5 +1,6 @@
 -- The workflow VM's agent() callback: validate the call, resolve the agent type and the
 -- child's sandbox, permission and tool policy, then spawn and settle the child.
+local canon = require("workflow.canon")
 local schema = require("workflow.schema")
 local events = require("workflow.events")
 local vm = require("workflow.vm")
@@ -135,6 +136,8 @@ function M.new(rs)
 	local ensure_phase = members.ensure_phase
 	local job_log = members.job_log
 	local settle_member = members.settle_member
+	local settle_reused = members.settle_reused
+	local replay = exec_opts.replay
 
 	local function resolve_agent_type(raw_type_name)
 		local omitted = raw_type_name == nil
@@ -178,15 +181,6 @@ function M.new(rs)
 		if agent_opts.cwd ~= nil and not resolved_cwd then
 			return { fatal = true, error = cwd_err }
 		end
-		if not custom_runner and agent_opts.cwd ~= nil and type(resolved_cwd) == "string" then
-			local st = mare.fs.stat(resolved_cwd)
-			if not st or st.kind ~= "dir" then
-				return {
-					fatal = true,
-					error = ("agent() opts.cwd is not an accessible directory: %s"):format(resolved_cwd),
-				}
-			end
-		end
 		if session_switched() then
 			cancel:cancel()
 			return { ok = false, error = "session changed; workflow cancelled" }
@@ -215,22 +209,42 @@ function M.new(rs)
 				}
 			end
 		end
-		seq_counter = seq_counter + 1
-		local seq = seq_counter
-		local member_id = ("%s#%d"):format(run_id, seq)
-		local member_cancel = cancel:child()
 		local phase = agent_opts.phase or run.current_phase
-		if phase then
-			ensure_phase(phase)
-		end
 		local pmeta = phase and phase_meta[phase] or nil
-		local label = agent_opts.label or ("agent-" .. seq)
 		local model = agent_opts.model
 			or normalize_optional_string(pmeta and pmeta.model)
 			or normalize_optional_string(type_def and type_def.model)
 			or nil
 		local effort = agent_opts.effort or normalize_optional_string(type_def and type_def.effort) or nil
 		local system = agent_opts.system or normalize_optional_string(type_def and type_def.system) or nil
+		local input_hash = canon.input_hash({
+			prompt = prompt,
+			type = type_name,
+			model = model,
+			effort = effort,
+			system = system,
+			tools = agent_opts.tools,
+			cwd = agent_opts.cwd,
+			schema = agent_opts.schema,
+		})
+		local reused = replay and replay.take(input_hash)
+		-- a reused call starts no child, so its directory may be gone by now
+		if not reused and not custom_runner and agent_opts.cwd ~= nil and type(resolved_cwd) == "string" then
+			local st = mare.fs.stat(resolved_cwd)
+			if not st or st.kind ~= "dir" then
+				return {
+					fatal = true,
+					error = ("agent() opts.cwd is not an accessible directory: %s"):format(resolved_cwd),
+				}
+			end
+		end
+		seq_counter = seq_counter + 1
+		local seq = seq_counter
+		local member_id = ("%s#%d"):format(run_id, seq)
+		local label = agent_opts.label or ("agent-" .. seq)
+		if phase then
+			ensure_phase(phase)
+		end
 		local member = {
 			seq = seq,
 			label = label,
@@ -238,6 +252,7 @@ function M.new(rs)
 			model = model,
 			effort = effort,
 			prompt = prompt,
+			input_hash = input_hash,
 			status = "queued",
 			started_at_ms = now_ms(),
 			started_clock = mare.task.clock(),
@@ -250,7 +265,11 @@ function M.new(rs)
 		if phase and run.phases[phase] then
 			table.insert(run.phases[phase].agents, member)
 		end
+		if reused then
+			return { ok = true, value = settle_reused(member, reused) }
+		end
 
+		local member_cancel = cancel:child()
 		local task_entry = {
 			seq = seq,
 			settled = false,
@@ -298,6 +317,7 @@ function M.new(rs)
 				phase = phase,
 				model = model,
 				started_at_ms = member.started_at_ms,
+				input_hash = input_hash,
 			})
 			events.emit(ctx, "workflow/agent-started", {
 				run_id = run_id,

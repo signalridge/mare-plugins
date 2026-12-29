@@ -11,6 +11,10 @@ local wf_plugin = support.load_plugin("workflow", {
 	"workflow.schema",
 	"workflow.events",
 	"workflow.records",
+	"workflow.canon",
+	"workflow.replay",
+	"workflow.resume",
+	"workflow.notice",
 	"workflow.vm",
 	"workflow.summary",
 	"workflow.policy",
@@ -434,7 +438,7 @@ describe("workflow", function()
 
 			expect.falsy(res.is_error, res.content)
 			expect.truthy(peak_active <= 2)
-			expect.match(res.content, 'workflow "demo%-run" completed %(7 agents%)')
+			expect.match(res.content, 'workflow "demo%-run" %(run wf%-%x+%) completed %(7 agents%)')
 			expect.eq(#res.details.result.p, 4)
 			expect.eq(res.details.result.p[2], mare.json.null)
 			expect.eq(res.details.result.p[3], mare.json.null)
@@ -478,7 +482,7 @@ describe("workflow", function()
 			]],
 			})
 			expect.truthy(bad_schema_res.is_error)
-			expect.match(bad_schema_res.content, "Error: workflow run failed:")
+			expect.match(bad_schema_res.content, '^Error: workflow "[%w-]+" %(run wf%-%x+%) failed')
 
 			local items_limit_res = eng.run({
 				meta = { name = "too-many", description = "Should abort" },
@@ -566,7 +570,7 @@ describe("workflow", function()
 		}, { cancel = tok })
 		cancel_task:wait()
 		expect.truthy(cancel_res.is_error)
-		expect.eq(cancel_res.content, "Error: workflow run was cancelled")
+		expect.match(cancel_res.content, '^Error: workflow "cancel%-me" %(run wf%-%x+%) was cancelled')
 		expect.truthy(cancel_res.cancelled)
 
 		-- Truncation notice on max_result_chars
@@ -596,7 +600,7 @@ describe("workflow", function()
 		local out = tracked_jobs[1].handle:read({})
 		expect.match(out.text, "%[phase%] BgPhase")
 		expect.match(out.text, "%[log%] working in background")
-		expect.match(out.text, 'workflow "bg%-run" completed')
+		expect.match(out.text, 'workflow "bg%-run" %(run wf%-%x+%) completed')
 		expect.eq(out.done, true)
 
 		-- Capped read must report done = false until cursor reaches end
@@ -1160,6 +1164,10 @@ describe("workflow", function()
 				"workflow.schema",
 				"workflow.events",
 				"workflow.records",
+				"workflow.canon",
+				"workflow.replay",
+				"workflow.resume",
+				"workflow.notice",
 				"workflow.vm",
 				"workflow.policy",
 				"workflow.runner",

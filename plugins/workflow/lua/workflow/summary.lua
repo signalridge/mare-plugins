@@ -860,7 +860,7 @@ function M.create(ctx, svc)
 
 	function S.render_tool(args, result, expanded)
 		if not result then
-			local name = type(args) == "table" and type(args.meta) == "table" and args.meta.name or "workflow"
+			local name = require("workflow.policy").call_label(args) or "workflow"
 			return mare.ui.Spinner({ "workflow " .. tostring(name) .. " · running" })
 		end
 		local details = type(result.details) == "table" and result.details or nil
@@ -884,7 +884,7 @@ function M.create(ctx, svc)
 			or result._mare_result_status == "persist_failed"
 			or (details and details.denied == true)
 		then
-			local label = type(args) == "table" and type(args.meta) == "table" and args.meta.name or "workflow"
+			local label = require("workflow.policy").call_label(args) or "workflow"
 			local raw_err = (type(result.content) == "string" or type(result.content) == "table")
 					and require("mare_lib").tool_result_text(result)
 				or ""
@@ -937,7 +937,7 @@ function M.create(ctx, svc)
 	local function render_end_entry(entry, expanded)
 		local d = type(entry) == "table" and (entry.data or entry) or {}
 		local run = resolve_entry_run(d)
-		if run and (run.background or d.background) then
+		if run and run.status ~= "interrupted" and (run.background or d.background) then
 			return M.render_run(run, expanded)
 		end
 		return nil

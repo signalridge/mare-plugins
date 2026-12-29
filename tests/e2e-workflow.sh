@@ -102,7 +102,10 @@ for line in open(session_files[0], encoding="utf-8"):
     obj = json.loads(line)
     if obj.get("type") == "custom" and str(obj.get("kind", "")).startswith("workflow/"):
         custom_kinds.append((obj["kind"], obj.get("data", {})))
-kinds = [k for k, _ in custom_kinds]
+# the payload kinds (run-input, agent-value, run-result) only serve a resume
+payload_kinds = {"workflow/run-input", "workflow/agent-value", "workflow/run-result"}
+assert payload_kinds <= {k for k, _ in custom_kinds}, custom_kinds
+kinds = [k for k, _ in custom_kinds if k not in payload_kinds]
 assert kinds == [
     "workflow/run-start",
     "workflow/agent-start",
@@ -138,6 +141,85 @@ JSON
 export MARE_FAUX_SCRIPT="$tmp_root/faux-resume.json"
 "$mare_bin" -C "$tmp_root/work" --yolo -p --resume wf-e2e-01 'continue' >"$tmp_root/resume.txt"
 grep -q "resumed ok" "$tmp_root/resume.txt"
+
+# 3b. Kill mare while the second of two agents runs, then continue the run by its id: the model is
+#     told about the lost run once, and only the unfinished agent runs again.
+cat >"$tmp_root/faux-crash.json" <<'JSON'
+[
+  {
+    "tool_calls": [
+      {
+        "name": "workflow",
+        "arguments": {
+          "meta": { "name": "e2e-crash", "description": "Killed before its second agent finishes" },
+          "script": "local one = agent('step one')\nlocal two = agent('step two after ' .. one)\nreturn { one = one, two = two }"
+        }
+      }
+    ]
+  },
+  {"text":"one finished"},
+  {"text":"this reply never finishes because the process is killed first","delay_ms":60000}
+]
+JSON
+python3 - "$mare_bin" "$tmp_root" "$MARE_HOME/state/sessions" <<'PY'
+import glob, json, os, pathlib, subprocess, sys, time
+
+mare_bin, tmp_root, sessions_dir = sys.argv[1:4]
+
+def journal():
+    for p in glob.glob(f"{sessions_dir}/**/*.jsonl", recursive=True):
+        parts = pathlib.Path(p).parts
+        if "agents" in parts or any(part.endswith(".snapshots") for part in parts):
+            continue
+        text = open(p, encoding="utf-8").read()
+        if "e2e-crash" in text:
+            # a line may still be half written while mare runs
+            return [json.loads(line) for line in text.split("\n")[:-1]], text
+    return [], ""
+
+def records(kind):
+    return [e["data"] for e in journal()[0] if e.get("type") == "custom" and e.get("kind") == f"workflow/{kind}"]
+
+def mare(script, *args):
+    env = dict(os.environ, MARE_FAUX_SCRIPT=script)
+    return subprocess.Popen(
+        [mare_bin, "-C", f"{tmp_root}/work", "--yolo", "-p", *args],
+        env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+
+proc = mare(f"{tmp_root}/faux-crash.json", "--session-id", "wf-e2e-crash", "run crash workflow")
+deadline = time.monotonic() + 60
+while not (len(records("agent-end")) == 1 and len(records("agent-start")) == 2):
+    assert proc.poll() is None and time.monotonic() < deadline, journal()[1]
+    time.sleep(0.05)
+proc.kill()
+proc.wait()
+run_id = records("run-start")[0]["run_id"]
+
+def resume(name, replies):
+    script = f"{tmp_root}/{name}.json"
+    with open(script, "w", encoding="utf-8") as fh:
+        json.dump(replies, fh)
+    proc = mare(script, "--resume", "wf-e2e-crash", "continue")
+    out, _ = proc.communicate(timeout=60)
+    assert proc.returncode == 0, out
+
+resume("faux-crash-resume", [
+    {"tool_calls": [{"name": "workflow", "arguments": {"resume": run_id}}]},
+    {"text": "two finished"},
+    {"text": "continued"},
+])
+starts, results = records("run-start"), records("run-result")
+assert [s.get("resume_of") for s in starts] == [None, run_id], starts
+assert [r["run_id"] for r in results] == [starts[1]["run_id"]], results
+assert json.loads(results[0]["result_text"]) == {"one": "one finished", "two": "two finished"}, results
+sources = [a.get("reused_from") for a in records("agent-end")]
+assert sources == [None, f"{run_id}#1", None], sources
+
+resume("faux-crash-again", [{"text": "nothing to do"}])
+notices = [e for e in journal()[0] if e.get("type") == "message" and "still running when this session" in json.dumps(e)]
+assert len(notices) == 1 and run_id in json.dumps(notices[0]), notices
+PY
 
 # 4. Verify fatal workflow errors do not leak raw Lua stack tracebacks in tool output (#75).
 cat >"$tmp_root/faux-fatal.json" <<'JSON'

@@ -211,10 +211,12 @@ return {
 		local events = require("workflow.events")
 		local summary_mod = require("workflow.summary")
 		local engine_mod = require("workflow.engine")
+		local notice = require("workflow.notice")
+		local call_label = require("workflow.policy").call_label
 		local lib = require("mare_lib")
 		local svc = lib.followers(
 			ctx,
-			{ "session", "context", "jobs", "commands", "ui", "subagent", "tasks", "permissions", "llm" }
+			{ "session", "context", "jobs", "commands", "ui", "subagent", "tasks", "permissions", "llm", "agent" }
 		)
 		local function warn_config(msg)
 			mare.log("warn", msg)
@@ -283,7 +285,7 @@ return {
 		local registered_tool_name = cfg.tool_name
 		ctx.tools:register(registered_tool_name, {
 			snippet = "Run a deterministic Lua multi-agent orchestration script",
-			description = 'Execute a Lua orchestration script that fans out work to child subagents via agent(prompt, opts), pipeline(items, ...), parallel(fns), phase(title), log(msg), and args. Allowed agent() opts: label, type (default: "general"; e.g. "general", "explore", "plan"), phase, model, effort, tools, system, cwd, schema. End the script with `return <json-value>`.',
+			description = 'Execute a Lua orchestration script that fans out work to child subagents via agent(prompt, opts), pipeline(items, ...), parallel(fns), phase(title), log(msg), and args. Allowed agent() opts: label, type (default: "general"; e.g. "general", "explore", "plan"), phase, model, effort, tools, system, cwd, schema. End the script with `return <json-value>`. When the user asks to continue a run that was interrupted, cancelled or failed, call with `resume = <run_id>` instead of `script`; its finished agents are not run again.',
 			allow_nested = false,
 			side_effect = "external",
 			idempotent = false,
@@ -292,22 +294,25 @@ return {
 				return enabled
 			end,
 			summary = function(args)
-				local name = type(args) == "table" and type(args.meta) == "table" and args.meta.name or "run"
-				return ("Workflow(%s)"):format(tostring(name))
+				return ("Workflow(%s)"):format(tostring(call_label(args) or "run"))
 			end,
 			render = summary.render_tool,
 			parameters = {
 				type = "object",
 				additionalProperties = false,
-				required = { "script", "meta" },
+				-- `script` with `meta`, or `resume` alone; the engine checks the combination
 				properties = {
 					script = {
 						type = "string",
-						description = "Lua orchestration script ending with `return <value>`.",
+						description = "Lua orchestration script ending with `return <value>`. Required unless `resume` is given.",
+					},
+					resume = {
+						type = "string",
+						description = "run_id of a recorded run of this session to continue with its recorded script, meta and args, reusing the results of its finished agents. A completed run returns its stored result. Do not combine with script, meta or args.",
 					},
 					meta = {
 						type = "object",
-						description = "Workflow metadata (name, description, optional when_to_use and phases).",
+						description = "Workflow metadata (name, description, optional when_to_use and phases). Required with `script`.",
 						additionalProperties = false,
 						required = { "name", "description" },
 						properties = {
@@ -385,9 +390,18 @@ return {
 			})
 		end)
 
-		ctx:on("session/loaded", function()
+		ctx:on("session/loaded", function(ev)
 			engine.on_session_changed()
-			summary.rebuild()
+			local runs = summary.rebuild()
+			-- while the tool is off the model could not act on the notice; the runs stay open for a later load
+			if runs and enabled and svc.agent and not (type(ev) == "table" and ev.navigated) then
+				notice.announce({
+					session = svc.session,
+					agent = svc.agent,
+					tool_name = registered_tool_name,
+					is_active = engine.is_active,
+				}, runs)
+			end
 		end)
 		ctx:on("session/changed", function()
 			engine.on_session_changed()

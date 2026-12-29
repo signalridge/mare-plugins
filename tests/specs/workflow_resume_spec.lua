@@ -1,0 +1,469 @@
+local support = assert(load(mare.fs.read("tests/specs/support.lua"), "@tests/specs/support.lua"))()
+
+local describe = mare.test.describe
+local it = mare.test.it
+local before_each = mare.test.before_each
+local after_each = mare.test.after_each
+local expect = mare.test.expect
+
+local wf_plugin = support.load_plugin("workflow", {
+	"workflow.config",
+	"workflow.schema",
+	"workflow.events",
+	"workflow.records",
+	"workflow.canon",
+	"workflow.replay",
+	"workflow.resume",
+	"workflow.notice",
+	"workflow.vm",
+	"workflow.summary",
+	"workflow.policy",
+	"workflow.runner",
+	"workflow.child_tools",
+	"workflow.members",
+	"workflow.agent_spawn",
+	"workflow.background",
+	"workflow.engine",
+})
+
+local canon = require("workflow.canon")
+local config = require("workflow.config")
+local engine_mod = require("workflow.engine")
+local records = require("workflow.records")
+
+local META = { name = "fan-out", description = "Fan out and join" }
+
+--- A session store that outlives the engines ("processes") attached to it.
+local function new_session()
+	local S = { stored = {} }
+	function S.info()
+		return { session_id = "s-1", session_epoch = "e-1", ephemeral = false, readonly = false }
+	end
+	function S.identity()
+		return "owner:s-1:e-1"
+	end
+	function S.add_record(_, kind, data)
+		S.stored[#S.stored + 1] = { kind = kind, data = mare.json.clone(data) }
+		return { durable = true }
+	end
+	function S.list_records(_, kind)
+		return { data = S.of(kind) }
+	end
+	function S.of(kind)
+		local out = {}
+		for _, r in ipairs(S.stored) do
+			if r.kind == kind then
+				out[#out + 1] = mare.json.clone(r.data)
+			end
+		end
+		return out
+	end
+	--- Forget the records of `kind` that match, as if the process died before writing them.
+	function S.drop(kind, match)
+		for i = #S.stored, 1, -1 do
+			local r = S.stored[i]
+			if r.kind == kind and (not match or match(r.data)) then
+				table.remove(S.stored, i)
+			end
+		end
+	end
+	return S
+end
+
+--- One process attached to `session`. `reply(spec)` answers a child; `P.prompts` lists the children
+--- that really ran.
+local function new_process(session, reply, opts)
+	opts = opts or {}
+	local cfg = support.default_config(wf_plugin)
+	for k, v in pairs(opts.cfg or {}) do
+		cfg[k] = v
+	end
+	cfg = config.normalize(cfg)
+	local P = { prompts = {}, specs = {}, jobs = {} }
+	local ctx = {
+		emit = function() end,
+		spawn = function(_, fn)
+			return mare.task.spawn(fn)
+		end,
+	}
+	local jobs = {
+		track = function(_, spec)
+			P.jobs[#P.jobs + 1] = spec
+			return { job_id = "job-" .. #P.jobs }
+		end,
+	}
+	P.engine = engine_mod.new({
+		ctx = ctx,
+		get_cfg = function()
+			return cfg
+		end,
+		svc = { session = session, jobs = jobs, tasks = opts.tasks },
+		runner = function(spec, run_opts)
+			P.prompts[#P.prompts + 1] = spec.prompt
+			P.specs[#P.specs + 1] = spec
+			local out = reply(spec, run_opts)
+			if type(out) == "string" then
+				return { ok = true, status = "completed", text = out }
+			end
+			return out
+		end,
+	})
+	return P
+end
+
+local function echo(spec)
+	return "re:" .. spec.prompt
+end
+
+local function failed()
+	return { ok = false, status = "failed", error = "boom" }
+end
+
+local function sorted(list)
+	local out = { table.unpack(list) }
+	table.sort(out)
+	return table.concat(out, ",")
+end
+
+local function run_id_of(session, n)
+	return session.of("workflow/run-start")[n].run_id
+end
+
+describe("workflow resume", function()
+	local orig_mode, orig_notify
+
+	before_each(function()
+		orig_mode = mare.mode
+		orig_notify = mare.ui.notify
+		mare.ui.notify = function() end
+	end)
+
+	after_each(function()
+		mare.mode = orig_mode
+		mare.ui.notify = orig_notify
+	end)
+
+	it("continues an interrupted run without running its finished agents again", function()
+		local script = [[
+			local r = parallel({
+				function() return agent("first " .. args.topic) end,
+				function() return agent("second") end,
+			})
+			local third = agent("third", {
+				schema = { type = "object", properties = { n = { type = "integer" } }, required = { "n" } },
+			})
+			return { r[1], r[2], third and third.n, agent("fourth") }
+		]]
+		local function reply(spec)
+			if spec.prompt == "third" then
+				return { ok = true, status = "completed", structured = { n = 3 } }
+			end
+			return echo(spec)
+		end
+		local args = { topic = "x" }
+		local clean = new_process(new_session(), reply).engine.run({ meta = META, script = script, args = args })
+		expect.falsy(clean.is_error, clean.content)
+
+		local session = new_session()
+		new_process(session, reply).engine.run({ meta = META, script = script, args = args })
+		local old_id = run_id_of(session, 1)
+		-- killed while the fourth agent was running
+		session.drop("workflow/run-end")
+		session.drop("workflow/run-result")
+		session.drop("workflow/agent-end", function(r)
+			return r.seq == 4
+		end)
+
+		local second = new_process(session, reply)
+		local res = second.engine.run({ resume = old_id })
+		expect.falsy(res.is_error, res.content)
+		expect.eq(second.prompts, { "fourth" })
+		expect.eq(mare.json.encode(res.details.result), mare.json.encode(clean.details.result))
+		local new_id = run_id_of(session, 2)
+		expect.truthy(res.content:find(new_id, 1, true) and res.content:find(old_id, 1, true), res.content)
+		expect.match(res.content, "3 reused, 1 ran again")
+	end)
+
+	it("reuses pipeline agents whose children finish in another order", function()
+		local script = [[
+			local r = pipeline(args.items,
+				function(item) return agent("read " .. item) end,
+				function(text) return agent("check " .. text) end)
+			local out = {}
+			for i = 1, r.n do out[i] = r[i] or "none" end
+			return out
+		]]
+		local args = { items = mare.json.array({ "a", "b", "c", "d", "e" }) }
+		local session = new_session()
+		local broken = { ["read d"] = true, ["check re:read a"] = true }
+		local first = new_process(session, function(spec)
+			mare.task.sleep(spec.prompt:find("a$") and 40 or 2)
+			return broken[spec.prompt] and failed() or echo(spec)
+		end, { cfg = { max_concurrent_agents = 2 } })
+		first.engine.run({ meta = META, script = script, args = args })
+		expect.eq(#first.prompts, 9)
+		session.drop("workflow/run-end")
+
+		local second = new_process(session, function(spec)
+			mare.task.sleep(spec.prompt:find("d$") and 40 or 2)
+			return echo(spec)
+		end, { cfg = { max_concurrent_agents = 2 } })
+		local res = second.engine.run({ resume = run_id_of(session, 1) })
+		expect.eq(sorted(second.prompts), "check re:read a,check re:read d,read d")
+		expect.eq(res.details.result[1], "re:check re:read a")
+		expect.eq(res.details.result[5], "re:check re:read e")
+	end)
+
+	it("runs a downstream agent live when its rerun upstream changes the prompt", function()
+		local script = [[
+			local up = agent("up") or "nothing"
+			return agent("down " .. up)
+		]]
+		local session = new_session()
+		new_process(session, function(spec)
+			return spec.prompt == "up" and failed() or echo(spec)
+		end).engine.run({ meta = META, script = script })
+
+		local second = new_process(session, function(spec)
+			return spec.prompt == "up" and "fresh" or echo(spec)
+		end)
+		session.drop("workflow/run-end")
+		local res = second.engine.run({ resume = run_id_of(session, 1) })
+		expect.eq(second.prompts, { "up", "down fresh" })
+		expect.eq(res.details.result, "re:down fresh")
+	end)
+
+	it("hashes what the script asked for, not how it is displayed", function()
+		local base = { prompt = "p", type = "general", tools = { "zeta", "alpha", "zeta" }, schema = { a = 1, b = 2 } }
+		local function hash(change)
+			local input = support.shallow_copy(base)
+			for k, v in pairs(change or {}) do
+				input[k] = v
+			end
+			return canon.input_hash(input)
+		end
+		expect.eq(hash({ tools = { "alpha", "zeta" }, schema = { b = 2, a = 1 } }), hash())
+		for key, value in pairs({ prompt = "q", type = "plan", model = "m", tools = { "alpha" }, cwd = "sub" }) do
+			expect.truthy(hash({ [key] = value }) ~= hash(), key)
+		end
+
+		-- label and phase never reach the hash
+		local session = new_session()
+		new_process(session, echo).engine.run({
+			meta = META,
+			script = [[ agent("same", { label = "one", phase = "A" }) return agent("same", { label = "two", phase = "B" }) ]],
+		})
+		local starts = session.of("workflow/agent-start")
+		expect.eq(starts[1].input_hash, starts[2].input_hash)
+	end)
+
+	it("reuses agents under another caller's tools and cwd, and keeps the recorded cwd", function()
+		local root = mare.cwd
+		local session = new_session()
+		local script = [[
+			agent("done", { tools = { "read", "bash" }, cwd = "sub" })
+			return agent("pending", { cwd = "sub" })
+		]]
+		new_process(session, function(spec)
+			return spec.prompt == "pending" and failed() or echo(spec)
+		end).engine.run({ meta = META, script = script }, { cwd = root, declared_tools = { "read", "bash" } })
+		session.drop("workflow/run-end")
+
+		local second = new_process(session, echo)
+		local res = second.engine.run(
+			{ resume = run_id_of(session, 1) },
+			{ cwd = "/somewhere/else", declared_tools = { "read" } }
+		)
+		expect.falsy(res.is_error, res.content)
+		expect.eq(second.prompts, { "pending" })
+		expect.eq(second.specs[1].cwd, root:gsub("/$", "") .. "/sub")
+	end)
+
+	it("follows a chain of resumes back to the agent that produced each value", function()
+		local script = [[
+			local a = agent("a")
+			local b = agent("b") or "none"
+			return { a, b, agent("c") }
+		]]
+		local session = new_session()
+		new_process(session, function(spec)
+			return spec.prompt == "b" and failed() or echo(spec)
+		end).engine.run({ meta = META, script = script })
+		local first_id = run_id_of(session, 1)
+		session.drop("workflow/run-end")
+
+		-- the second attempt reuses "a" and is killed while "b" runs, before it reaches "c"
+		new_process(session, echo).engine.run({ resume = first_id })
+		local second_id = run_id_of(session, 2)
+		session.drop("workflow/run-end")
+		for _, kind in ipairs({ "workflow/agent-start", "workflow/agent-end", "workflow/agent-value" }) do
+			session.drop(kind, function(r)
+				return r.run_id == second_id and r.seq > 1
+			end)
+		end
+
+		local third = new_process(session, echo)
+		local res = third.engine.run({ resume = second_id })
+		expect.eq(third.prompts, { "b" })
+		expect.eq(res.details.result, { "re:a", "re:b", "re:c" })
+		local sources = {}
+		for _, r in ipairs(session.of("workflow/agent-end")) do
+			if r.run_id == run_id_of(session, 3) then
+				sources[r.seq] = r.reused_from or "live"
+			end
+		end
+		expect.eq(sources, { first_id .. "#1", "live", first_id .. "#3" })
+	end)
+
+	it("reconstructs older records unchanged and refuses to resume them", function()
+		local session = new_session()
+		session:add_record(
+			"workflow/run-start",
+			{ run_id = "wf-old", name = "old", description = "d", meta = META, started_at_ms = 1 }
+		)
+		session:add_record("workflow/agent-start", { run_id = "wf-old", seq = 1, label = "a", started_at_ms = 2 })
+		local run = records.reconstruct(session)[1]
+		expect.eq({ run.status, run.agents[1].status, run.resumable }, { "interrupted", "interrupted", false })
+
+		local p = new_process(session, echo)
+		local res = p.engine.run({ resume = "wf-old" })
+		expect.truthy(res.is_error)
+		expect.match(res.content, "without its script")
+		expect.truthy(p.engine.run({ resume = "wf-unknown" }).is_error)
+		expect.eq(#p.prompts, 0)
+	end)
+
+	it("keeps the payload records out of the reconstructed history", function()
+		local session = new_session()
+		new_process(session, echo).engine.run({ meta = META, script = [[ return agent("a") ]] })
+		local read = {}
+		local list_records = session.list_records
+		session.list_records = function(self, kind)
+			read[kind] = true
+			return list_records(self, kind)
+		end
+		local with_payloads = records.reconstruct(session)
+		for _, kind in ipairs({ "workflow/run-input", "workflow/agent-value", "workflow/run-result" }) do
+			expect.eq(#session.of(kind), 1)
+			expect.falsy(read[kind], kind)
+			session.drop(kind)
+		end
+		expect.eq(records.reconstruct(session), with_payloads)
+	end)
+
+	it("refuses a nested resume, mixed arguments and a second resume of the same run", function()
+		local session = new_session()
+		new_process(session, failed).engine.run({ meta = META, script = [[ return agent("a") or "none" ]] })
+		session.drop("workflow/run-end")
+		local id = run_id_of(session, 1)
+
+		local release = mare.task.token()
+		local p = new_process(session, function(spec)
+			mare.task.timeout(2000, function()
+				release:wait()
+			end)
+			return echo(spec)
+		end)
+		mare.mode = "child"
+		expect.match(p.engine.run({ resume = id }).content, "depth limit 1")
+		mare.mode = orig_mode
+		for key, value in pairs({ script = "return 1", meta = META, args = { x = 1 } }) do
+			expect.truthy(p.engine.run({ resume = id, [key] = value }).is_error, key)
+		end
+		expect.eq(#p.prompts, 0)
+
+		-- background: the reservation must outlive the tool call that made it
+		local started = p.engine.run({ resume = id, run_in_background = true })
+		expect.falsy(started.is_error, started.content)
+		expect.match(p.engine.run({ resume = id }).content, "already being resumed")
+		expect.match(p.engine.run({ resume = started.details.run_id }).content, "still running")
+		release:cancel()
+		p.jobs[1].handle:wait({ timeout_ms = 5000 })
+		expect.eq(#p.prompts, 1)
+		expect.falsy(p.engine.run({ resume = id }).is_error)
+	end)
+
+	it("returns a completed background run's result after its job output is gone", function()
+		local session = new_session()
+		local p = new_process(session, echo)
+		local started =
+			p.engine.run({ meta = META, script = [[ return { answer = agent("a") } ]], run_in_background = true })
+		p.jobs[1].handle:wait({ timeout_ms = 5000 })
+		local id = run_id_of(session, 1)
+		expect.eq(started.details.run_id, id)
+		expect.truthy(started.content:find(id, 1, true), started.content)
+		expect.eq(session.of("workflow/run-start")[1].job_id, "job-1")
+
+		local later = new_process(session, echo)
+		local res = later.engine.run({ resume = id })
+		expect.falsy(res.is_error, res.content)
+		expect.match(res.content, "re:a")
+		expect.eq(#later.prompts, 0)
+		expect.eq(#session.of("workflow/run-start"), 1)
+	end)
+
+	it("tells the model once about runs a crash left open", function()
+		local session = new_session()
+		local p = new_process(session, echo)
+		p.engine.run({ meta = META, script = [[ return agent("a") ]], run_in_background = true })
+		p.jobs[1].handle:wait({ timeout_ms = 5000 })
+		p.engine.run({ meta = META, script = [[ return agent("b") ]] })
+		local lost, finished = run_id_of(session, 1), run_id_of(session, 2)
+		session.drop("workflow/run-end", function(r)
+			return r.run_id == lost
+		end)
+
+		local orig_read = mare.state.read
+		local _state <close> = setmetatable({}, {
+			__close = function()
+				mare.state.read = orig_read
+			end,
+		})
+		mare.state.read = function()
+			return { workflow_enabled = true }
+		end
+		local notes, renderers = {}, {}
+		local function load_session(ev)
+			local handlers = {}
+			wf_plugin.apply({
+				tools = { register = function() end, touch = function() end },
+				commands = { register = function() end },
+				context = { section = function() end },
+				ui = {
+					register_entry_renderer = function(_, kind, def)
+						renderers[kind] = def
+					end,
+				},
+				session = session,
+				agent = {
+					notify = function(_, text, opts)
+						notes[#notes + 1] = { text = text, opts = opts }
+					end,
+				},
+				emit = function() end,
+				on = function(_, name, fn)
+					handlers[name] = fn
+				end,
+				provide = function() end,
+				spawn = function(_, fn)
+					return mare.task.spawn(fn)
+				end,
+			}, support.default_config(wf_plugin))
+			handlers["session/loaded"](ev)
+		end
+
+		load_session({ navigated = true })
+		expect.eq(#notes, 0)
+		load_session({})
+		load_session({})
+		expect.eq(#notes, 1)
+		expect.eq(notes[1].opts.wake, false)
+		expect.truthy(notes[1].text:find(lost, 1, true), notes[1].text)
+		expect.truthy(notes[1].text:find("job-1", 1, true), notes[1].text)
+		expect.falsy(notes[1].text:find(finished, 1, true))
+
+		-- the closing run-end must not draw the run a second time
+		expect.truthy(renderers["workflow/run-start"].compact({ data = { run_id = lost } }))
+		expect.eq(renderers["workflow/run-end"].compact({ data = { run_id = lost, background = true } }), nil)
+	end)
+end)

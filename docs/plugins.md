@@ -19,7 +19,7 @@ Reference for the 24 plugins in `mare-plugins`: manifest metadata, slash command
   - `codemode` follows optional `context` and `commands`.
   - `terminals` follows optional `jobs` (required for `run_in_background = true`).
   - `mermaid` follows optional `commands`.
-  - `workflow` follows optional `session`, `context`, `jobs`, `commands`, and `ui`.
+  - `workflow` follows optional `session`, `context`, `jobs`, `commands`, `ui`, and `agent` (the notice about runs a crash left open).
   - `team` follows optional `session`, `context`, `ui`, and `commands`.
 
 ### Core capability and runtime boundaries
@@ -159,13 +159,13 @@ Whole-list task checklists with diff tracking, collapsible UI progress widget, a
 
 ### `workflow`
 
-Deterministic Lua multi-agent workflow orchestration running inside a bounded `mare.sandbox` VM, integrated with the core `tasks` dock (`kind = "workflow"`), optional background job tracking, and durable session records (`workflow/run-start`, `workflow/agent-start`, `workflow/agent-end`, `workflow/run-end`). See [plugins/workflow/README.md](../plugins/workflow/README.md).
+Deterministic Lua multi-agent workflow orchestration running inside a bounded `mare.sandbox` VM, integrated with the core `tasks` dock (`kind = "workflow"`), optional background job tracking, and durable session records (`workflow/run-start`, `workflow/agent-start`, `workflow/agent-end`, `workflow/run-end`, plus `workflow/run-input`, `workflow/agent-value` and `workflow/run-result` for resuming). An interrupted, cancelled or failed run continues with `resume = "<run_id>"` without running its finished agents again. See [plugins/workflow/README.md](../plugins/workflow/README.md).
 
 - **Category**: `agent` (`provide = { "workflows" }`)
-- **Injects**: `tools`, `task`, `bus` (follows optional `session`, `context`, `jobs`, `commands`, `ui`, `subagent`, `tasks`)
+- **Injects**: `tools`, `task`, `bus` (follows optional `session`, `context`, `jobs`, `commands`, `ui`, `subagent`, `tasks`, `agent`)
 - **Tool**: `workflow` (or custom `tool_name`; registered unconditionally at startup so its name is reserved while disabled, with `/workflow on|off` or `tool_enabled = true` toggling availability; depth limit 1 rejects calls from child subagents)
-  - Required: `script` (`string`, Lua ending with `return <json-value>`), `meta` (`{ name, description, when_to_use?, phases? }`, where `name` is lowercase kebab-case 1..64 chars matching `^[a-z][a-z0-9-]*$` with no consecutive `--` and no trailing `-`, and `phases` entries take `{ title, detail?, model? }`).
-  - Optional: `args` (JSON object exposed as `args`), `run_in_background` (`boolean`, requires optional `jobs` service).
+  - Required: either `resume` (`string`, the `run_id` of a recorded run) alone, or `script` (`string`, Lua ending with `return <json-value>`) with `meta` (`{ name, description, when_to_use?, phases? }`, where `name` is lowercase kebab-case 1..64 chars matching `^[a-z][a-z0-9-]*$` with no consecutive `--` and no trailing `-`, and `phases` entries take `{ title, detail?, model? }`).
+  - Optional: `args` (JSON object exposed as `args`; not with `resume`), `run_in_background` (`boolean`, requires optional `jobs` service).
   - Script globals: `agent(prompt, opts?)`, `parallel(fns)`, `pipeline(items, stage1, ...)`, `phase(title)`, `log(msg)`, `args`, `json`. `setTimeout`, `clearTimeout`, and `sleep` are hidden from scripts.
 - **Command**: `/workflow [on|off|status]` (persists `workflow_enabled` in `state.json`)
 - **Service (`workflows`, `expose = "both"`)**: `tool_name()` (`host` scope, `access = "peer"`) — returns the currently registered workflow tool name captured when the plugin applied (not a pending un-reloaded `plugins.workflow.tool_name` option update); `snapshot()` and `inspect(run_id)` (`session` scope, `access = "peer"`).
