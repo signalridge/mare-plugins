@@ -1,6 +1,6 @@
 # Plugins reference
 
-Reference for the 24 plugins in `mare-plugins`: manifest metadata, slash commands, tools and required parameters, Lua service methods, configuration options, and core capability dependencies.
+Reference for the 25 plugins in `mare-plugins`: manifest metadata, slash commands, tools and required parameters, Lua service methods, configuration options, and core capability dependencies.
 
 - [Workflow & planning](#workflow--planning): [`goal`](#goal), [`plan-mode`](#plan-mode), [`schedule`](#schedule), [`team`](#team), [`todo`](#todo), [`workflow`](#workflow)
 - [Sessions & context](#sessions--context): [`btw`](#btw), [`memory`](#memory), [`presets`](#presets), [`session-search`](#session-search), [`session-title`](#session-title), [`time-context`](#time-context), [`usage-stats`](#usage-stats)
@@ -24,7 +24,7 @@ Reference for the 24 plugins in `mare-plugins`: manifest metadata, slash command
 
 ### Core capability and runtime boundaries
 
-All 24 manifests omit `platforms`, allowing Mare to load them on Linux, macOS, and Windows. Several runtime boundaries apply across plugins:
+All 25 manifests omit `platforms`, allowing Mare to load them on Linux, macOS, and Windows. Several runtime boundaries apply across plugins:
 
 - `secrets`: Secret projection applies across calls routed through the projecting `llm` service as well as projecting accessors returned by `llm:provider(name)`. `/secrets stored` uses `llm:auth_keys()` (RPC `llm.list_auth_keys`).
 - `hooks`: `Stop` runs on `agent/turn-stopping` (`turn_id` and `cancel`) and forwards continuation `{ message, source }`. `PostToolUse` (`result_pipeline`) and `UserPromptSubmit` (`input_admission`) warn and skip if the host lacks those capabilities; `SessionEnd` subscribes to `session/closed`.
@@ -401,6 +401,19 @@ Prompts the user through Mare's interactive UI with 1 to 4 structured questions,
   - Required: `questions` (array of 1..4 objects), each requiring `id` (<= 64 chars, unique), `header` (<= 12 chars), `question` (<= 2000 chars), and `options` (2..4 objects, each requiring `label` <= 120 chars and not `"Other"`, plus `description` <= 1000 chars; optional `recommended` boolean with at most one per question, and `preview` <= 10000 chars).
   - Optional per question: `multi_select` (`boolean`).
   - Availability: inside child agents (`mare.mode == "child"`) or when no interactive responder is connected (`mare.ui.can_respond() == false`), strips internal flow status and returns `{ answers = [], error = { code = "NO_PROVIDER", message = ... } }` with `is_error = true`. User dismissals return `{ answers = [], note = ... }` (`is_error = false`); aborts/interrupts return `code = "ASK_ABORTED"` and disconnects return `code = "DISCONNECTED"`.
+
+### `external-agents`
+
+Delegates a self-contained task to a coding agent CLI installed on this machine (Codex). See [plugins/external-agents/README.md](../plugins/external-agents/README.md).
+
+- **Category**: `tools` (`recommended.cmd = { "codex" }`)
+- **Injects**: `tools`, `session`
+- **Tools**:
+  - `delegate_<id>` (`delegate_codex` by default), one per configured agent whose command is installed: required `prompt`; optional `description`, `cwd` (inside the workspace), `model`. Unconfined, so mare asks before each call.
+- **Options**:
+  - `agents` (`map`, default `{}`): agents by id. `codex` adjusts the built-in preset; any other id needs `driver = "codex"` and `command`. Other fields: `label`, `description`, `model`, `env`, `env_include`, `enabled`.
+- **Error codes**: `external_agent.not_installed`, `.auth_required`, `.misconfigured`, `.unsupported`, `.process_failed`, `.protocol_error`, `.permissions_changed`, `.cancelled`; `invalid_arguments` for a refused `cwd`.
+- **Requirements**: Codex CLI `0.181.0` or later, signed in.
 
 ### `hooks`
 
