@@ -1,6 +1,6 @@
 # schedule
 
-`schedule` stores versioned scheduled task definitions in the public `mare.state` namespace `schedule.tasks`, and provides temporary session-scoped `/loop` timers. Durable definitions survive restarts. Automatic inbox delivery requires Mare to be running, the target to be the current writable durable session, and core support for `ctx.agent:enqueue` (with `ctx.agent:resume_input` additionally required to resume Plan-mode deferred entries). `delivery_limits()` sets `background_targets_available = false`.
+`schedule` stores versioned scheduled task definitions in the public `mare.state` namespace `schedule.tasks`, and provides session-scoped `/loop` timers with a seven-day lifetime. Durable definitions survive restarts. Automatic inbox delivery requires Mare to be running, the target to be the current writable durable session, and core support for `ctx.agent:enqueue` (with `ctx.agent:resume_input` additionally required to resume Plan-mode deferred entries). `delivery_limits()` sets `background_targets_available = false`.
 
 ## Commands and tools
 
@@ -42,7 +42,11 @@ Model tools:
 - `schedule_list`, `schedule_view`, and `schedule_edit`: manage durable definitions (delegated subagents with `mare.agent_id` are rejected with `subagent_session`).
 - `schedule_set_next_delay`: requires `task_id`, `revision`, `run_token`, `delay_ms` (`60000..3600000`), and `reason`. Adjusts the next delay for a running adaptive `/loop` task.
 
-Temporary `/loop` tasks stay session-only, expire after seven days (fixed intervals of seven days or longer are rejected because they cannot fire within that lifetime), and are cleared across `-c` restarts/resumes as well as session forks; durable `/schedule` definitions survive restarts and do not expire after seven days.
+`/loop` tasks are kept in the session and come back when the same session is resumed (`-c`, `/resume`, `/reload`), until they expire after seven days or are stopped; forks start without them. Fixed intervals of seven days or longer are rejected because they cannot fire within that lifetime. Durable `/schedule` definitions do not expire after seven days.
+
+- A restored task keeps its ID, prompt, interval, and due time. If its due time passed while Mare was not running, it runs once, however many rounds were missed. A task you interrupted during its round stays paused.
+- One notice names the restored tasks; `/loop stop <id>` ends one for good.
+- Tasks are restored in interactive, RPC, and ACP sessions, not in one-shot runs (`-p`). They are not saved with `--no-session` or in a read-only session.
 
 ## Targets, error codes, and delivery stages
 

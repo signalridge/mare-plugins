@@ -66,7 +66,7 @@ mare.plugins.add {
 | [`plan-mode`](plugins/plan-mode/README.md) | `/plan`、`exit_plan_mode` | 会话级规划模式，默认拦截本地写入、支持独立推理强度与计划审查。 |
 | [`presets`](plugins/presets/README.md) | `/preset`、`presets` 服务 | 模型、系统提示与工具过滤的命名预设，并注册为会话级子智能体类型。 |
 | [`provider-vertex`](plugins/provider-vertex/README.md) | `vertex/<model>` | Google Vertex AI 模型提供方：Claude 走 rawPredict，Gemini 走 `v1beta1`，令牌来自 gcloud ADC。 |
-| [`schedule`](plugins/schedule/README.md) | `/schedule`、`/loop`、`schedule_*` | 持久化定时提示（`after`/`at`/`every`/`cron`/`rrule`）与会话循环。 |
+| [`schedule`](plugins/schedule/README.md) | `/schedule`、`/loop`、`schedule_*` | 持久化定时提示（`after`/`at`/`every`/`cron`/`rrule`）与会话循环（恢复同一会话时继续）。 |
 | [`secrets`](plugins/secrets/README.md) | `/secrets`、`secrets` 服务 | 掩码录入会话密钥与配置文件凭证，仅在批准的工具字段中还原真值。 |
 | [`session-search`](plugins/session-search/README.md) | `session_search`、`session_trace`、`session_event_*` | 在授权范围内只读检索与追踪历史会话、事件及子会话。 |
 | [`session-title`](plugins/session-title/README.md) | `/title`、`session_title` 服务 | 自动生成会话标题，提供首条消息摘录兜底与可选后台 LLM 命名。 |
