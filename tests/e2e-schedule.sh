@@ -26,4 +26,5 @@ mare.plugins.add { { "test/schedule", url = "file://$tmp_root/package" } }
 LUA
 "$mare_bin" -C "$tmp_root/work" plugin sync
 python3 "$repo_root/tests/fixtures/schedule-probe/drive.py" "$mare_bin" "$tmp_root/work" "$SCHEDULE_REPORT"
-printf 'mare-plugins: schedule file://, direct /loop/UI notifications, no-rewrite faux tool parameters, repeats, error/resume and session reset passed\n'
+python3 "$repo_root/tests/fixtures/schedule-probe/restart.py" "$mare_bin" "$tmp_root/work" "$SCHEDULE_REPORT"
+printf 'mare-plugins: schedule file://, direct /loop/UI notifications, no-rewrite faux tool parameters, repeats, error/resume, session reset and /loop restart passed\n'

@@ -43,6 +43,7 @@ local schedule_plugin = support.load_plugin("schedule", {
 	"schedule.engine",
 	"schedule.domain",
 	"schedule.delivery",
+	"schedule.loop_store",
 	"schedule.scheduler",
 	"schedule.interface",
 	"schedule.management",
