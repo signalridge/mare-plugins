@@ -2,7 +2,7 @@
 
 ## 1.2.0
 
-- Continue an interrupted, cancelled or failed run by asking the model to resume it (`resume = "<run_id>"`): finished agents are not run again. Resuming a completed run returns its stored result, also after a background job's output is gone. Results and background start messages name the run id. Runs recorded by older versions cannot be resumed.
+- Continue an interrupted, cancelled or failed run by asking the model to resume it (`resume = "<run_id>"`): finished agents are not run again. Resuming a completed run returns its stored result, also after a background job's output is gone. Results and background start messages name the run id, and after a crash the model is told once which runs can be continued. Runs recorded by older versions cannot be resumed.
 - `max_concurrent_agents = 0` now means a fixed default of 8 on every platform. It was derived from `/proc/cpuinfo`, so macOS and Windows ran 2 children at a time and Linux used the host CPU count (a 16-core host drops from 14 to 8).
 - Split `engine.lua` into focused modules with no behavior change (`#208`).
 

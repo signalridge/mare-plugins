@@ -142,8 +142,8 @@ export MARE_FAUX_SCRIPT="$tmp_root/faux-resume.json"
 "$mare_bin" -C "$tmp_root/work" --yolo -p --resume wf-e2e-01 'continue' >"$tmp_root/resume.txt"
 grep -q "resumed ok" "$tmp_root/resume.txt"
 
-# 3b. Kill mare while the second of two agents runs, then continue the run by its id: only
-#     the unfinished agent runs again.
+# 3b. Kill mare while the second of two agents runs, then continue the run by its id: the model is
+#     told about the lost run once, and only the unfinished agent runs again.
 cat >"$tmp_root/faux-crash.json" <<'JSON'
 [
   {
@@ -215,6 +215,10 @@ assert [r["run_id"] for r in results] == [starts[1]["run_id"]], results
 assert json.loads(results[0]["result_text"]) == {"one": "one finished", "two": "two finished"}, results
 sources = [a.get("reused_from") for a in records("agent-end")]
 assert sources == [None, f"{run_id}#1", None], sources
+
+resume("faux-crash-again", [{"text": "nothing to do"}])
+notices = [e for e in journal()[0] if e.get("type") == "message" and "still running when this session" in json.dumps(e)]
+assert len(notices) == 1 and run_id in json.dumps(notices[0]), notices
 PY
 
 # 4. Verify fatal workflow errors do not leak raw Lua stack tracebacks in tool output (#75).

@@ -36,6 +36,7 @@ A run that was interrupted, cancelled or failed can be continued with `resume = 
 - **Pass results on**: when a rerun agent's output goes into a later prompt, that prompt changes and the later agent runs again as well. A script that ignores a `nil` from a failed `agent()` and then starts an agent with a constant prompt that relies on the failed agent's file changes gets the old value of that later agent. Put upstream results into downstream prompts, or check for `nil`.
 - **Completed runs**: resuming one returns its stored result and runs nothing, even if some of its agents failed. This is also how to get back the result of a background run whose job output is gone.
 - **Refused**: runs that are still running or already being resumed, runs recorded by older versions, runs whose script is larger than 256 KiB, and runs whose working directory no longer exists.
+- **After a crash**: when a session is opened and the tool is enabled, the model is told once which resumable runs were still running when the session was last closed. Nothing continues on its own; the model is asked to resume a run only if you want it to.
 
 ## Script globals and helpers
 

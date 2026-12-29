@@ -331,6 +331,25 @@ function M.list(session, kind)
 	return list
 end
 
+--- Close a run that a previous process left without a run-end. False when nothing was written.
+function M.close_interrupted(session, run)
+	if not session_writable(session) then
+		return false
+	end
+	-- no ended_at_ms: nobody knows when the run stopped
+	local ok, saved = pcall(session.add_record, session, "workflow/run-end", {
+		run_id = run.run_id,
+		name = run.name,
+		background = run.background,
+		status = "interrupted",
+		total = run.counts.total,
+		completed = run.counts.completed,
+		failed = run.counts.failed,
+		cancelled = run.counts.cancelled,
+	}, { persist = true, owner = session_owner(session) })
+	return ok and saved ~= nil
+end
+
 --- Reconstruct workflow run summaries from parent session records (for /resume & history).
 function M.reconstruct(session)
 	if not session or not require("mare_lib").callable(session.list_records) then
@@ -461,6 +480,7 @@ function M.reconstruct(session)
 		if not run then
 			return nil, "orphaned workflow/run-end for unknown run_id: " .. r.run_id
 		end
+		run.has_end = true
 		run.status = r.status or "completed"
 		run.ended_at_ms = r.ended_at_ms
 		run.duration_ms = r.duration_ms

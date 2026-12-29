@@ -14,6 +14,7 @@ local wf_plugin = support.load_plugin("workflow", {
 	"workflow.canon",
 	"workflow.replay",
 	"workflow.resume",
+	"workflow.notice",
 	"workflow.vm",
 	"workflow.summary",
 	"workflow.policy",

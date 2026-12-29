@@ -14,6 +14,7 @@ local wf_plugin = support.load_plugin("workflow", {
 	"workflow.canon",
 	"workflow.replay",
 	"workflow.resume",
+	"workflow.notice",
 	"workflow.vm",
 	"workflow.summary",
 	"workflow.policy",
@@ -399,5 +400,70 @@ describe("workflow resume", function()
 		expect.match(res.content, "re:a")
 		expect.eq(#later.prompts, 0)
 		expect.eq(#session.of("workflow/run-start"), 1)
+	end)
+
+	it("tells the model once about runs a crash left open", function()
+		local session = new_session()
+		local p = new_process(session, echo)
+		p.engine.run({ meta = META, script = [[ return agent("a") ]], run_in_background = true })
+		p.jobs[1].handle:wait({ timeout_ms = 5000 })
+		p.engine.run({ meta = META, script = [[ return agent("b") ]] })
+		local lost, finished = run_id_of(session, 1), run_id_of(session, 2)
+		session.drop("workflow/run-end", function(r)
+			return r.run_id == lost
+		end)
+
+		local orig_read = mare.state.read
+		local _state <close> = setmetatable({}, {
+			__close = function()
+				mare.state.read = orig_read
+			end,
+		})
+		mare.state.read = function()
+			return { workflow_enabled = true }
+		end
+		local notes, renderers = {}, {}
+		local function load_session(ev)
+			local handlers = {}
+			wf_plugin.apply({
+				tools = { register = function() end, touch = function() end },
+				commands = { register = function() end },
+				context = { section = function() end },
+				ui = {
+					register_entry_renderer = function(_, kind, def)
+						renderers[kind] = def
+					end,
+				},
+				session = session,
+				agent = {
+					notify = function(_, text, opts)
+						notes[#notes + 1] = { text = text, opts = opts }
+					end,
+				},
+				emit = function() end,
+				on = function(_, name, fn)
+					handlers[name] = fn
+				end,
+				provide = function() end,
+				spawn = function(_, fn)
+					return mare.task.spawn(fn)
+				end,
+			}, support.default_config(wf_plugin))
+			handlers["session/loaded"](ev)
+		end
+
+		load_session({ navigated = true })
+		expect.eq(#notes, 0)
+		load_session({})
+		load_session({})
+		expect.eq(#notes, 1)
+		expect.eq(notes[1].opts.wake, false)
+		expect.truthy(notes[1].text:find(lost, 1, true), notes[1].text)
+		expect.truthy(notes[1].text:find("job-1", 1, true), notes[1].text)
+		expect.falsy(notes[1].text:find(finished, 1, true))
+
+		-- the closing run-end must not draw the run a second time
+		expect.truthy(renderers["workflow/run-start"].compact({ data = { run_id = lost } }))
+		expect.eq(renderers["workflow/run-end"].compact({ data = { run_id = lost, background = true } }), nil)
 	end)
 end)

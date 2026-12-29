@@ -937,7 +937,7 @@ function M.create(ctx, svc)
 	local function render_end_entry(entry, expanded)
 		local d = type(entry) == "table" and (entry.data or entry) or {}
 		local run = resolve_entry_run(d)
-		if run and (run.background or d.background) then
+		if run and run.status ~= "interrupted" and (run.background or d.background) then
 			return M.render_run(run, expanded)
 		end
 		return nil

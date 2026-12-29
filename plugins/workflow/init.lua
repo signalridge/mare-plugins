@@ -211,11 +211,12 @@ return {
 		local events = require("workflow.events")
 		local summary_mod = require("workflow.summary")
 		local engine_mod = require("workflow.engine")
+		local notice = require("workflow.notice")
 		local call_label = require("workflow.policy").call_label
 		local lib = require("mare_lib")
 		local svc = lib.followers(
 			ctx,
-			{ "session", "context", "jobs", "commands", "ui", "subagent", "tasks", "permissions", "llm" }
+			{ "session", "context", "jobs", "commands", "ui", "subagent", "tasks", "permissions", "llm", "agent" }
 		)
 		local function warn_config(msg)
 			mare.log("warn", msg)
@@ -389,9 +390,18 @@ return {
 			})
 		end)
 
-		ctx:on("session/loaded", function()
+		ctx:on("session/loaded", function(ev)
 			engine.on_session_changed()
-			summary.rebuild()
+			local runs = summary.rebuild()
+			-- while the tool is off the model could not act on the notice; the runs stay open for a later load
+			if runs and enabled and svc.agent and not (type(ev) == "table" and ev.navigated) then
+				notice.announce({
+					session = svc.session,
+					agent = svc.agent,
+					tool_name = registered_tool_name,
+					is_active = engine.is_active,
+				}, runs)
+			end
 		end)
 		ctx:on("session/changed", function()
 			engine.on_session_changed()
