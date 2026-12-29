@@ -437,10 +437,12 @@ describe("external-agents", function()
 			text("not this thread", "thread-2"),
 			text("Fixed it.\n\nTests "),
 		}
-		for _ = 1, 200 do
-			events[#events + 1] = text(".")
+		-- Spread over a second: only the interval between updates can merge these.
+		local deltas = {}
+		for i = 1, 200 do
+			deltas[i] = text(".")
 		end
-		local fake = start({ early = events, hold = true })
+		local fake = start({ early = events, paced = deltas, hold = true })
 		local updates = {}
 		local task = mare.task.spawn(fake.delegate, nil, {
 			on_update = function(partial)
@@ -458,7 +460,7 @@ describe("external-agents", function()
 					"Tests " .. ("."):rep(200),
 				}, "\n")
 		end)
-		expect.truthy(#updates < 20, ("%d updates"):format(#updates))
+		expect.truthy(#updates < 100, ("%d updates"):format(#updates))
 		mare.fs.write(fake.dir .. "/release", "")
 		expect.falsy(task:wait().is_error)
 	end)
