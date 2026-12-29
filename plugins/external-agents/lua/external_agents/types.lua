@@ -43,7 +43,10 @@
 ---@field started_at_ms number
 ---@field ended_at_ms? number
 
+--- `progress` feeds the live card. `text` and `thinking` are streamed pieces of item `id`; a `command`
+--- is reported whole, once when it starts and once with its `outcome`.
 ---@class external_agents.Sink
+---@field progress fun(kind: "text"|"thinking"|"command", text: string, id: string, outcome?: string)
 ---@field changed fun(path: string)
 ---@field usage fun(usage: {input: integer, output: integer, cached: integer})
 

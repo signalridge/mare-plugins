@@ -6,6 +6,8 @@ Lets the model hand a self-contained task to another coding agent installed on y
 delegate_codex{ prompt = "...", description = "fix flaky test" }
 ```
 
+While Codex works, the tool card shows its latest messages, the commands it runs with their exit codes, and the files it changes. The finished card shows the outcome, the model if one was set, the permission mode the run started under, and the tokens Codex reports.
+
 The result ends with one line naming the outcome, the run, the Codex session (`codex resume <session>` opens it) and the files Codex reports as changed.
 
 ## Setup

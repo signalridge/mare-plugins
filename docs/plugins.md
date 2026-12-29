@@ -409,7 +409,7 @@ Delegates a self-contained task to a coding agent CLI installed on this machine 
 - **Category**: `tools` (`recommended.cmd = { "codex" }`)
 - **Injects**: `tools`, `session`
 - **Tools**:
-  - `delegate_<id>` (`delegate_codex` by default), one per configured agent whose command is installed: required `prompt`; optional `description`, `cwd` (inside the workspace), `model`. Unconfined, so mare asks before each call.
+  - `delegate_<id>` (`delegate_codex` by default), one per configured agent whose command is installed: required `prompt`; optional `description`, `cwd` (inside the workspace), `model`. Unconfined, so mare asks before each call. The card streams the agent's activity while it runs.
 - **Options**:
   - `agents` (`map`, default `{}`): agents by id. `codex` adjusts the built-in preset; any other id needs `driver = "codex"` and `command`. Other fields: `label`, `description`, `model`, `env`, `env_include`, `enabled`.
 - **Error codes**: `external_agent.not_installed`, `.auth_required`, `.misconfigured`, `.unsupported`, `.process_failed`, `.protocol_error`, `.permissions_changed`, `.cancelled`; `invalid_arguments` for a refused `cwd`.

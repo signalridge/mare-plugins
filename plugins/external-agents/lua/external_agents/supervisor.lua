@@ -88,12 +88,14 @@ end
 ---@param run external_agents.Run
 ---@param agent external_agents.Agent
 ---@param prompt string
+---@param activity external_agents.Activity
 ---@param cancel mare.Token
-function Supervisor:delegate(run, agent, prompt, cancel)
+function Supervisor:delegate(run, agent, prompt, activity, cancel)
 	local live = {
 		run = run,
 		agent = agent,
 		prompt = prompt,
+		activity = activity,
 		cancel = cancel,
 		procs = {},
 		stopping = mare.task.token(),
@@ -188,7 +190,7 @@ function Supervisor:converse(live)
 	live.connection = driver.open(agent, spawn)
 	live.connection:start_thread(run)
 	run.status = "running"
-	live.connection:turn(run, live.prompt, runs.sink(run))
+	live.connection:turn(run, live.prompt, runs.sink(run, live.activity))
 end
 
 ---@return mare.Process
