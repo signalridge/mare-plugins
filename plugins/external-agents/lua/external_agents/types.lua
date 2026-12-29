@@ -1,0 +1,69 @@
+---@meta
+--- Internal types of the external-agents plugin. It provides no service.
+
+---@alias external_agents.Level "read-only"|"auto"|"full-access"
+
+---@class external_agents.Agent one enabled entry of `agents`, merged with its preset
+---@field id string
+---@field driver "codex"
+---@field command string
+---@field label string
+---@field description? string
+---@field model? string
+---@field env? table<string, string>
+---@field env_include? string[]
+
+---@class external_agents.Failure
+---@field code string `external_agent.*`
+---@field message string
+
+--- What a run inherits from mare's sandbox policy at its start.
+---@class external_agents.Confinement
+---@field level external_agents.Level
+---@field roots string[] writable roots under `auto`
+---@field network boolean fully open network only
+---@field deny_read string[]
+---@field exclude_tmpdir_env_var? boolean
+---@field exclude_slash_tmp? boolean
+
+---@class external_agents.Run: external_agents.Confinement
+---@field run_id string
+---@field agent string config id
+---@field label string
+---@field driver "codex"
+---@field status "starting"|"running"|"completed"|"failed"|"cancelled"
+---@field owner_session string id of the session that started the run
+---@field cwd string canonical
+---@field model? string
+---@field vendor_session? string Codex thread id
+---@field final? string answer text; partial when the run did not complete
+---@field changed string[] paths the vendor reported as changed
+---@field usage? {input: integer, output: integer, cached: integer}
+---@field error? external_agents.Failure
+---@field started_at_ms number
+---@field ended_at_ms? number
+
+---@class external_agents.Sink
+---@field changed fun(path: string)
+---@field usage fun(usage: {input: integer, output: integer, cached: integer})
+
+--- One vendor protocol. Drivers run in the supervisor and start processes only through `spawn`; they
+--- raise `external_agents.Failure`.
+---@class external_agents.Driver
+---@field probe async fun(agent: external_agents.Agent, spawn: fun(args: string[]): mare.Process)
+---@field open async fun(agent: external_agents.Agent, spawn: fun(args: string[]): mare.Process): external_agents.Connection
+
+---@class external_agents.Connection
+---@field start_thread async fun(self: external_agents.Connection, run: external_agents.Run)
+---@field turn async fun(self: external_agents.Connection, run: external_agents.Run, prompt: string, sink: external_agents.Sink)
+---@field interrupt fun(self: external_agents.Connection): boolean whether a turn was running
+---@field answer fun(self: external_agents.Connection): string?
+---@field close fun(self: external_agents.Connection)
+
+---@class external_agents.PeerHandlers
+---@field request fun(method: string, params: table): table raises to refuse the request and fail the peer
+---@field notification fun(method: string, params: table)
+
+---@class external_agents.Waiter
+---@field settle fun(self: external_agents.Waiter, outcome: table)
+---@field wait async fun(self: external_agents.Waiter): table raises the peer's failure
