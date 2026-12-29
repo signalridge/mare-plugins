@@ -66,7 +66,7 @@ All 24 plugins omit `platforms` and can load on Linux, macOS, and Windows. See [
 | [`plan-mode`](plugins/plan-mode/README.md) | `/plan`, `exit_plan_mode` | Session planning mode with an enforcing local-write gate, scoped effort, and plan review. |
 | [`presets`](plugins/presets/README.md) | `/preset`, `presets` service | Named model, prompt, and tool-filter presets registered as session subagent types. |
 | [`provider-vertex`](plugins/provider-vertex/README.md) | `vertex/<model>` | Google Vertex AI provider: Claude via rawPredict and Gemini via `v1beta1`, with a gcloud ADC token. |
-| [`schedule`](plugins/schedule/README.md) | `/schedule`, `/loop`, `schedule_*` | Persistent scheduled prompts (`after`, `at`, `every`, `cron`, `rrule`) and session loops. |
+| [`schedule`](plugins/schedule/README.md) | `/schedule`, `/loop`, `schedule_*` | Persistent scheduled prompts (`after`, `at`, `every`, `cron`, `rrule`) and session loops that return when the session is resumed. |
 | [`secrets`](plugins/secrets/README.md) | `/secrets`, `secrets` service | Masked session secrets and profile credentials restored only into approved tool fields. |
 | [`session-search`](plugins/session-search/README.md) | `session_search`, `session_trace`, `session_event_*` | Read-only search and tracing across authorized session history and child sessions. |
 | [`session-title`](plugins/session-title/README.md) | `/title`, `session_title` service | Automatic session naming with prompt-excerpt fallback and optional background LLM titles. |

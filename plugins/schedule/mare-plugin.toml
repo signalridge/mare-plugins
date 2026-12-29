@@ -32,6 +32,7 @@ hooks = [
     "session/started",
     "session/switch-completed",
     "app/shutdown",
+    "ui/ready",
 ]
 services = ["schedule"]
 

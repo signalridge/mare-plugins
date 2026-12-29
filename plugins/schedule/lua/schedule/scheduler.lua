@@ -7,6 +7,7 @@ local MAX_TIMER_MS = 2147483647
 local PENDING_RETRY_MS = 5000
 return function(ctx, plan_mode_of)
 	local planning = policy.planning(ctx, plan_mode_of)
+	local loops = require("schedule.loop_store")(ctx)
 	local entries, serial, disposed = {}, 0, false
 	local owned_turns = {}
 	local next_timer, next_timer_gen, pump_pending = nil, 0, false
@@ -25,8 +26,12 @@ return function(ctx, plan_mode_of)
 		task.pending, task.run_token, task.candidate = false, nil, nil
 	end
 	local function expire(task)
+		if task.status == "expired" then
+			return
+		end
 		invalidate(task)
 		task.status, task.next_due = "expired", nil
+		loops.save(task)
 	end
 	local function live(task)
 		if not owner_ok(task) then
@@ -106,6 +111,7 @@ return function(ctx, plan_mode_of)
 					else
 						invalidate(task)
 						task.status, task.error = "paused", tostring(err_msg)
+						loops.save(task)
 					end
 				elseif result.status == "started" then
 					task.owned_turn_id, task.pending, task.candidate = result.turn_id, false, nil
@@ -124,6 +130,7 @@ return function(ctx, plan_mode_of)
 					else
 						invalidate(task)
 						task.status, task.error = "paused", result.error or "Idle admission rejected"
+						loops.save(task)
 					end
 				end
 			end
@@ -135,9 +142,7 @@ return function(ctx, plan_mode_of)
 		for _, task in pairs(entries) do
 			if owner_ok(task) then
 				if now >= task.expires_at then
-					if task.status ~= "expired" then
-						expire(task)
-					end
+					expire(task)
 				elseif
 					task.status == "active"
 					and not task.pending
@@ -175,9 +180,7 @@ return function(ctx, plan_mode_of)
 		for _, task in pairs(entries) do
 			if owner_ok(task) then
 				if now >= task.expires_at then
-					if task.status ~= "expired" then
-						expire(task)
-					end
+					expire(task)
 				elseif task.status ~= "expired" then
 					local wakeup = task.expires_at
 					if task.status == "active" and task.pending and not task.owned_turn_id then
@@ -262,13 +265,14 @@ return function(ctx, plan_mode_of)
 		}
 		entries[task.id] = task
 		arm(task)
+		loops.save(task)
 		return task.id
 	end
 	function service.list()
 		local out = mare.json.array({})
 		for _, task in pairs(entries) do
 			if owner_ok(task) then
-				if mare.task.now() >= task.expires_at and task.status ~= "expired" then
+				if mare.task.now() >= task.expires_at then
 					expire(task)
 				end
 				local row = {}
@@ -313,6 +317,7 @@ return function(ctx, plan_mode_of)
 		invalidate(task)
 		if action == "stop" then
 			entries[id] = nil
+			loops.save(task, "stopped")
 			arm_next_timer()
 			-- agent:cancel cancels only that turn, and only while it is the active one; keep the
 			-- user's queued messages, and report cancellation only when a turn was actually cancelled
@@ -331,6 +336,7 @@ return function(ctx, plan_mode_of)
 		else
 			arm_next_timer()
 		end
+		loops.save(task)
 		return true, action == "pause" and "Task paused" or "Task resumed"
 	end
 	function service.submit(_, _, args)
@@ -388,6 +394,7 @@ return function(ctx, plan_mode_of)
 						task.run_token, task.candidate = nil, nil
 						task.next_due = mare.task.now() + task.effective_delay
 					end
+					loops.save(task)
 				end
 			end
 		end
@@ -398,6 +405,7 @@ return function(ctx, plan_mode_of)
 	local function clear(ev)
 		local old = entries
 		entries = {}
+		loops.forget()
 		owned_turns = {}
 		pump_pending = false
 		cancel(next_timer)
@@ -426,6 +434,24 @@ return function(ctx, plan_mode_of)
 				{ wake = false }
 			)
 		end
+	end
+	-- Bring back the loops this session saved. A loop already here is kept, so a second restore in
+	-- the same epoch adds nothing; an overdue one is swept at once and runs a single round.
+	local function restore()
+		local saved = loops.restore()
+		if not saved then
+			return
+		end
+		serial = math.max(serial, saved.last_id)
+		local added = {}
+		for _, task in ipairs(saved.tasks) do
+			if not entries[task.id] then
+				entries[task.id] = task
+				added[#added + 1] = task
+			end
+		end
+		loops.announce(added, saved.expired)
+		arm_next_timer()
 	end
 	if ctx.policy and require("mare_lib").callable(ctx.policy.voter) then
 		ctx.policy:voter("agent/step-ready", function(step)
@@ -462,6 +488,11 @@ return function(ctx, plan_mode_of)
 	ctx:on("session/changed", function(ev)
 		clear(ev)
 	end)
+	ctx:on("session/loaded", function(ev)
+		if not (type(ev) == "table" and ev.navigated) then
+			restore()
+		end
+	end)
 	ctx:on("app/shutdown", function()
 		clear()
 	end)
@@ -471,5 +502,6 @@ return function(ctx, plan_mode_of)
 			clear()
 		end
 	end)
+	restore()
 	return service
 end

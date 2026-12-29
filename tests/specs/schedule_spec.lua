@@ -6,15 +6,18 @@ local before_each = mare.test.before_each
 local after_each = mare.test.after_each
 local expect = mare.test.expect
 
-support.preload_modules("schedule", { "schedule.policy", "schedule.scheduler", "schedule.interface" })
+support.preload_modules(
+	"schedule",
+	{ "schedule.policy", "schedule.loop_store", "schedule.scheduler", "schedule.interface" }
+)
 local policy = require("schedule.policy")
 local make_scheduler = require("schedule.scheduler")
 local make_interface = require("schedule.interface")
 
 describe("schedule /loop scheduler", function()
 	local now, timers, listeners, current, calls, loop_notices, identity, cancel_calls
-	local orig_now
-	local ctx, scheduler
+	local orig_now, orig_mode, orig_notify, orig_connected, orig_args
+	local ctx, scheduler, records, ui_notices, spawned
 
 	local function active_timers()
 		local n = 0
@@ -59,8 +62,42 @@ describe("schedule /loop scheduler", function()
 		advance(0)
 	end
 
+	-- Let the record writer drain; the clock is fake, so yielding is enough.
+	local function flush()
+		for _ = 1, 50 do
+			mare.task.yield()
+		end
+	end
+
+	-- End this scheduler as a process exit does, then start one over the same session records.
+	local function restart(next_identity, downtime_ms)
+		flush()
+		listeners["app/shutdown"]()
+		listeners.dispose()
+		for _, task in ipairs(spawned) do
+			task:abort()
+		end
+		mare.g["schedule.loops_announced"] = nil
+		current, listeners, spawned = nil, {}, {}
+		now = now + (downtime_ms or 0)
+		identity = next_identity or { session_id = identity.session_id, session_epoch = identity.session_epoch .. "+" }
+		scheduler = make_scheduler(ctx)
+	end
+
 	before_each(function()
 		now = 0
+		records, ui_notices, spawned = {}, {}, {}
+		mare.g["schedule.loops_announced"] = nil
+		orig_mode, mare.mode = mare.mode, "tui"
+		orig_args, mare.args = mare.args, {}
+		mare.g["schedule.ui_ready"] = nil
+		orig_notify, orig_connected = mare.ui.notify, mare.ui.connected
+		mare.ui.notify = function(text)
+			ui_notices[#ui_notices + 1] = text
+		end
+		mare.ui.connected = function()
+			return true
+		end
 		timers = {}
 		listeners = {}
 		current = nil
@@ -79,6 +116,30 @@ describe("schedule /loop scheduler", function()
 		end
 		function ctx.session:switching()
 			return false
+		end
+		function ctx.session:identity()
+			return identity.session_id .. "/" .. identity.session_epoch
+		end
+		-- As the core does inside a tool call, the write yields before it lands.
+		function ctx.session:add_record(kind, data, opts)
+			mare.task.yield()
+			assert(opts.owner == self:identity(), "stale session owner")
+			records[#records + 1] = { kind = kind, data = mare.json.decode(mare.json.encode(data)) }
+			return { durable = false, record_id = tostring(#records) }
+		end
+		function ctx.session:list_records(kind)
+			local rows = mare.json.array({})
+			for _, record in ipairs(records) do
+				if record.kind == kind then
+					rows[#rows + 1] = record.data
+				end
+			end
+			return { data = rows }
+		end
+		function ctx:spawn(fn)
+			local task = mare.task.spawn(fn)
+			spawned[#spawned + 1] = task
+			return task
 		end
 		function ctx.agent:get()
 			return { turn_id = current, busy = current ~= nil }
@@ -134,7 +195,11 @@ describe("schedule /loop scheduler", function()
 		if listeners and listeners.dispose then
 			listeners.dispose()
 		end
-		mare.task.now = orig_now
+		for _, task in ipairs(spawned) do
+			task:abort()
+		end
+		mare.task.now, mare.mode, mare.args = orig_now, orig_mode, orig_args
+		mare.ui.notify, mare.ui.connected = orig_notify, orig_connected
 	end)
 
 	it("rejects intervals under 60s and maintains a single next-due timer across multiple tasks", function()
@@ -552,4 +617,219 @@ describe("schedule /loop scheduler", function()
 			expect.truthy(control("stop", scheduler.list()[1].id))
 		end
 	)
+
+	-- dim crates/dim-agent-scheduler/tests/loop_flow.rs:1219 (a restart neither fires early nor twice)
+	it("restores a loop after a restart and fires it at its due time, not before", function()
+		local id = create("check the deploy", 1800000)
+		advance(600000)
+		restart()
+		local task = scheduler.list()[1]
+		expect.eq(task.id, id)
+		expect.eq(task.prompt, "check the deploy")
+		expect.eq(task.mode, "fixed")
+		expect.eq(task.effective_delay, 1800000)
+		advance(1199999)
+		expect.eq(#calls, 0)
+		advance(1)
+		expect.eq(#calls, 1)
+		finish()
+		advance(1799999)
+		expect.eq(#calls, 1)
+	end)
+
+	-- dim crates/dim-agent-scheduler/src/loops.rs:808-813; dsh packages/schedule/schedule/README.md:12
+	it("runs a loop that missed several rounds while mare was down exactly once", function()
+		create("overdue", 1800000)
+		advance(1800000)
+		finish()
+		restart(nil, 5 * 3600000)
+		advance(0)
+		expect.eq(#calls, 2)
+		finish()
+		advance(1799999)
+		expect.eq(#calls, 2)
+		advance(1)
+		expect.eq(#calls, 3)
+	end)
+
+	-- dim crates/dim-agent-scheduler/tests/loop_flow.rs:449 (expiry); Kimi Code
+	-- packages/agent-core-v2/src/features/cron/cronService.ts:473-478 (a fork starts without tasks)
+	it("does not restore stopped or expired loops, or a source session's loops in a fork", function()
+		local stopped = create("stopped", 60000)
+		expect.truthy(control("stop", stopped))
+		create("kept", 6 * 86400000)
+		restart()
+		expect.eq(#scheduler.list(), 1)
+		expect.eq(scheduler.list()[1].prompt, "kept")
+
+		local source = identity
+		restart({ session_id = "fork", session_epoch = "f" })
+		expect.eq(#scheduler.list(), 0)
+
+		restart(source, 7 * 86400000)
+		advance(0)
+		expect.eq(#scheduler.list(), 0)
+		expect.eq(#calls, 0)
+	end)
+
+	it("keeps a loop created after a restart when an earlier loop of the session had ended", function()
+		local first = create("ended", 60000)
+		expect.truthy(control("pause", first))
+		expect.truthy(control("stop", first))
+		restart()
+		create("new", 60000)
+		restart()
+		expect.eq(#scheduler.list(), 1)
+		expect.eq(scheduler.list()[1].prompt, "new")
+	end)
+
+	it("restores nothing in print mode, where a due loop would run before the prompt", function()
+		create("overdue", 60000)
+		flush()
+		mare.mode = "print"
+		restart(nil, 3600000)
+		advance(0)
+		expect.eq(#scheduler.list(), 0)
+		expect.eq(#calls, 0)
+	end)
+
+	it("restores an adaptive loop's chosen interval and rejects the previous process's run token", function()
+		local id = create("watch")
+		local function submission()
+			local task_id, rev, token = calls[#calls].text:match("task_id=(%d+), revision=(%d+), run_token=([%x]+)")
+			return {
+				task_id = task_id,
+				revision = tonumber(rev),
+				run_token = token,
+				delay_ms = 600000,
+				reason = "quiet",
+			}
+		end
+		advance(60000)
+		expect.truthy(scheduler.submit(nil, nil, submission()))
+		finish()
+		advance(600000)
+		local stale = submission()
+
+		restart()
+		expect.eq(scheduler.list()[1].effective_delay, 600000)
+		expect.eq(scheduler.list()[1].delay_reason, "quiet")
+		advance(0)
+		expect.eq(#calls, 3)
+		local fresh = submission()
+		expect.eq(fresh.task_id, id)
+		expect.falsy(scheduler.submit(nil, nil, stale))
+		expect.truthy(scheduler.submit(nil, nil, fresh))
+	end)
+
+	it("restores the newest state of a loop paused and resumed at once, whatever the record order", function()
+		local id = create("quick", 1800000)
+		advance(600000)
+		-- the scheduler's fences: control must not yield, though add_record does
+		mare.task.call_sync(function()
+			assert(control("pause", id))
+			assert(control("resume", id))
+		end)
+		flush()
+		for i = 1, #records // 2 do
+			records[i], records[#records + 1 - i] = records[#records + 1 - i], records[i]
+		end
+		restart(nil, 600000)
+		expect.eq(scheduler.list()[1].status, "active")
+		-- the resume at 10 min restarted the interval
+		advance(1199999)
+		expect.eq(#calls, 0)
+		advance(1)
+		expect.eq(#calls, 1)
+	end)
+
+	it("restores again after a session change clears the loops, and names each loop once", function()
+		create("check the deploy", 1800000)
+		restart()
+		expect.eq(#ui_notices, 1)
+		expect.truthy(ui_notices[1]:find("check the deploy", 1, true))
+
+		local first = identity
+		identity = { session_id = first.session_id, session_epoch = "resumed" }
+		listeners["session/changed"]({ reason = "resume" })
+		expect.eq(#scheduler.list(), 0)
+		listeners["session/loaded"]({})
+		listeners["session/loaded"]({})
+		expect.eq(#scheduler.list(), 1)
+		expect.eq(#ui_notices, 1)
+
+		identity = { session_id = "B", session_epoch = "b" }
+		listeners["session/changed"]({ reason = "new" })
+		create("other session", 1800000)
+		flush()
+		identity = first
+		listeners["session/changed"]({ reason = "resume" })
+		listeners["session/loaded"]({})
+		expect.eq(#ui_notices, 1)
+		identity = { session_id = "B", session_epoch = "b2" }
+		listeners["session/changed"]({ reason = "resume" })
+		listeners["session/loaded"]({})
+		expect.eq(#ui_notices, 2)
+		expect.truthy(ui_notices[2]:find("other session", 1, true))
+	end)
+
+	it("reports a loop that expired while mare was down once, not at every later start", function()
+		local old = create("old", 1800000)
+		expect.truthy(control("pause", old))
+		advance(6 * 86400000)
+		create("kept", 1800000)
+		restart(nil, 86400000)
+		restart()
+		expect.eq(#ui_notices, 2)
+		expect.truthy(ui_notices[1]:find("expired", 1, true))
+		expect.truthy(ui_notices[2]:find("kept", 1, true))
+		expect.falsy(ui_notices[2]:find("expired", 1, true))
+		-- the ended loop's id is not handed out again
+		expect.eq(create("new", 1800000), "3")
+	end)
+
+	it("does not report a loop at the next start that expired while mare was running", function()
+		local old = create("old", 1800000)
+		expect.truthy(control("pause", old))
+		advance(6 * 86400000)
+		create("kept", 1800000)
+		advance(86400000)
+		restart()
+		expect.eq(#ui_notices, 1)
+		expect.falsy(ui_notices[1]:find("expired", 1, true))
+	end)
+
+	-- `mare --resume <id> --fork-session`: the core opens the source session, then forks it.
+	it("announces no loops of the source session when startup leaves it for a fork", function()
+		create("source loop", 1800000)
+		flush()
+		local source = identity
+		local function start(args)
+			identity = { session_id = "startup", session_epoch = "s" }
+			mare.g["schedule.ui_ready"] = nil
+			mare.args = args
+			restart(identity)
+			identity = { session_id = source.session_id, session_epoch = "resumed" }
+			listeners["session/changed"]({ reason = "resume" })
+			listeners["session/loaded"]({})
+			if args.fork_session then
+				identity = { session_id = "fork", session_epoch = "f" }
+				listeners["session/changed"]({ reason = "fork" })
+				listeners["session/loaded"]({})
+			end
+			listeners["ui/ready"]()
+		end
+		start({ fork_session = true })
+		expect.eq(#scheduler.list(), 0)
+		expect.eq(#ui_notices, 0)
+
+		-- once startup is over, going back to the source announces its loops at once
+		identity = { session_id = source.session_id, session_epoch = "back" }
+		listeners["session/changed"]({ reason = "resume" })
+		listeners["session/loaded"]({})
+		expect.eq(#ui_notices, 1)
+
+		start({})
+		expect.eq(#ui_notices, 2)
+	end)
 end)

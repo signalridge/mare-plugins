@@ -2,6 +2,7 @@
 
 ## 1.2.0
 
+- Keep `/loop` tasks in the session: they come back after a restart, `-c`, `/resume` or `/reload` of the same session until they expire or are stopped, and one that became overdue meanwhile runs once. Forks still start without them.
 - Remove the durable tasks that target a session when that session is deleted; before, they stayed `active` in every list, never fired, and could not be edited or deleted from another session.
 
 ## 1.1.4

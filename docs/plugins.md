@@ -76,7 +76,7 @@ Session-scoped planning mode with an active local-write gate and plan review too
 
 ### `schedule`
 
-Durable scheduled prompts stored in `mare.state` (`schedule.tasks`) plus temporary session-only `/loop` timers. See [plugins/schedule/README.md](../plugins/schedule/README.md).
+Durable scheduled prompts stored in `mare.state` (`schedule.tasks`) plus session-scoped `/loop` timers kept in the session's records. See [plugins/schedule/README.md](../plugins/schedule/README.md).
 
 - **Category**: `agent` (`provide = { "schedule" }`)
 - **Injects**: `agent`, `session`, `commands`, `tools`, `bus`, `policy`, `task` (follows optional `plan_mode`)
@@ -98,7 +98,7 @@ Durable scheduled prompts stored in `mare.state` (`schedule.tasks`) plus tempora
       - `weekly`: `{ kind: "weekly", weekly: { time: "HH:MM[:SS]", time_zone, weekdays: [1..7] } }` (ISO weekdays, Monday=1 .. Sunday=7)
       - `cron`: `{ kind: "cron", cron: { expression, time_zone } }`
       - `rrule`: `{ kind: "rrule", rrule: "DTSTART..." }`
-  - `/loop [interval] <prompt> | list | pause|resume|stop <id>` (temporary session-scoped loop with 7-day expiry; cleared across `-c` restarts/resumes and session forks, whereas durable `/schedule` definitions survive restarts and do not expire after 7 days).
+  - `/loop [interval] <prompt> | list | pause|resume|stop <id>` (session-scoped loop with 7-day expiry; it comes back when the same session is resumed until it expires or is stopped, and forks start without it, whereas durable `/schedule` definitions do not expire after 7 days).
 - **Session deletion**: deleting a session removes the durable definitions that target it (no other session can deliver, edit or delete them).
 - **Service (`schedule`)**:
   - `expose = "lua"`: `create`, `submit`, `create_durable`, `edit`, `delete_inactive`, `run`

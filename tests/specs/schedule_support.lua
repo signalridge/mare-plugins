@@ -3,6 +3,7 @@ local support = assert(load(mare.fs.read("tests/specs/support.lua"), "@tests/spe
 local plugin = support.load_plugin("schedule", {
 	"schedule.policy",
 	"schedule.payload_budget",
+	"schedule.loop_store",
 	"schedule.scheduler",
 	"schedule.value",
 	"schedule.timing",
