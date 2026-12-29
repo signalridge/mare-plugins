@@ -11,6 +11,7 @@ local child_tools_mod = require("workflow.child_tools")
 local members_mod = require("workflow.members")
 local agent_spawn = require("workflow.agent_spawn")
 local background = require("workflow.background")
+local resume_mod = require("workflow.resume")
 
 local M = {}
 
@@ -18,6 +19,7 @@ local is_plain_object = policy.is_plain_object
 local now_ms = policy.now_ms
 local copy_value = policy.copy_value
 local truncate_chars = policy.truncate_chars
+local run_ref = policy.run_ref
 local resolve_effective_stop_grace = policy.resolve_effective_stop_grace
 
 local MAX_RUN_LOGS = runner.MAX_RUN_LOGS
@@ -79,6 +81,21 @@ function M.new(deps)
 	})
 	local pending_bg = bg.pending_bg
 
+	--- Whether this process still executes the run, or has it queued for the background.
+	function E.is_active(run_id)
+		if active_runs[run_id] then
+			return true
+		end
+		for _, entry in pairs(pending_bg) do
+			if entry.run_id == run_id then
+				return true
+			end
+		end
+		return false
+	end
+
+	local resume = resume_mod.new({ svc = svc, is_active = E.is_active })
+
 	if ctx and type(ctx.effect) == "function" then
 		ctx:effect(function()
 			return function()
@@ -110,38 +127,52 @@ function M.new(deps)
 	local child_tools = child_tools_mod.new(ctx, svc)
 	local resolve_tool_ceiling = child_tools.resolve_tool_ceiling
 
+	local function refusal(reason)
+		return { is_error = true, content = "Error: workflow run failed: " .. tostring(reason) }
+	end
+
+	--- A run starts from exactly one of `script` and `resume`; a resume takes its script, args and
+	--- meta from the recorded run.
 	local function validate_run_params(params)
 		if mare.mode == "child" then
-			return "Error: workflow run failed: subagents cannot start nested workflows (depth limit 1)"
+			return "subagents cannot start nested workflows (depth limit 1)"
 		end
 		if type(params) ~= "table" then
-			return "Error: workflow run failed: arguments must be an object"
+			return "arguments must be an object"
+		end
+		if params.resume ~= nil then
+			if type(params.resume) ~= "string" or not params.resume:find("%S") then
+				return "resume must be the run_id of a recorded run"
+			end
+			for _, key in ipairs({ "script", "meta", "args" }) do
+				if params[key] ~= nil then
+					return ("resume uses the recorded script, meta and args; do not pass %s"):format(key)
+				end
+			end
+			return nil
 		end
 		if type(params.script) ~= "string" or not params.script:find("%S") then
-			return "Error: workflow run failed: script must be a non-empty string"
+			return "script must be a non-empty string (or pass resume)"
 		end
 		local ok_meta, meta_err = schema.validate_meta(params.meta)
 		if not ok_meta then
-			return "Error: workflow run failed: " .. tostring(meta_err)
+			return tostring(meta_err)
 		end
 		if params.args ~= nil and not is_plain_object(params.args) then
-			return "Error: workflow run failed: args must be a JSON object"
+			return "args must be a JSON object"
 		end
 	end
 
+	--- `exec_opts.run_id` names the run; `resume_of` and `replay` are set when it resumes another one.
 	local function execute_run(params, exec_opts)
-		exec_opts = exec_opts or {}
 		local cfg = get_cfg()
-		local validation_error = validate_run_params(params)
-		if validation_error then
-			return { is_error = true, content = validation_error }
-		end
-
 		local meta = params.meta
 		local concurrency = config.resolve_concurrency(cfg)
 		local sem = make_semaphore(concurrency)
 		local cancel = exec_opts.cancel and exec_opts.cancel:child() or mare.task.token()
-		local run_id = "wf-" .. mare.crypto.random_hex(6)
+		local run_id = exec_opts.run_id
+		local resume_of = exec_opts.resume_of
+		local run_label = ('workflow "%s" (%s)'):format(meta.name, run_ref(run_id, resume_of))
 		local sess_info = current_session_info()
 		local sess_owner = (svc.session and require("mare_lib").callable(svc.session.identity))
 				and select(
@@ -175,7 +206,7 @@ function M.new(deps)
 		if session_switched() then
 			active_runs[run_id] = nil
 			return {
-				content = "Error: workflow run was cancelled",
+				content = ("Error: %s was cancelled"):format(run_label),
 				is_error = true,
 				cancelled = true,
 				stop_unconfirmed = false,
@@ -238,6 +269,9 @@ function M.new(deps)
 			completed = 0,
 			failed = 0,
 			cancelled = 0,
+			reused = 0,
+			resume_of = resume_of,
+			job_id = exec_opts.job_id,
 			stop_unconfirmed = false,
 			background = exec_opts.background == true,
 			model = exec_opts.model,
@@ -303,13 +337,25 @@ function M.new(deps)
 		if summary then
 			summary.track_run(run)
 		end
+		run.resumable = writer.run_input({
+			v = 1,
+			run_id = run_id,
+			script = params.script,
+			args = params.args,
+			cwd = run.cwd,
+		})
 		run.recorded_in_session = writer.run_start({
+			v = 2,
 			run_id = run_id,
 			name = meta.name,
 			description = meta.description,
 			meta = meta,
 			background = run.background,
 			started_at_ms = run.started_at_ms,
+			source = { kind = "inline" },
+			resumable = run.resumable,
+			resume_of = resume_of,
+			job_id = run.job_id,
 		})
 
 		local start_payload = {
@@ -321,6 +367,7 @@ function M.new(deps)
 			parent_session_epoch = sess_info.session_epoch,
 			status = "running",
 			started_at_ms = run.started_at_ms,
+			resume_of = resume_of,
 		}
 		events.emit(ctx, "workflow/started", start_payload)
 		local ok_root_reg, root_disp = tasks_call("register", {
@@ -340,7 +387,7 @@ function M.new(deps)
 		if ok_root_reg and root_disp ~= nil then
 			task_disposers.root = root_disp
 		end
-		job_log(("workflow %s started: %s"):format(meta.name, meta.description))
+		job_log(("%s started: %s"):format(run_label, meta.description))
 
 		local callbacks = {
 			phase = function(title)
@@ -513,6 +560,20 @@ function M.new(deps)
 			run.stop_unconfirmed = true
 		end
 
+		local result_text = nil
+		if run.status == "completed" then
+			local encoded = mare.json.encode(vm_res.result, { pretty = true })
+			local capped, omitted = truncate_chars(encoded, cfg.max_result_chars or 50000)
+			if omitted > 0 then
+				capped = capped .. ("\n[truncated: omitted %d characters]"):format(omitted)
+			end
+			result_text = capped
+			writer.run_result({ v = 1, run_id = run_id, result_text = result_text })
+		end
+		-- nil for a run that resumes nothing: it has no reuse to report
+		local reused = resume_of and run.reused or nil
+		local reran = resume_of and run.total - run.reused or nil
+
 		writer.run_end({
 			run_id = run_id,
 			name = meta.name,
@@ -522,6 +583,9 @@ function M.new(deps)
 			completed = run.completed,
 			failed = run.failed,
 			cancelled = run.cancelled,
+			reused = reused,
+			reran = reran,
+			has_result = result_text ~= nil,
 			stop_unconfirmed = run.stop_unconfirmed or nil,
 			error = run.error,
 			duration_ms = run.duration_ms,
@@ -537,6 +601,7 @@ function M.new(deps)
 			completed = run.completed,
 			failed = run.failed,
 			cancelled = run.cancelled,
+			reused = reused,
 			stop_unconfirmed = run.stop_unconfirmed or nil,
 			duration_ms = run.duration_ms,
 		}
@@ -547,10 +612,12 @@ function M.new(deps)
 			summary.track_run(run)
 		end
 
+		local progress = ("%d of %d agents finished"):format(run.completed, run.total)
+			.. (resume_of and (", %d reused"):format(reused) or "")
 		if vm_res.cancelled or run_state.session_switched then
 			job_log("workflow cancelled")
 			return {
-				content = "Error: workflow run was cancelled",
+				content = ("Error: %s was cancelled (%s)"):format(run_label, progress),
 				is_error = true,
 				cancelled = true,
 				stop_unconfirmed = run.stop_unconfirmed == true,
@@ -560,22 +627,18 @@ function M.new(deps)
 		if not vm_res.ok then
 			job_log("workflow failed: " .. tostring(vm_res.raw_error or vm_res.error))
 			return {
-				content = "Error: workflow run failed: " .. tostring(vm_res.error),
+				content = ("Error: %s failed (%s): %s"):format(run_label, progress, tostring(vm_res.error)),
 				is_error = true,
 				stop_unconfirmed = run.stop_unconfirmed == true,
 				details = { run = run },
 			}
 		end
 
-		local encoded = mare.json.encode(vm_res.result, { pretty = true })
-		local capped, omitted = truncate_chars(encoded, cfg.max_result_chars or 50000)
-		if omitted > 0 then
-			capped = capped .. ("\n[truncated: omitted %d characters]"):format(omitted)
-		end
-		local text = ('workflow "%s" completed (%d agents).\n\nReturn value:\n%s'):format(meta.name, run.total, capped)
-		job_log(("workflow %s completed (%d agents)"):format(meta.name, run.total))
+		local tally = ("%d agents"):format(run.total)
+			.. (resume_of and (", %d reused, %d ran again"):format(reused, reran) or "")
+		job_log(("%s completed (%s)"):format(run_label, tally))
 		return {
-			content = text,
+			content = ("%s completed (%s).\n\nReturn value:\n%s"):format(run_label, tally, result_text),
 			stop_unconfirmed = run.stop_unconfirmed == true,
 			details = {
 				run = run,
@@ -586,19 +649,65 @@ function M.new(deps)
 
 	function E.run(params, tctx)
 		tctx = tctx or {}
-		local cfg = get_cfg()
-		local tool_ceiling = resolve_tool_ceiling(tctx)
-		if params and params.run_in_background == true then
-			local validation_error = validate_run_params(params)
-			if validation_error then
-				return { is_error = true, content = validation_error }
+		local invalid = validate_run_params(params)
+		if invalid then
+			return refusal(invalid)
+		end
+		local run_in_background = params.run_in_background == true
+		local cwd = tctx.cwd
+		local attempt = { run_id = "wf-" .. mare.crypto.random_hex(6) }
+
+		local release = nil
+		local _resume_guard <close> = setmetatable({}, {
+			__close = function()
+				if release then
+					release()
+				end
+			end,
+		})
+		if params.resume then
+			local denied
+			release, denied = resume.admit(params.resume)
+			if not release then
+				return refusal(denied)
 			end
-			return bg.start(params, tctx, cfg, tool_ceiling, execute_run)
+			local plan, load_err = resume.load(params.resume)
+			if not plan then
+				return refusal(load_err)
+			end
+			if plan.result_text then
+				return {
+					content = ('workflow "%s" (%s) had already completed; nothing ran again.\n\nReturn value:\n%s'):format(
+						plan.run.name,
+						run_ref(plan.run.run_id),
+						plan.result_text
+					),
+					details = { run = plan.run },
+				}
+			end
+			params = plan.params
+			cwd = plan.cwd
+			attempt.resume_of = plan.run.run_id
+			attempt.replay = plan.replay
+		end
+
+		local tool_ceiling = resolve_tool_ceiling(tctx)
+		if run_in_background then
+			attempt.on_finished = release
+			local origin = { cwd = cwd, permissions = tctx.permissions }
+			local started = bg.start(params, origin, get_cfg(), tool_ceiling, execute_run, attempt)
+			if not started.is_error then
+				release = nil -- the job frees it when it ends
+			end
+			return started
 		end
 
 		return execute_run(params, {
+			run_id = attempt.run_id,
+			resume_of = attempt.resume_of,
+			replay = attempt.replay,
 			cancel = tctx.cancel,
-			cwd = tctx.cwd,
+			cwd = cwd,
 			background = false,
 			tool_ceiling = tool_ceiling,
 		})

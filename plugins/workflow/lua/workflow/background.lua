@@ -58,7 +58,9 @@ function M.new(deps)
 		end
 	end
 
-	function B.start(params, tctx, cfg, tool_ceiling, execute_run)
+	--- `attempt` identifies the run before it starts: `{run_id, resume_of?, replay?, on_finished?}`;
+	--- `on_finished` runs once the tracked job has ended.
+	function B.start(params, tctx, cfg, tool_ceiling, execute_run, attempt)
 		local jobs_svc = svc.jobs
 		if not jobs_svc or type(jobs_svc.track) ~= "function" then
 			return {
@@ -119,6 +121,9 @@ function M.new(deps)
 			end
 			state = "exited"
 			code = final_code
+			if attempt.on_finished then
+				attempt.on_finished()
+			end
 			local pending = waiters
 			waiters = {}
 			for _, w in ipairs(pending) do
@@ -258,7 +263,8 @@ function M.new(deps)
 
 		next_bg_seq = next_bg_seq + 1
 		local bg_id = next_bg_seq
-		local pending_entry = { cancel = bg_cancel, origin = origin_session, session_switched = false }
+		local pending_entry =
+			{ run_id = attempt.run_id, cancel = bg_cancel, origin = origin_session, session_switched = false }
 		pending_bg[bg_id] = pending_entry
 		local origin_cwd = tctx.cwd
 		local task_fn = function(spawn_fail_reason)
@@ -285,6 +291,10 @@ function M.new(deps)
 			end
 			pending_bg[bg_id] = nil
 			local ok_exec, res = pcall(execute_run, params, {
+				run_id = attempt.run_id,
+				resume_of = attempt.resume_of,
+				replay = attempt.replay,
+				job_id = job_id,
 				cancel = bg_cancel,
 				cwd = origin_cwd,
 				background = true,
@@ -331,13 +341,14 @@ function M.new(deps)
 		end
 
 		return {
-			content = ('workflow "%s" started in the background as job %s. Use job_output(%q) to read progress or job_kill(%q) to cancel.'):format(
+			content = ('workflow "%s" (%s) started in the background as job %s. Use job_output(%q) to read progress or job_kill(%q) to cancel.'):format(
 				params.meta.name,
+				policy.run_ref(attempt.run_id, attempt.resume_of),
 				tostring(job_id),
 				tostring(job_id),
 				tostring(job_id)
 			),
-			details = { job_id = job_id, name = params.meta.name, background = true },
+			details = { job_id = job_id, run_id = attempt.run_id, name = params.meta.name, background = true },
 		}
 	end
 

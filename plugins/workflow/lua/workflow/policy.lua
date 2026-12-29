@@ -69,6 +69,19 @@ function M.is_read_only_type(type_name, type_def)
 	return type_def ~= nil and type_def.read_only == true
 end
 
+--- How result texts name a run, e.g. `run wf-new, resumed from wf-old`.
+function M.run_ref(run_id, resume_of)
+	return "run " .. run_id .. (resume_of and (", resumed from " .. resume_of) or "")
+end
+
+--- What a workflow tool call starts, from its raw arguments; nil when they name nothing.
+function M.call_label(args)
+	if type(args) ~= "table" then
+		return nil
+	end
+	return args.resume and "resume " .. tostring(args.resume) or type(args.meta) == "table" and args.meta.name or nil
+end
+
 function M.now_ms()
 	return math.floor(mare.task.now())
 end

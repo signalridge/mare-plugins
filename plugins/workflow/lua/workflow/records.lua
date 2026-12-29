@@ -1,4 +1,11 @@
+-- Session records of workflow runs: the per-run writer, and the readers that rebuild run
+-- summaries from them. Display kinds (run-start, agent-start, agent-end, run-end) feed
+-- reconstruct(); the large payload kinds (run-input, agent-value, run-result) are read only
+-- when a run is resumed.
 local M = {}
+
+-- A larger script is not stored, so its run cannot be resumed.
+local MAX_STORED_SCRIPT_BYTES = 256 * 1024
 
 function M.count_agents(agents)
 	agents = agents or {}
@@ -44,8 +51,17 @@ local function session_writable(session)
 	return true, info
 end
 
+local function session_owner(session)
+	if not require("mare_lib").callable(session.identity) then
+		return nil
+	end
+	local ok, token = pcall(session.identity, session)
+	return ok and type(token) == "string" and token ~= "" and token or nil
+end
+
 --- Create a serialized monotonic prefix writer for one workflow run.
 --- Rules:
+---   - `workflow/run-input` comes before `workflow/run-start`, so run-start can say whether it exists
 ---   - At most one `workflow/run-start` per run
 ---   - Every member `seq` is unique and pairs `workflow/agent-start` -> `workflow/agent-end`
 ---   - `workflow/run-end` cannot be written while any member is still open
@@ -182,6 +198,16 @@ function M.new_writer(get_session, owner)
 
 	local writer = {}
 
+	--- Store what a resume needs to execute the run again. False when it is not stored.
+	function writer.run_input(data)
+		return with_write_lock(function()
+			if state.started or #data.script > MAX_STORED_SCRIPT_BYTES then
+				return false
+			end
+			return write_record("workflow/run-input", data, false)
+		end)
+	end
+
 	function writer.run_start(data)
 		return with_write_lock(function()
 			if state.disabled or state.failed or state.started or state.ended then
@@ -212,6 +238,16 @@ function M.new_writer(get_session, owner)
 		end)
 	end
 
+	--- Store the value a completed agent returned to the script; goes before its agent-end.
+	function writer.agent_value(seq, data)
+		return with_write_lock(function()
+			if not state.open_seqs[seq] or state.ended then
+				return false
+			end
+			return write_record("workflow/agent-value", data, false)
+		end)
+	end
+
 	function writer.agent_end(seq, data)
 		return with_write_lock(function()
 			if not state.started or state.ended or state.failed or state.disabled then
@@ -225,6 +261,16 @@ function M.new_writer(get_session, owner)
 			end
 			state.open_seqs[seq] = nil
 			return true
+		end)
+	end
+
+	--- Store the result text of a completed run; goes before its run-end.
+	function writer.run_result(data)
+		return with_write_lock(function()
+			if not state.started or state.ended then
+				return false
+			end
+			return write_record("workflow/run-result", data, false)
 		end)
 	end
 
@@ -269,32 +315,29 @@ function M.new_writer(get_session, owner)
 	return writer
 end
 
+--- Every record of one kind in the session, or nil and an error.
+function M.list(session, kind)
+	local owner = session_owner(session)
+	local list_opts = owner and { owner = owner } or nil
+	local ok, list, err = pcall(require("mare_lib").all_records, session, kind, list_opts)
+	if not ok then
+		local detail = require("mare_lib").error_message(list) or list
+		return nil, ("failed to load %s records: %s"):format(kind, tostring(detail))
+	end
+	if type(list) ~= "table" then
+		local detail = (err ~= nil and require("mare_lib").error_message(err)) or err or "session records unavailable"
+		return nil, ("failed to load %s records: %s"):format(kind, tostring(detail))
+	end
+	return list
+end
+
 --- Reconstruct workflow run summaries from parent session records (for /resume & history).
 function M.reconstruct(session)
 	if not session or not require("mare_lib").callable(session.list_records) then
 		return {}
 	end
-	local owner = nil
-	if require("mare_lib").callable(session.identity) then
-		local ok_id, tok = pcall(session.identity, session)
-		if ok_id and type(tok) == "string" and tok ~= "" then
-			owner = tok
-		end
-	end
 	local function fetch(kind)
-		local list_opts = owner and { owner = owner } or nil
-		local ok, list, err = pcall(require("mare_lib").all_records, session, kind, list_opts)
-		if not ok then
-			local detail = require("mare_lib").error_message(list) or list
-			return nil, ("failed to load %s records: %s"):format(kind, tostring(detail))
-		end
-		if type(list) ~= "table" then
-			local detail = (err ~= nil and require("mare_lib").error_message(err))
-				or err
-				or "session records unavailable"
-			return nil, ("failed to load %s records: %s"):format(kind, tostring(detail))
-		end
-		return list
+		return M.list(session, kind)
 	end
 
 	local starts, err = fetch("workflow/run-start")
@@ -346,6 +389,9 @@ function M.reconstruct(session)
 			status = "interrupted",
 			recorded_in_session = true,
 			background = r.background == true,
+			resumable = r.resumable == true,
+			resume_of = r.resume_of,
+			job_id = r.job_id,
 			agents = {},
 			by_seq = {},
 			phases = {},
@@ -371,6 +417,8 @@ function M.reconstruct(session)
 			phase = r.phase,
 			model = r.model,
 			started_at_ms = r.started_at_ms,
+			input_hash = r.input_hash,
+			reused_from = r.reused_from,
 			status = "interrupted",
 			ok = false,
 		}
@@ -418,6 +466,8 @@ function M.reconstruct(session)
 		run.duration_ms = r.duration_ms
 		run.error = r.error
 		run.stop_unconfirmed = r.stop_unconfirmed == true
+		run.reused = r.reused
+		run.has_result = r.has_result == true
 		if r.background ~= nil then
 			run.background = r.background == true
 		end

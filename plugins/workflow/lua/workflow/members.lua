@@ -76,6 +76,17 @@ function M.new(rs)
 		end
 	end
 
+	local function update_root_progress()
+		local done_count = (run.completed or 0) + (run.failed or 0) + (run.cancelled or 0)
+		if run.total > 0 then
+			local reused = run.reused > 0 and (", %d reused"):format(run.reused) or ""
+			tasks_call("update", {
+				task_id = run_id,
+				last_action = ("%d/%d agents finished%s"):format(done_count, run.total, reused),
+			})
+		end
+	end
+
 	local function finish_member_task(seq, m)
 		local member_id = ("%s#%d"):format(run_id, seq)
 		if m then
@@ -92,13 +103,7 @@ function M.new(rs)
 		end
 		release_task_disposer(task_disposers.members[seq])
 		task_disposers.members[seq] = nil
-		local done_count = (run.completed or 0) + (run.failed or 0) + (run.cancelled or 0)
-		if run.total > 0 then
-			tasks_call("update", {
-				task_id = run_id,
-				last_action = ("%d/%d agents finished"):format(done_count, run.total),
-			})
-		end
+		update_root_progress()
 	end
 
 	local function finish_root_task()
@@ -127,6 +132,68 @@ function M.new(rs)
 		if exec_opts.on_log then
 			exec_opts.on_log(line)
 		end
+	end
+
+	local function value_summary(value)
+		return type(value) == "string" and first_nonempty_line(value) or "structured result"
+	end
+
+	--- Complete a member from a recorded value (`hit` of a replay index) instead of a child: it holds
+	--- no concurrency slot and gets no dock row, and its records point to the value's producer.
+	local function settle_reused(member, hit)
+		local member_id = ("%s#%d"):format(run_id, member.seq)
+		member.reused_from = hit.source
+		member.status = "completed"
+		member.ok = true
+		member.ended_at_ms = member.started_at_ms
+		member.duration_ms = 0
+		member.summary = value_summary(hit.value)
+		member.preview = member.summary
+		run.completed = run.completed + 1
+		run.reused = run.reused + 1
+		local wt = track_spawned_write(function()
+			writer.agent_start(member.seq, {
+				run_id = run_id,
+				seq = member.seq,
+				label = member.label,
+				phase = member.phase,
+				model = member.model,
+				started_at_ms = member.started_at_ms,
+				input_hash = member.input_hash,
+				reused_from = member.reused_from,
+			})
+			writer.agent_end(member.seq, {
+				run_id = run_id,
+				seq = member.seq,
+				label = member.label,
+				phase = member.phase,
+				status = member.status,
+				ok = true,
+				duration_ms = member.duration_ms,
+				ended_at_ms = member.ended_at_ms,
+				summary = member.summary,
+				reused_from = member.reused_from,
+			})
+			update_root_progress()
+			local event = {
+				run_id = run_id,
+				member_id = member_id,
+				seq = member.seq,
+				label = member.label,
+				phase = member.phase,
+				total = run.total,
+			}
+			events.emit(ctx, "workflow/agent-started", event)
+			event.ok = true
+			event.status = member.status
+			event.duration_ms = member.duration_ms
+			events.emit(ctx, "workflow/agent-completed", event)
+			job_log(("[#%d %s] reused from %s"):format(member.seq, member.label, member.reused_from))
+		end)
+		if wt then
+			wt:wait()
+		end
+		return hit.value
 	end
 
 	local function settle_member(seq, outcome)
@@ -192,9 +259,7 @@ function M.new(rs)
 		member.status = final_status
 		member.error = final_err
 		member.usage = outcome.usage
-		member.summary = final_ok
-				and (type(final_value) == "string" and first_nonempty_line(final_value) or "structured result")
-			or final_err
+		member.summary = final_ok and value_summary(final_value) or final_err
 		member.preview = member.summary or final_status
 
 		if final_ok then
@@ -217,6 +282,9 @@ function M.new(rs)
 			})
 			if entry.start_write then
 				pcall(entry.start_write.wait, entry.start_write)
+			end
+			if final_ok then
+				writer.agent_value(seq, { v = 1, run_id = run_id, seq = seq, value = final_value })
 			end
 			writer.agent_end(seq, {
 				run_id = run_id,
@@ -270,6 +338,7 @@ function M.new(rs)
 		ensure_phase = ensure_phase,
 		job_log = job_log,
 		settle_member = settle_member,
+		settle_reused = settle_reused,
 	}
 end
 
