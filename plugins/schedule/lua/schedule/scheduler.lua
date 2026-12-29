@@ -405,6 +405,7 @@ return function(ctx, plan_mode_of)
 	local function clear(ev)
 		local old = entries
 		entries = {}
+		loops.forget()
 		owned_turns = {}
 		pump_pending = false
 		cancel(next_timer)

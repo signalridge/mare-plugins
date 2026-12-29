@@ -16,7 +16,7 @@ local make_interface = require("schedule.interface")
 
 describe("schedule /loop scheduler", function()
 	local now, timers, listeners, current, calls, loop_notices, identity, cancel_calls
-	local orig_now, orig_mode, orig_notify, orig_connected
+	local orig_now, orig_mode, orig_notify, orig_connected, orig_args
 	local ctx, scheduler, records, ui_notices, spawned
 
 	local function active_timers()
@@ -89,6 +89,8 @@ describe("schedule /loop scheduler", function()
 		records, ui_notices, spawned = {}, {}, {}
 		mare.g["schedule.loops_announced"] = nil
 		orig_mode, mare.mode = mare.mode, "tui"
+		orig_args, mare.args = mare.args, {}
+		mare.g["schedule.ui_ready"] = nil
 		orig_notify, orig_connected = mare.ui.notify, mare.ui.connected
 		mare.ui.notify = function(text)
 			ui_notices[#ui_notices + 1] = text
@@ -196,7 +198,7 @@ describe("schedule /loop scheduler", function()
 		for _, task in ipairs(spawned) do
 			task:abort()
 		end
-		mare.task.now, mare.mode = orig_now, orig_mode
+		mare.task.now, mare.mode, mare.args = orig_now, orig_mode, orig_args
 		mare.ui.notify, mare.ui.connected = orig_notify, orig_connected
 	end)
 
@@ -795,5 +797,39 @@ describe("schedule /loop scheduler", function()
 		restart()
 		expect.eq(#ui_notices, 1)
 		expect.falsy(ui_notices[1]:find("expired", 1, true))
+	end)
+
+	-- `mare --resume <id> --fork-session`: the core opens the source session, then forks it.
+	it("announces no loops of the source session when startup leaves it for a fork", function()
+		create("source loop", 1800000)
+		flush()
+		local source = identity
+		local function start(args)
+			identity = { session_id = "startup", session_epoch = "s" }
+			mare.g["schedule.ui_ready"] = nil
+			mare.args = args
+			restart(identity)
+			identity = { session_id = source.session_id, session_epoch = "resumed" }
+			listeners["session/changed"]({ reason = "resume" })
+			listeners["session/loaded"]({})
+			if args.fork_session then
+				identity = { session_id = "fork", session_epoch = "f" }
+				listeners["session/changed"]({ reason = "fork" })
+				listeners["session/loaded"]({})
+			end
+			listeners["ui/ready"]()
+		end
+		start({ fork_session = true })
+		expect.eq(#scheduler.list(), 0)
+		expect.eq(#ui_notices, 0)
+
+		-- once startup is over, going back to the source announces its loops at once
+		identity = { session_id = source.session_id, session_epoch = "back" }
+		listeners["session/changed"]({ reason = "resume" })
+		listeners["session/loaded"]({})
+		expect.eq(#ui_notices, 1)
+
+		start({})
+		expect.eq(#ui_notices, 2)
 	end)
 end)

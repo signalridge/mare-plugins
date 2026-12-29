@@ -3,6 +3,8 @@
 local KIND = "schedule/loop"
 -- mare.g key: loops the restore notice already named in this process, by session id
 local ANNOUNCED = "schedule.loops_announced"
+-- mare.g key: `ui/ready` was seen, so a `--fork-session` start has left its source session
+local UI_READY = "schedule.ui_ready"
 -- A one-shot run has no idle time to fire a loop in, and a due loop would run before its prompt.
 local MODES = { tui = true, rpc = true, acp = true }
 
@@ -28,7 +30,7 @@ return function(ctx)
 	local enabled = MODES[mare.mode] == true
 	local tx, rx = mare.task.channel()
 	local M = {}
-	local waiting -- a restore not announced yet: no UI was connected
+	local waiting -- a restore not announced yet: startup has not settled
 
 	if enabled then
 		-- The scheduler's write points must not yield, and add_record does inside a tool call. One
@@ -149,9 +151,12 @@ return function(ctx)
 	--- Tell the user which loops came back, once per loop and session in this process. The loops that
 	--- expired meanwhile are counted there once: their end is saved with it.
 	function M.announce(tasks, expired)
-		-- `mare --rpc -c` restores before a client is there to show the notice
-		if not mare.ui.connected() then
-			waiting = { tasks, expired }
+		-- `mare --rpc -c` restores before a client is there to show the notice, and `--fork-session`
+		-- first opens the source session, whose loops the fork does not get.
+		if not mare.ui.connected() or (mare.args.fork_session and not mare.g[UI_READY]) then
+			if #tasks + #expired > 0 then
+				waiting = { tasks, expired }
+			end
 			return
 		end
 		for _, task in ipairs(expired) do
@@ -181,7 +186,13 @@ return function(ctx)
 		)
 	end
 
+	--- The session was left: its loops are not announced any more.
+	function M.forget()
+		waiting = nil
+	end
+
 	ctx:on("ui/ready", function()
+		mare.g[UI_READY] = true
 		if waiting then
 			local tasks, expired = waiting[1], waiting[2]
 			waiting = nil
