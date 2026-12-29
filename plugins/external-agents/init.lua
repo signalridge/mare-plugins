@@ -43,8 +43,14 @@ return {
 		local supervisor = require("external_agents.supervisor").new(ctx, {
 			codex = require("external_agents.drivers.codex"),
 		})
-		for _, agent in ipairs(require("external_agents.config").agents(cfg)) do
-			require("external_agents.tool").register(ctx, agent, supervisor)
+		local agents = require("external_agents.config").agents(cfg)
+		for _, agent in ipairs(agents) do
+			if not agent.missing then
+				require("external_agents.tool").register(ctx, agent, supervisor)
+			end
 		end
+		ctx:inject({ "commands" }, function(sub)
+			require("external_agents.status").register(sub, agents, supervisor)
+		end)
 	end,
 }

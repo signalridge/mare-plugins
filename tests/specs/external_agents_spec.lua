@@ -5,7 +5,7 @@ local support = dofile("tests/specs/support.lua")
 local describe, it, expect = t.describe, t.it, t.expect
 
 local FAKE = mare.fs.realpath("tests/fixtures/external-agents/fake_codex.py")
-local BUILTINS = { "llm", "tools", "agent", "context", "session", "approvals", "permissions" }
+local BUILTINS = { "llm", "commands", "tools", "agent", "context", "session", "approvals", "permissions" }
 local MODULES = {
 	"external_agents.activity",
 	"external_agents.failure",
@@ -13,6 +13,7 @@ local MODULES = {
 	"external_agents.level",
 	"external_agents.config",
 	"external_agents.run",
+	"external_agents.status",
 	"external_agents.supervisor",
 	"external_agents.tool",
 	"external_agents.drivers.codex",
@@ -74,6 +75,7 @@ local function start(scenario, opts)
 	host:load(support.load_lua("plugins/external-agents/init.lua"), {
 		agents = {
 			codex = { command = opts.command or FAKE, env = env, env_include = opts.env_include },
+			absent = opts.absent,
 		},
 	})
 	expect.settled(host)
@@ -135,6 +137,9 @@ local function start(scenario, opts)
 	end
 	function fake.play(next_scenario)
 		mare.fs.write(dir .. "/scenario.json", mare.json.encode(next_scenario))
+	end
+	function fake.status()
+		return host:get("commands"):run("/external-agents").result
 	end
 	-- Every process the CLI logged, itself included.
 	function fake.no_process()
@@ -456,6 +461,28 @@ describe("external-agents", function()
 		expect.truthy(#updates < 20, ("%d updates"):format(#updates))
 		mare.fs.write(fake.dir .. "/release", "")
 		expect.falsy(task:wait().is_error)
+	end)
+
+	it("reports each agent's state, checking a working CLI again only after a failed run", function()
+		local fake = start({}, { absent = { driver = "codex", command = "no-such-agent-cli" } })
+		local function checks()
+			local count = 0
+			for _, argv in ipairs(fake.log("argv")) do
+				count = count + (argv[1] == "--version" and 1 or 0)
+			end
+			return count
+		end
+		expect.match(fake.status(), "absent: Not installed.*Codex: Ready · 0%.181%.0")
+		expect.falsy(fake.host:get("tools"):get("delegate_absent"))
+		fake.status()
+		expect.falsy(fake.delegate().is_error)
+		expect.eq(checks(), 1)
+		expect.truthy(fake.no_process())
+
+		fake.play({ exit_on_thread = true, account = { requiresOpenaiAuth = true } })
+		expect.truthy(fake.delegate().is_error)
+		expect.match(fake.status(), "Codex: Sign%-in needed\n  .*codex login")
+		expect.eq(checks(), 2)
 	end)
 
 	it("asks once under auto, before Codex starts", function()

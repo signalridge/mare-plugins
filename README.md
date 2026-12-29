@@ -57,7 +57,7 @@ All 25 plugins omit `platforms` and can load on Linux, macOS, and Windows. See [
 | [`ask_user_question`](plugins/ask_user_question/README.md) | `ask_user_question` | Structured multi-choice user prompts with previews, recommendations, and free text. |
 | [`btw`](plugins/btw/README.md) | `btw` service, `btw.*` actions | Side-conversation widget, status segment, and transcript viewer over core `conversations`. |
 | [`codemode`](plugins/codemode/README.md) | `/codemode`, `codemode`, `codemode_wait` | Bounded Lua script cells for composing tool calls and filtering output. |
-| [`external-agents`](plugins/external-agents/README.md) | `delegate_codex` | Delegate a self-contained task to the locally installed Codex CLI under a sandbox mapped from the current mode. |
+| [`external-agents`](plugins/external-agents/README.md) | `/external-agents`, `delegate_codex` | Delegate a self-contained task to the locally installed Codex CLI under a sandbox mapped from the current mode. |
 | [`goal`](plugins/goal/README.md) | `/goal`, `get_goal`, `create_goal`, `update_goal` | Persistent session goals with idle continuation, budgets, and completion audits. |
 | [`hooks`](plugins/hooks/README.md) | `/hooks` | Sync and bounded async Claude Code and Codex command hooks across 9 events plus `notify`. |
 | [`memory`](plugins/memory/README.md) | `/memories`, `memory`, `memory_list` | Agent-managed project and user notes outside the repository, indexed into later sessions' prompts. |

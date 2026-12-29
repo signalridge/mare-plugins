@@ -316,9 +316,10 @@ local function older(a, b)
 	return false
 end
 
---- Whether the installed CLI can run a delegation; raises the reason when it cannot.
+--- The version of an installed CLI that can run a delegation; raises the reason when it cannot.
 ---@param agent external_agents.Agent
 ---@param spawn fun(args: string[]): mare.Process
+---@return string version
 function M.probe(agent, spawn)
 	local label = agent.label
 	local proc = spawn({ "--version" })
@@ -352,6 +353,7 @@ function M.probe(agent, spawn)
 	if account.requiresOpenaiAuth and not account.account then
 		failure.raise("auth_required", ("%s is not signed in. Run `codex login`, then try again."):format(label))
 	end
+	return table.concat(version, ".")
 end
 
 M.open = connect
