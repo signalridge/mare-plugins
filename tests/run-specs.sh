@@ -15,4 +15,5 @@ fi
 # sharing one store (they failed each other's schedule_*/presets_* specs).
 spec_home="$(mktemp -d "${TMPDIR:-/tmp}/mare-plugins-specs.XXXXXX")"
 trap 'rm -rf "$spec_home"' EXIT
-MARE_HOME="$spec_home" "$mare_bin" test tests/specs "$@"
+# external_agents_spec checks that a credential of the parent environment stays out of a delegated CLI.
+MARE_HOME="$spec_home" EXTERNAL_AGENTS_SPEC_API_KEY=ambient "$mare_bin" test tests/specs "$@"

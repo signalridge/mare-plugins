@@ -1,0 +1,67 @@
+# external-agents
+
+Lets the model hand a self-contained task to another coding agent installed on your machine. This release supports Codex: `delegate_codex` starts the Codex CLI, runs one unattended turn in your workspace, and returns its final answer.
+
+```
+delegate_codex{ prompt = "...", description = "fix flaky test" }
+```
+
+The result ends with one line naming the outcome, the run, the Codex session (`codex resume <session>` opens it) and the files Codex reports as changed.
+
+## Setup
+
+Install the Codex CLI (0.181.0 or later) and run `codex login`. The tool appears when the `codex` command is found; enabling the plugin is the only opt-in. The first delegation checks the CLI's version and sign-in, and says what to fix when it cannot be used.
+
+Older Codex versions are refused because they record a project as trusted in your Codex config when another program starts a writable session in it. From 0.181.0 on, Codex refuses instead: open the project in Codex once and choose whether to trust it.
+
+## Configuration
+
+```lua
+mare.plugin("external-agents", {
+  agents = {
+    codex = { model = "gpt-5.5" },
+    ["codex-work"] = {
+      driver = "codex",
+      command = "codex",
+      label = "Codex (work)",
+      env = { CODEX_HOME = "/path/to/codex-home" },
+    },
+  },
+})
+```
+
+Each entry becomes a `delegate_<id>` tool.
+
+| Field | Meaning |
+| --- | --- |
+| `driver` | `"codex"`. Required for an id other than `codex`. |
+| `command` | Executable: a name on `PATH`, or a path. Required for an id other than `codex`. |
+| `label` | Display name. |
+| `description` | When to use this agent; appended to the tool description. |
+| `model` | Vendor model id. Omitted: the vendor's own default. |
+| `env` | Environment variables to set. |
+| `env_include` | Credential variables to pass through, for example `{ "OPENAI_API_KEY" }`. mare removes credential-shaped variables otherwise. |
+| `enabled` | `false` hides the agent. |
+
+## Permissions
+
+A delegation runs outside mare's sandbox, under Codex's own. mare asks before each one, like for any unconfined tool; a headless run needs a rule that allows `delegate_codex`. The Codex sandbox follows mare's mode when the delegation starts:
+
+| mare mode | Codex sandbox |
+| --- | --- |
+| `read-only` | read-only, no network |
+| `auto` | writes to the same roots as mare; network only when mare's is fully open |
+| `full-access` | none |
+
+- Codex never gets more: a command its sandbox blocks fails, and any approval it requests is declined.
+- The working directory must be inside the workspace, and writable under `auto`.
+- Narrowing the mode, or turning the network off, stops a running delegation. Widening it does not change a running one.
+- Cancelling the call, switching sessions or unloading the plugin stops the Codex process and everything it started.
+
+## Limits
+
+- mare's credential deny-read list, including mare's own `auth.json`, does not apply to Codex. Codex decides what it reads.
+- Under `auto`, Codex keeps `.git`, `.agents` and `.codex` read-only but not `.mare`. A change Codex reports there shows up in the result's list of changed files.
+- Codex loads its own user configuration, MCP servers included.
+- Tokens are billed to your Codex account and are not part of mare's `/usage`.
+- One turn per delegation: there is no way yet to answer Codex, continue a session or run it in the background.

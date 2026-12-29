@@ -1,0 +1,50 @@
+-- Delegate a task to a coding agent CLI installed on this machine, under its own sandbox mapped from
+-- mare's current permission mode.
+return {
+	name = "external-agents",
+	inject = { "tools", "session" },
+	config_schema = {
+		agents = {
+			type = "map",
+			default = {},
+			desc = "Agents by id: `codex` adjusts the built-in preset, any other id adds an agent.",
+			values = {
+				type = "object",
+				fields = {
+					driver = {
+						type = "enum",
+						choices = { "codex" },
+						desc = "Protocol the CLI speaks (required for a new id).",
+					},
+					command = { type = "string", desc = "Executable: a name on PATH, or a path." },
+					label = { type = "string", desc = "Display name." },
+					description = {
+						type = "string",
+						desc = "When to use this agent; appended to the tool description.",
+					},
+					model = { type = "string", desc = "Vendor model id. Omitted: the vendor's own default." },
+					env = {
+						type = "map",
+						values = { type = "string" },
+						sensitive = true,
+						desc = "Environment variables to set for the CLI.",
+					},
+					env_include = {
+						type = "list",
+						items = { type = "string" },
+						desc = "Credential variables to pass through; mare removes them otherwise.",
+					},
+					enabled = { type = "boolean", desc = "Offer this agent (default true)." },
+				},
+			},
+		},
+	},
+	apply = function(ctx, cfg)
+		local supervisor = require("external_agents.supervisor").new(ctx, {
+			codex = require("external_agents.drivers.codex"),
+		})
+		for _, agent in ipairs(require("external_agents.config").agents(cfg)) do
+			require("external_agents.tool").register(ctx, agent, supervisor)
+		end
+	end,
+}
