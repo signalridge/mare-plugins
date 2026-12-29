@@ -272,6 +272,12 @@ describe("external-agents", function()
 		expect.falsy(old.frame("thread/start"))
 	end)
 
+	it("finds a relative command from mare's directory, not from the delegation's cwd", function()
+		local fake = start({}, { command = "tests/fixtures/external-agents/fake_codex.py" })
+		local result = fake.delegate({ cwd = "tests" })
+		expect.falsy(result.is_error, tostring(result.content))
+	end)
+
 	-- dim codex-driver.test.mjs:1242.
 	it("fails the run when Codex stops reading or exits, and can delegate again", function()
 		local fake = start({ close_stdin = true })

@@ -5,7 +5,8 @@ local PRESETS = {
 	codex = { driver = "codex", command = "codex", label = "Codex" },
 }
 
---- The enabled agents whose command is installed, in id order.
+--- The enabled agents whose command is installed, in id order. `command` becomes the absolute path:
+--- a delegation runs in its own cwd, and on Windows a bare name does not start an npm `.cmd` shim.
 ---@param cfg {agents: table<string, table>}
 ---@return external_agents.Agent[]
 function M.agents(cfg)
@@ -25,7 +26,9 @@ function M.agents(cfg)
 	local agents = {}
 	for _, agent in pairs(merged) do
 		if agent.enabled ~= false then
-			if mare.proc.which(agent.command) then
+			local path = mare.proc.which(agent.command)
+			if path then
+				agent.command = path
 				agents[#agents + 1] = agent
 			else
 				mare.log("info", ("external-agents: %s is not offered: command not found"):format(agent.id))
