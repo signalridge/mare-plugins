@@ -7,13 +7,13 @@ return {
 		agents = {
 			type = "map",
 			default = {},
-			desc = "Agents by id: `codex` adjusts the built-in preset, any other id adds an agent.",
+			desc = "Agents by id: `codex` and `claude` adjust built-in presets, any other id adds an agent.",
 			values = {
 				type = "object",
 				fields = {
 					driver = {
 						type = "enum",
-						choices = { "codex" },
+						choices = { "codex", "claude-code" },
 						desc = "Protocol the CLI speaks (required for a new id).",
 					},
 					command = { type = "string", desc = "Executable: a name on PATH, or a path." },
@@ -35,6 +35,10 @@ return {
 						desc = "Credential variables to pass through; mare removes them otherwise.",
 					},
 					enabled = { type = "boolean", desc = "Offer this agent (default true)." },
+					native_settings = {
+						type = "boolean",
+						desc = "Let the vendor's own settings apply instead of mare's isolation (default false).",
+					},
 				},
 			},
 		},
@@ -42,6 +46,7 @@ return {
 	apply = function(ctx, cfg)
 		local supervisor = require("external_agents.supervisor").new(ctx, {
 			codex = require("external_agents.drivers.codex"),
+			["claude-code"] = require("external_agents.drivers.claude"),
 		})
 		local agents = require("external_agents.config").agents(cfg)
 		for _, agent in ipairs(agents) do

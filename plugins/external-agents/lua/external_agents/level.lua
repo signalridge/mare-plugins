@@ -10,15 +10,50 @@ local LEVELS = {
 }
 local RANK = { ["read-only"] = 1, auto = 2, ["full-access"] = 3 }
 
+local CLAUDE_WRITE_TOOLS = { "Write", "Edit", "MultiEdit", "NotebookEdit" }
+local CLAUDE_PROTECTED_SEGMENTS = { ".git", ".mare", ".agents", ".claude" }
+
+local function canonical_or_raw(path)
+	local ok, real = pcall(mare.fs.realpath, path)
+	return ok and real or path
+end
+
+local function add_unique(list, seen, path)
+	if type(path) == "string" and path ~= "" and not seen[path] then
+		seen[path] = true
+		list[#list + 1] = path
+	end
+end
+
+local function claude_dirs(run)
+	local dirs, seen = {}, {}
+	add_unique(dirs, seen, run.cwd)
+	for _, dir in ipairs(run.workspace_dirs or {}) do
+		add_unique(dirs, seen, canonical_or_raw(dir))
+	end
+	for _, dir in ipairs(run.roots or {}) do
+		add_unique(dirs, seen, canonical_or_raw(dir))
+	end
+	return dirs
+end
+
 ---@param policy mare.SandboxPolicy? nil: mare does not confine this session
 ---@return external_agents.Confinement
 function M.from_policy(policy)
+	local workspace_dirs = mare.workspace.dirs()
 	if not policy then
-		return { level = "full-access", roots = {}, network = true, deny_read = {} }
+		return {
+			level = "full-access",
+			roots = {},
+			workspace_dirs = workspace_dirs,
+			network = true,
+			deny_read = {},
+		}
 	end
 	return {
 		level = LEVELS[policy.level],
 		roots = policy.roots or {},
+		workspace_dirs = workspace_dirs,
 		-- A host-filter table has no vendor counterpart, so only a fully open network counts as open.
 		network = policy.network == true,
 		deny_read = policy.deny_read or {},
@@ -80,6 +115,72 @@ function M.codex(run)
 			"on-request"
 	end
 	return "read-only", { type = "readOnly", networkAccess = false }, "on-request"
+end
+
+--- Claude Code: `--permission-mode`, `--allow-dangerously-skip-permissions`, `--settings` table,
+--- and extra directories to pass with `--add-dir`.
+---@param run external_agents.Run
+---@return string permission_mode, boolean allow_skip, table? settings, string[] add_dirs
+function M.claude(run)
+	local add_dirs, add_seen = {}, {}
+	for _, dir in ipairs(run.workspace_dirs or {}) do
+		local real = canonical_or_raw(dir)
+		if real ~= run.cwd then
+			add_unique(add_dirs, add_seen, real)
+		end
+	end
+	if run.level == "full-access" then
+		return "bypassPermissions", true, nil, add_dirs
+	end
+	local deny_write, seen_dw = {}, {}
+	local filesystem = {}
+	if run.level == "read-only" then
+		-- Include both configured and canonical paths so symlinked workspace roots stay covered.
+		add_unique(deny_write, seen_dw, run.cwd)
+		for _, dir in ipairs(run.workspace_dirs or {}) do
+			add_unique(deny_write, seen_dw, dir)
+			add_unique(deny_write, seen_dw, canonical_or_raw(dir))
+		end
+		filesystem.denyWrite = mare.json.array(deny_write)
+		filesystem.denyRead = mare.json.array(run.deny_read)
+		return "default",
+			false,
+			{
+				permissions = {
+					defaultMode = "default",
+					deny = mare.json.array(CLAUDE_WRITE_TOOLS),
+				},
+				sandbox = {
+					enabled = true,
+					autoAllowBashIfSandboxed = false,
+					allowUnsandboxedCommands = false,
+					failIfUnavailable = true,
+					filesystem = filesystem,
+				},
+			},
+			add_dirs
+	end
+	-- `auto`: sandboxed commands run without prompting; protected project segments stay read-only.
+	for _, dir in ipairs(claude_dirs(run)) do
+		for _, seg in ipairs(CLAUDE_PROTECTED_SEGMENTS) do
+			add_unique(deny_write, seen_dw, dir .. "/" .. seg)
+		end
+	end
+	filesystem.denyWrite = mare.json.array(deny_write)
+	filesystem.denyRead = mare.json.array(run.deny_read)
+	return "default",
+		false,
+		{
+			permissions = { defaultMode = "default" },
+			sandbox = {
+				enabled = true,
+				autoAllowBashIfSandboxed = true,
+				allowUnsandboxedCommands = false,
+				failIfUnavailable = true,
+				filesystem = filesystem,
+			},
+		},
+		add_dirs
 end
 
 return M

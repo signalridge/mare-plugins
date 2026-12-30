@@ -5,13 +5,14 @@
 
 ---@class external_agents.Agent one enabled entry of `agents`, merged with its preset
 ---@field id string
----@field driver "codex"
+---@field driver "codex"|"claude-code"
 ---@field command string
 ---@field label string
 ---@field description? string
 ---@field model? string
 ---@field env? table<string, string>
 ---@field env_include? string[]
+---@field native_settings? boolean
 ---@field missing? boolean its command was not found, so it has no tool
 
 ---@class external_agents.Failure
@@ -22,6 +23,7 @@
 ---@class external_agents.Confinement
 ---@field level external_agents.Level
 ---@field roots string[] writable roots under `auto`
+---@field workspace_dirs string[] workspace dirs (primary first)
 ---@field network boolean fully open network only
 ---@field deny_read string[]
 ---@field exclude_tmpdir_env_var? boolean
@@ -31,13 +33,13 @@
 ---@field run_id string
 ---@field agent string config id
 ---@field label string
----@field driver "codex"
+---@field driver "codex"|"claude-code"
 ---@field status "starting"|"running"|"completed"|"failed"|"cancelled"
 ---@field owner_session string id of the session that started the run
 ---@field cwd string canonical
 ---@field description? string
 ---@field model? string
----@field vendor_session? string Codex thread id
+---@field vendor_session? string Codex thread id or Claude session id
 ---@field final? string answer text; partial when the run did not complete
 ---@field changed string[] paths the vendor reported as changed
 ---@field usage? {input: integer, output: integer, cached: integer}
