@@ -393,14 +393,6 @@ function Connection:observe(method, params)
 		if not id then
 			return
 		end
-		if self.text_dirty then
-			self.text_seq = self.text_seq + 1
-			self.text_dirty = false
-		end
-		if self.thinking_dirty then
-			self.thinking_seq = self.thinking_seq + 1
-			self.thinking_dirty = false
-		end
 		local existing = self.tracked_tools[id]
 		local tool_kind = requests.trimmed(update.kind)
 		local tool_title = requests.trimmed(update.title)
@@ -408,6 +400,14 @@ function Connection:observe(method, params)
 		local tool_name = requests.extract_tool_name(update)
 		local paths = requests.extract_paths(update)
 		if not existing then
+			if self.text_dirty then
+				self.text_seq = self.text_seq + 1
+				self.text_dirty = false
+			end
+			if self.thinking_dirty then
+				self.thinking_seq = self.thinking_seq + 1
+				self.thinking_dirty = false
+			end
 			existing = {
 				name = tool_name,
 				kind = tool_kind and tool_kind:lower() or nil,
