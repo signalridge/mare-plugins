@@ -132,7 +132,7 @@ local function build_saved_preview(entry)
 end
 
 --- Build the `/workflow` command controller.
---- `deps`: `{svc, engine, summary, library?, get_enabled, set_enabled, plan_mode_of}`.
+--- `deps`: `{svc, engine, summary, library?, get_enabled, set_enabled, plan_mode_of, on_library_changed?}`.
 function M.new(deps)
 	local svc = deps.svc
 	local engine = deps.engine
@@ -141,8 +141,10 @@ function M.new(deps)
 	local get_enabled = deps.get_enabled
 	local set_enabled = deps.set_enabled
 	local plan_mode_of = deps.plan_mode_of
+	local on_library_changed = deps.on_library_changed
 
-	local usage = "Usage: /workflow on|off|status|list|run <name> [json-args]|resume [run_id]|pause [run_id]"
+	local usage =
+		"Usage: /workflow on|off|status|list|run <name> [json-args]|save <name> [run_id] [--project] [--force]|resume [run_id]|pause [run_id]"
 
 	-- Follow plan_mode the same way schedule does (plugins/schedule/lua/schedule/policy.lua):
 	-- fail closed if state() errors or returns a non-table.
@@ -487,10 +489,99 @@ function M.new(deps)
 		end
 	end
 
+	local function run_save(rest)
+		local save_usage = "Usage: /workflow save <name> [run_id] [--project] [--force]"
+		local name, run_id = nil, nil
+		local project, force = false, false
+		for tok in rest:gmatch("%S+") do
+			if tok == "--project" then
+				project = true
+			elseif tok == "--force" then
+				force = true
+			elseif tok:sub(1, 2) == "--" then
+				notify(("Unknown option %s. %s"):format(tok, save_usage), "warning")
+				return
+			elseif not name then
+				name = tok
+			elseif not run_id then
+				run_id = tok
+			else
+				notify(save_usage, "warning")
+				return
+			end
+		end
+		if not name then
+			notify(save_usage, "warning")
+			return
+		end
+		if not svc.session then
+			notify("No active session to save a workflow run from.", "warning")
+			return
+		end
+		local runs, rec_err = records.reconstruct(svc.session)
+		if not runs then
+			notify("Could not read workflow runs: " .. tostring(rec_err), "error")
+			return
+		end
+		local target = nil
+		if run_id then
+			for _, r in ipairs(runs) do
+				if r.run_id == run_id then
+					target = r
+					break
+				end
+			end
+			if not target then
+				notify(("run %s is not recorded in this session"):format(run_id), "warning")
+				return
+			end
+		elseif #runs > 0 then
+			target = runs[#runs]
+		else
+			notify("No recorded workflow runs in this session.", "info")
+			return
+		end
+		if not target.resumable then
+			notify(("run %s was recorded without its script; it cannot be saved"):format(target.run_id), "warning")
+			return
+		end
+		local inputs, input_err = records.list(svc.session, "workflow/run-input")
+		if not inputs then
+			notify("Could not read workflow run input: " .. tostring(input_err), "error")
+			return
+		end
+		local stored = nil
+		for _, rec in ipairs(inputs) do
+			if rec.run_id == target.run_id then
+				stored = rec
+				break
+			end
+		end
+		if not stored or type(stored.script) ~= "string" then
+			notify(("run %s was recorded without its script; it cannot be saved"):format(target.run_id), "warning")
+			return
+		end
+		local saved, save_err = library.save({
+			name = name,
+			meta = target.meta,
+			script = stored.script,
+			project = project,
+			force = force,
+		})
+		if not saved then
+			notify(tostring(save_err or "failed to save workflow"), "warning")
+			return
+		end
+		if on_library_changed then
+			on_library_changed()
+		end
+		notify(("Saved workflow %s (%s) to %s."):format(saved.name, saved.scope, saved.path), "info")
+	end
+
 	local C = {}
 
 	function C.complete()
-		return { "on", "off", "status", "list", "run", "resume", "pause" }
+		return { "on", "off", "status", "list", "run", "save", "resume", "pause" }
 	end
 
 	function C.run(arg)
@@ -508,6 +599,8 @@ function M.new(deps)
 			run_list()
 		elseif cmd == "run" then
 			run_saved(rest)
+		elseif cmd == "save" then
+			run_save(rest)
 		elseif cmd == "resume" then
 			run_resume(rest)
 		elseif cmd == "pause" then
@@ -519,8 +612,8 @@ function M.new(deps)
 
 	function C.register(sub)
 		sub.commands:register("workflow", {
-			description = "Toggle, inspect, run saved, resume or pause multi-agent workflow orchestration (/workflow on|off|status|list|run|resume|pause)",
-			args = "[on|off|status|list|run <name> [json-args]|resume [run_id]|pause [run_id]]",
+			description = "Toggle, inspect, list, run, save, resume or pause multi-agent workflow orchestration (/workflow on|off|status|list|run|save|resume|pause)",
+			args = "[on|off|status|list|run <name> [json-args]|save <name> [run_id] [--project] [--force]|resume [run_id]|pause [run_id]]",
 			complete = C.complete,
 			run = C.run,
 		})

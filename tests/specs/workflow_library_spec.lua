@@ -447,4 +447,163 @@ describe("workflow library", function()
 		expect.eq(p.prompts, { "hi" })
 		expect.eq(session.of("workflow/run-start")[1].source, { kind = "saved", name = "echo-job", scope = "user" })
 	end)
+
+	it("saves a run, strips any existing header, chooses a safe bracket level, and enforces --force", function()
+		local session = new_session()
+		local lib = library_mod.new()
+		local p = new_process(session, lib)
+		local notices = {}
+		mare.ui.notify = function(msg, level)
+			notices[#notices + 1] = { msg = msg, level = level }
+		end
+		local changed = 0
+		local cmd = commands_mod.new({
+			svc = { session = session },
+			engine = p.engine,
+			summary = {
+				list = function()
+					return {}
+				end,
+			},
+			library = lib,
+			get_enabled = function()
+				return true
+			end,
+			set_enabled = function() end,
+			on_library_changed = function()
+				changed = changed + 1
+			end,
+		})
+
+		-- Run with ]] and ]=] inside meta so save must pick level 2 (--[==[workflow)
+		local meta = { name = "inline-wf", description = "contains ]] and ]=]" }
+		local inline_res = p.engine.run({ meta = meta, script = 'return { msg = agent("step") }\n' })
+		expect.falsy(inline_res.is_error, inline_res.content)
+
+		cmd.run("save round-trip")
+		expect.match(notices[#notices].msg, "Saved workflow round%-trip %(user%)")
+		expect.eq(changed, 1)
+
+		local saved_path = dirs.config .. "/workflows/round-trip.lua"
+		local saved_text = mare.fs.read(saved_path)
+		expect.match(saved_text, "^%-%-%[==%[workflow\n")
+		expect.eq(lib.list_saved()[1].description, "contains ]] and ]=]")
+
+		-- Overwrite refused without --force, allowed with --force
+		cmd.run("save round-trip")
+		expect.match(notices[#notices].msg, "already saved; use %-%-force")
+		cmd.run("save round-trip --force")
+		expect.match(notices[#notices].msg, "Saved workflow round%-trip %(user%)")
+
+		-- Run from the saved file, then re-save under a new name: exactly one header
+		local from_saved = p.engine.run({ name = "round-trip" })
+		expect.falsy(from_saved.is_error, from_saved.content)
+		expect.eq(from_saved.details.result, inline_res.details.result)
+		local saved_run_id = session.of("workflow/run-start")[2].run_id
+		cmd.run("save resaved " .. saved_run_id)
+		local resaved_text = mare.fs.read(dirs.config .. "/workflows/resaved.lua")
+		local _, header_count = resaved_text:gsub("%-%-%[=*%[workflow\n", "")
+		expect.eq(header_count, 1)
+		expect.match(resaved_text, "^%-%-%[==%[workflow\n")
+		expect.eq(library_mod.strip_header(resaved_text), 'return { msg = agent("step") }\n')
+
+		-- Pre-v2 run without stored script cannot be saved
+		session:add_record("workflow/run-start", {
+			run_id = "wf-legacy",
+			name = "legacy",
+			description = "old",
+			meta = { name = "legacy", description = "old" },
+			started_at_ms = 1,
+		})
+		cmd.run("save from-legacy wf-legacy")
+		expect.match(notices[#notices].msg, "without its script")
+	end)
+
+	it("requires trust and a project root for --project saves and refuses symlinks out", function()
+		local session = new_session()
+		local lib = library_mod.new()
+		local p = new_process(session, lib)
+		p.engine.run({ meta = { name = "demo", description = "demo" }, script = "return 1\n" })
+		local run_id = session.of("workflow/run-start")[1].run_id
+
+		-- Untrusted workspace refuses --project
+		mare.trusted = false
+		local _, err_untrusted = lib.save({
+			name = "demo",
+			meta = { name = "demo", description = "demo" },
+			script = "return 1\n",
+			project = true,
+		})
+		expect.match(err_untrusted, "trusted")
+
+		-- Trusted without project root refuses --project
+		mare.trusted = true
+		mare.project = { root = nil, start = dirs.project, ignored = {}, rejected = {} }
+		local _, err_no_root = lib.save({
+			name = "demo",
+			meta = { name = "demo", description = "demo" },
+			script = "return 1\n",
+			project = true,
+		})
+		expect.match(err_no_root, "project root")
+
+		-- Symlinked workflows directory pointing outside is refused
+		mare.project = { root = dirs.project, start = dirs.project, ignored = {}, rejected = {} }
+		local outside = dirs.base .. "/outside"
+		mare.fs.mkdir(outside)
+		mare.fs.write(outside .. "/secret.lua", "ORIG\n")
+		local link_dir = dirs.base .. "/link-project"
+		mare.fs.mkdir(link_dir .. "/.mare")
+		local function make_symlink(target, link)
+			local st = mare.proc.spawn({ cmd = "ln", args = { "-sfn", target, link } }):wait()
+			return st and st.code == 0
+		end
+		if mare.os ~= "windows" then
+			expect.truthy(make_symlink(outside, link_dir .. "/.mare/workflows"))
+			mare.project = { root = link_dir, start = link_dir, ignored = {}, rejected = {} }
+			local saved_dir_link, err_dir_link = lib.save({
+				name = "escape",
+				meta = { name = "escape", description = "escape" },
+				script = "return 2\n",
+				project = true,
+			})
+			expect.falsy(saved_dir_link)
+			expect.truthy(err_dir_link)
+			expect.falsy(mare.fs.exists(outside .. "/escape.lua"))
+		end
+
+		-- Symlinked target file pointing outside is never overwritten (with or without --force)
+		mare.project = { root = dirs.project, start = dirs.project, ignored = {}, rejected = {} }
+		local file_link = dirs.project .. "/.mare/workflows/linked.lua"
+		if mare.os ~= "windows" then
+			expect.truthy(make_symlink(outside .. "/secret.lua", file_link))
+			local s1 = lib.save({
+				name = "linked",
+				meta = { name = "linked", description = "linked" },
+				script = "return 3\n",
+				project = true,
+			})
+			expect.falsy(s1)
+			expect.eq(mare.fs.read(outside .. "/secret.lua"), "ORIG\n")
+			lib.save({
+				name = "linked",
+				meta = { name = "linked", description = "linked" },
+				script = "return 4\n",
+				project = true,
+				force = true,
+			})
+			expect.eq(mare.fs.read(outside .. "/secret.lua"), "ORIG\n")
+		end
+
+		-- Normal trusted --project save succeeds
+		local saved_ok, save_err = lib.save({
+			name = "proj-ok",
+			meta = { name = "proj-ok", description = "ok" },
+			script = "return 5\n",
+			project = true,
+		})
+		expect.truthy(saved_ok, tostring(save_err))
+		expect.eq(saved_ok.scope, "project")
+		expect.truthy(run_id)
+	end)
 end)

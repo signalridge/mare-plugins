@@ -78,7 +78,7 @@ All 25 plugins omit `platforms` and can load on Linux, macOS, and Windows. See [
 | [`tool-spill`](plugins/tool-spill/README.md) | `read_spill`, `tool/result` | Spills oversized tool outputs to local storage and returns a paginated recovery handle. |
 | [`toolbelt`](plugins/toolbelt/README.md) | `grep`, `find`, `code_search`, `doc_search` | Read-only wrappers for `rg`, `fd`, `ast-grep` (`sg`), and `rga` when installed. |
 | [`usage-stats`](plugins/usage-stats/README.md) | `/stats` | Token usage and cost across saved sessions by local day, project, and model. |
-| [`workflow`](plugins/workflow/README.md) | `/workflow`, `workflow`, `workflows` service | Deterministic Lua multi-agent workflows in a sandbox VM with live progress, `/resume` history, cooperative pause, and runs that continue where they stopped. |
+| [`workflow`](plugins/workflow/README.md) | `/workflow`, `workflow`, `workflows` service | Deterministic Lua multi-agent workflows in a sandbox VM with saved script library, live progress, `/resume` history, cooperative pause, and runs that continue where they stopped. |
 
 ## Themes
 

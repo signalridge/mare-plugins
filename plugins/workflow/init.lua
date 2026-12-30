@@ -419,6 +419,11 @@ return {
 			end,
 			set_enabled = set_enabled,
 			plan_mode_of = plan_mode_of,
+			on_library_changed = function()
+				if svc.context and type(svc.context.invalidate) == "function" then
+					pcall(svc.context.invalidate, svc.context)
+				end
+			end,
 		})
 
 		ctx:inject({ "commands" }, function(sub)

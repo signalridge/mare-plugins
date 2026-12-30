@@ -488,6 +488,79 @@ function M.new()
 		}
 	end
 
+	--- Save a workflow script to the user or trusted project workflow directory.
+	--- Strips any existing workflow header and writes a generated one at the lowest safe bracket
+	--- level using an atomic, anchored write (`create_new = not force`) that never follows symlinks.
+	function L.save(opts)
+		local name = opts and opts.name
+		if not is_valid_name(name) then
+			return nil, "workflow name must be a short kebab-case identifier (^[a-z][a-z0-9-]*$)"
+		end
+		local meta = opts and opts.meta
+		if type(meta) ~= "table" then
+			return nil, "workflow metadata is missing"
+		end
+		local script = opts and opts.script
+		if type(script) ~= "string" or not script:find("%S") then
+			return nil, "workflow script is missing"
+		end
+		local body = M.strip_header(script)
+		if #body > MAX_SCRIPT_BYTES then
+			return nil, ("workflow script exceeds %d bytes (excluding header)"):format(MAX_SCRIPT_BYTES)
+		end
+		local save_meta = normalize_meta_for_save(name, meta)
+		local header, hdr_err = M.format_header(save_meta)
+		if not header then
+			return nil, hdr_err
+		end
+		local content = header .. body
+
+		local project = opts.project == true
+		local force = opts.force == true
+		local raw_root ---@type string
+		local rel_path, scope
+		if project then
+			if mare.trusted ~= true then
+				return nil, "saving a project workflow requires a trusted workspace"
+			end
+			local proj_root = type(mare.project) == "table" and mare.project.root or nil
+			if type(proj_root) ~= "string" or proj_root == "" then
+				return nil, "saving a project workflow requires a project root"
+			end
+			raw_root = proj_root
+			rel_path = ".mare/workflows/" .. name .. ".lua"
+			scope = "project"
+		else
+			local cfg_root = type(mare.paths) == "table" and mare.paths.config or nil
+			if type(cfg_root) ~= "string" or cfg_root == "" then
+				return nil, "config directory is unavailable"
+			end
+			raw_root = cfg_root
+			rel_path = "workflows/" .. name .. ".lua"
+			scope = "user"
+		end
+		local base_root = mare.fs.realpath(raw_root)
+		local target_path = base_root:gsub("/+$", "") .. "/" .. rel_path
+		local ok, write_err, kind = mare.fs.write(target_path, content, {
+			atomic = true,
+			create_new = not force,
+			root = base_root,
+		})
+		if not ok then
+			if kind == "already_exists" then
+				return nil, ("%s:%s is already saved; use --force to replace"):format(scope, name)
+			end
+			return nil,
+				("failed to save workflow %s:%s: %s"):format(scope, name, tostring(write_err or kind or "write failed"))
+		end
+		L.invalidate()
+		return {
+			name = name,
+			scope = scope,
+			path = target_path,
+		}
+	end
+
 	return L
 end
 

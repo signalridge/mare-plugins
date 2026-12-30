@@ -78,7 +78,7 @@ mare.plugins.add {
 | [`tool-spill`](plugins/tool-spill/README.md) | `read_spill`、`tool/result` | 自动保存超长工具输出并返回可分页读取的恢复句柄。 |
 | [`toolbelt`](plugins/toolbelt/README.md) | `grep`、`find`、`code_search`、`doc_search` | 封装已安装的只读搜索工具 `rg`、`fd`、`ast-grep`（`sg`）与 `rga`。 |
 | [`usage-stats`](plugins/usage-stats/README.md) | `/stats` | 按本地日期、项目与模型汇总所有已保存会话的 token 用量与成本。 |
-| [`workflow`](plugins/workflow/README.md) | `/workflow`、`workflow`、`workflows` 服务 | 沙箱 VM 内的确定性 Lua 多智能体编排，带实时进度面板、`/resume` 历史与暂停恢复，中断的运行可以从停下的地方继续。 |
+| [`workflow`](plugins/workflow/README.md) | `/workflow`、`workflow`、`workflows` 服务 | 沙箱 VM 内的确定性 Lua 多智能体编排，支持已保存脚本库、实时进度面板、`/resume` 历史与暂停恢复，中断的运行可以从停下的地方继续。 |
 
 ## 主题
 
