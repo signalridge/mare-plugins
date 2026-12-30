@@ -4,6 +4,5 @@
   "plugins/team/lua/team/board.lua": 929,
   "plugins/team/lua/team/store.lua": 996,
   "plugins/terminals/init.lua": 827,
-  "plugins/toolbelt/lua/toolbelt/common.lua": 821,
-  "plugins/workflow/lua/workflow/summary.lua": 979
+  "plugins/toolbelt/lua/toolbelt/common.lua": 821
 }
