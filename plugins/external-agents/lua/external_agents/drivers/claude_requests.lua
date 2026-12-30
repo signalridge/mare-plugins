@@ -3,6 +3,7 @@
 local SUMMARY_CELLS = 80
 local PROTECTED_SEGMENTS = { [".git"] = true, [".mare"] = true, [".agents"] = true, [".claude"] = true }
 local FILE_WRITE_TOOLS = { write = true, edit = true, multiedit = true, notebookedit = true }
+local FILE_READ_TOOLS = { read = true, grep = true, glob = true }
 
 local M = {}
 
@@ -111,6 +112,90 @@ local function is_within_writable_roots(run, canonical)
 		end
 	end
 	return true
+end
+
+local function normalize_posix(path)
+	local parts = {}
+	for seg in path:gmatch("[^/]+") do
+		if seg == ".." then
+			if #parts > 0 then
+				parts[#parts] = nil
+			end
+		elseif seg ~= "." then
+			parts[#parts + 1] = seg
+		end
+	end
+	return "/" .. table.concat(parts, "/")
+end
+
+local function path_matches_root(root, target)
+	local r = root:gsub("[/\\]+$", "")
+	if r == "" then
+		r = "/"
+	end
+	local t = target:gsub("[/\\]+$", "")
+	if t == "" then
+		t = "/"
+	end
+	if r == t then
+		return true
+	end
+	return rel_below(r, t) ~= nil
+end
+
+--- Whether a Read, Grep or Glob permission request targets a path inside `run.deny_read`.
+---@param run external_agents.Run
+---@param tool_name string
+---@param raw_input table
+---@param blocked_path? string
+---@return boolean
+function M.is_denied_read(run, tool_name, raw_input, blocked_path)
+	local deny_read = run.deny_read or {}
+	if #deny_read == 0 or not FILE_READ_TOOLS[tool_name:lower()] then
+		return false
+	end
+	local candidates = {}
+	local target = trimmed(raw_input.file_path) or trimmed(raw_input.path)
+	if target then
+		candidates[#candidates + 1] = target
+	end
+	if blocked_path then
+		candidates[#candidates + 1] = blocked_path
+	end
+	if #candidates == 0 then
+		return false
+	end
+	local roots = {}
+	for _, entry in ipairs(deny_read) do
+		if type(entry) == "string" and entry ~= "" then
+			roots[#roots + 1] = normalize_posix(entry)
+			local ok, real = pcall(mare.fs.realpath, entry)
+			if ok and type(real) == "string" and real ~= "" then
+				roots[#roots + 1] = normalize_posix(real)
+			end
+		end
+	end
+	for _, raw in ipairs(candidates) do
+		local full = is_absolute(raw) and raw or (run.cwd .. "/" .. raw)
+		local lexical = normalize_posix(full)
+		for _, root in ipairs(roots) do
+			if path_matches_root(root, lexical) then
+				return true
+			end
+		end
+		local ok, real = pcall(mare.fs.realpath, full)
+		if ok and type(real) == "string" and real ~= "" then
+			local norm = normalize_posix(real)
+			for _, root in ipairs(roots) do
+				if path_matches_root(root, norm) then
+					return true
+				end
+			end
+		elseif not ok and tostring(real):find("path metadata is denied", 1, true) then
+			return true
+		end
+	end
+	return false
 end
 
 --- Whether a file-write tool call stays strictly inside `run.roots` and outside protected segments.

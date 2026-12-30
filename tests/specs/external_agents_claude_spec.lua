@@ -249,13 +249,50 @@ describe("external-agents (claude)", function()
 	-- dim claude-code-driver.test.mjs:1535 (read-only settings, assertions :1658-1662).
 	it("maps read-only, auto and full-access onto Claude flags, settings, denyWrite, denyRead and --add-dir", function()
 		local extra = temp_dir()
-		local secret = temp_dir()
+		local secret_base = temp_dir()
+		local secret = secret_base .. "/secret dir [v1]"
+		mare.fs.mkdir(secret)
+		local escaped_secret = "/" .. secret:gsub("([\\*?%[%]])", "\\%1")
+		local expected_read_deny = {
+			("Read(%s)"):format(escaped_secret),
+			("Read(%s/**)"):format(escaped_secret),
+		}
+		local ro_expected_deny = {
+			"Write",
+			"Edit",
+			"MultiEdit",
+			"NotebookEdit",
+			expected_read_deny[1],
+			expected_read_deny[2],
+		}
 		mare.workspace.add(extra)
-		local ro = start({}, {
+		local read_prompts = {}
+		mare.ui.approve = function(opts)
+			read_prompts[#read_prompts + 1] = opts
+			return "deny"
+		end
+		local read_reqs = {
+			can_use_tool("deny-read", "Read", { file_path = secret .. "/key.pem" }),
+			can_use_tool("deny-grep", "Grep", { path = secret, pattern = "token" }),
+			can_use_tool("deny-glob", "Glob", { path = secret, pattern = "*" }),
+			can_use_tool("ok-read", "Read", { file_path = extra .. "/public.txt" }),
+		}
+		local ro = start({ early = read_reqs, hold = true }, {
 			policy = { level = READ_ONLY, deny_read = { secret }, accept_partial = { "fs_deny_read" } },
 			model = "claude-sonnet-4-6",
 		})
-		expect.falsy(ro.delegate().is_error)
+		local task = mare.task.spawn(ro.delegate)
+		ro.wait_until("read deny replies missing", function()
+			return ro.reply("deny-read") and ro.reply("deny-grep") and ro.reply("deny-glob") and ro.reply("ok-read")
+		end)
+		mare.fs.write(ro.dir .. "/release", "")
+		expect.falsy(task:wait().is_error)
+		expect.eq(ro.reply("deny-read").response.behavior, "deny")
+		expect.eq(ro.reply("deny-grep").response.behavior, "deny")
+		expect.eq(ro.reply("deny-glob").response.behavior, "deny")
+		expect.eq(ro.reply("ok-read").response.behavior, "deny")
+		expect.eq(#read_prompts, 1)
+		expect.eq(read_prompts[1].approval_arguments.file_path, extra .. "/public.txt")
 		local ro_argv = ro.stream_argv()
 		expect.eq(flag_value(ro_argv, "--setting-sources"), "user")
 		expect.truthy(has_flag(ro_argv, "--strict-mcp-config"))
@@ -266,7 +303,7 @@ describe("external-agents (claude)", function()
 		expect.eq(flag_values(ro_argv, "--add-dir"), { extra })
 		expect.falsy(has_flag(ro_argv, "--allow-dangerously-skip-permissions"))
 		local ro_settings = mare.json.decode(flag_value(ro_argv, "--settings"))
-		expect.eq(ro_settings.permissions.deny, FILE_WRITE_TOOLS)
+		expect.eq(ro_settings.permissions.deny, ro_expected_deny)
 		expect.eq(ro_settings.sandbox.enabled, true)
 		expect.eq(ro_settings.sandbox.autoAllowBashIfSandboxed, false)
 		expect.eq(ro_settings.sandbox.allowUnsandboxedCommands, false)
@@ -278,6 +315,11 @@ describe("external-agents (claude)", function()
 		end
 		expect.truthy(ro_dw[mare.fs.realpath(mare.cwd)])
 		expect.truthy(ro_dw[extra])
+
+		local ro_plain = start({}, { mode = READ_ONLY })
+		expect.falsy(ro_plain.delegate().is_error)
+		local ro_plain_settings = mare.json.decode(flag_value(ro_plain.stream_argv(), "--settings"))
+		expect.eq(ro_plain_settings.permissions.deny, FILE_WRITE_TOOLS)
 
 		local auto = start({}, {
 			policy = {
@@ -292,7 +334,7 @@ describe("external-agents (claude)", function()
 		expect.eq(flag_value(auto_argv, "--permission-mode"), "default")
 		expect.eq(flag_values(auto_argv, "--add-dir"), { extra })
 		local auto_settings = mare.json.decode(flag_value(auto_argv, "--settings"))
-		expect.eq(auto_settings.permissions.deny, nil)
+		expect.eq(auto_settings.permissions.deny, expected_read_deny)
 		expect.eq(auto_settings.sandbox.enabled, true)
 		expect.eq(auto_settings.sandbox.autoAllowBashIfSandboxed, true)
 		expect.eq(auto_settings.sandbox.allowUnsandboxedCommands, false)
@@ -308,6 +350,11 @@ describe("external-agents (claude)", function()
 				expect.truthy(auto_dw[dir .. "/" .. seg], dir .. "/" .. seg)
 			end
 		end
+
+		local auto_plain = start({}, { mode = AUTO })
+		expect.falsy(auto_plain.delegate().is_error)
+		local auto_plain_settings = mare.json.decode(flag_value(auto_plain.stream_argv(), "--settings"))
+		expect.eq(auto_plain_settings.permissions.deny, nil)
 
 		local full = start({}, { mode = FULL })
 		expect.falsy(full.delegate().is_error)

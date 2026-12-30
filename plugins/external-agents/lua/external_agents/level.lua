@@ -117,6 +117,29 @@ function M.codex(run)
 	return "read-only", { type = "readOnly", networkAccess = false }, "on-request"
 end
 
+local function claude_read_deny_rules(deny_read)
+	local rules, seen = {}, {}
+	for _, raw in ipairs(deny_read or {}) do
+		local candidates = { raw, canonical_or_raw(raw) }
+		for _, path in ipairs(candidates) do
+			if type(path) == "string" and path ~= "" then
+				local clean = path:gsub("/+$", "")
+				if clean == "" then
+					clean = "/"
+				end
+				-- Gitignore-style pattern characters in literal deny_read paths must be escaped;
+				-- parentheses are literal per Claude Code's settings docs.
+				local escaped = clean:gsub("([\\*?%[%]])", "\\%1")
+				local root_pat = escaped:sub(1, 1) == "/" and ("/" .. escaped) or ("//" .. escaped)
+				local sub_pat = clean == "/" and "//**" or (root_pat .. "/**")
+				add_unique(rules, seen, ("Read(%s)"):format(root_pat))
+				add_unique(rules, seen, ("Read(%s)"):format(sub_pat))
+			end
+		end
+	end
+	return rules
+end
+
 --- Claude Code: `--permission-mode`, `--allow-dangerously-skip-permissions`, `--settings` table,
 --- and extra directories to pass with `--add-dir`.
 ---@param run external_agents.Run
@@ -134,6 +157,7 @@ function M.claude(run)
 	end
 	local deny_write, seen_dw = {}, {}
 	local filesystem = {}
+	local read_deny = claude_read_deny_rules(run.deny_read)
 	if run.level == "read-only" then
 		-- Include both configured and canonical paths so symlinked workspace roots stay covered.
 		add_unique(deny_write, seen_dw, run.cwd)
@@ -143,12 +167,19 @@ function M.claude(run)
 		end
 		filesystem.denyWrite = mare.json.array(deny_write)
 		filesystem.denyRead = mare.json.array(run.deny_read)
+		local deny_rules = {}
+		for _, tool in ipairs(CLAUDE_WRITE_TOOLS) do
+			deny_rules[#deny_rules + 1] = tool
+		end
+		for _, rule in ipairs(read_deny) do
+			deny_rules[#deny_rules + 1] = rule
+		end
 		return "default",
 			false,
 			{
 				permissions = {
 					defaultMode = "default",
-					deny = mare.json.array(CLAUDE_WRITE_TOOLS),
+					deny = mare.json.array(deny_rules),
 				},
 				sandbox = {
 					enabled = true,
@@ -168,10 +199,14 @@ function M.claude(run)
 	end
 	filesystem.denyWrite = mare.json.array(deny_write)
 	filesystem.denyRead = mare.json.array(run.deny_read)
+	local permissions = { defaultMode = "default" }
+	if #read_deny > 0 then
+		permissions.deny = mare.json.array(read_deny)
+	end
 	return "default",
 		false,
 		{
-			permissions = { defaultMode = "default" },
+			permissions = permissions,
 			sandbox = {
 				enabled = true,
 				autoAllowBashIfSandboxed = true,

@@ -314,6 +314,11 @@ function Connection:handle_control_request(request_id, req, req_cancel)
 		return { behavior = "deny", message = "File writes are not allowed in read-only mode." }
 	end
 	if
+		self.run.level ~= "full-access" and requests.is_denied_read(self.run, tool_name, raw_input, mapped.blocked_path)
+	then
+		return { behavior = "deny", message = "Reading this path is not allowed by the current permission mode." }
+	end
+	if
 		self.run.level == "auto"
 		and requests.is_file_write_tool(tool_name)
 		and requests.can_auto_allow(self.run, tool_name, raw_input, mapped.blocked_path)
