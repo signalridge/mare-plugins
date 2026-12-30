@@ -27,6 +27,7 @@ local orig_ui = {
 	input = mare.ui.input,
 	questions = mare.ui.questions,
 }
+local orig_register_snapshot = mare.approvals.register_snapshot
 
 local function message(text, phase, turn, thread)
 	return {
@@ -193,6 +194,7 @@ describe("external-agents", function()
 		mare.ui.approve = orig_ui.approve
 		mare.ui.input = orig_ui.input
 		mare.ui.questions = orig_ui.questions
+		mare.approvals.register_snapshot = orig_register_snapshot
 		for _, dir in ipairs(temp_dirs) do
 			mare.fs.remove(dir, true)
 		end
@@ -287,8 +289,10 @@ describe("external-agents", function()
 	end)
 
 	it("refuses an approval request without ending the run", function()
-		local fake = start({ events = { ASK, message("done", "final_answer"), completed() } })
-		expect.falsy(fake.delegate().is_error)
+		local fake = start({ early = { ASK }, hold = true })
+		local task = fake.start_turn()
+		mare.fs.write(fake.dir .. "/release", "")
+		expect.falsy(task:wait().is_error)
 		expect.eq(fake.reply().result.decision, "decline")
 	end)
 
@@ -898,11 +902,17 @@ describe("external-agents", function()
 		expect.falsy(task:wait().is_error)
 
 		expect.eq(#seen_approvals, 2)
-		expect.match(seen_approvals[1].reason, "https")
-		expect.match(seen_approvals[1].reason, "api%.example%.com")
-		expect.match(seen_approvals[1].reason, "/tmp/codex%-out")
-		expect.eq(seen_approvals[1].approval_arguments.command, nil)
-		expect.eq(seen_approvals[2].tool, "Codex · file_change")
+		local by_tool = {}
+		for _, opt in ipairs(seen_approvals) do
+			by_tool[opt.tool] = opt
+		end
+		local net_opt, fc_opt = by_tool["Codex · command"], by_tool["Codex · file_change"]
+		expect.truthy(net_opt)
+		expect.truthy(fc_opt)
+		expect.match(net_opt.reason, "https")
+		expect.match(net_opt.reason, "api%.example%.com")
+		expect.match(net_opt.reason, "/tmp/codex%-out")
+		expect.eq(net_opt.approval_arguments.command, nil)
 
 		expect.eq(fake.reply("net-ok").result, { decision = "accept" })
 		expect.eq(fake.reply("stdin-bad").result, { decision = "decline" })
@@ -985,5 +995,278 @@ describe("external-agents", function()
 		expect.eq(fake.reply("cmd").result, { decision = "decline" })
 		expect.falsy(fake.frame("turn/steer"))
 		expect.eq(fake.reply("q").result, { answers = {} })
+	end)
+
+	it("closes open dialogs when the turn completes, Codex exits, or serverRequest/resolved arrives", function()
+		local function cmd_ask(id, command)
+			return {
+				id = id,
+				method = "item/commandExecution/requestApproval",
+				params = {
+					threadId = "thread-1",
+					turnId = "turn-1",
+					command = command,
+					availableDecisions = { "accept", "decline", "cancel" },
+				},
+			}
+		end
+
+		-- (a) turn completes while an approval dialog is open
+		local opened, closed = 0, 0
+		mare.ui.approve = function(opts)
+			opened = opened + 1
+			opts.cancel:wait()
+			closed = closed + 1
+			return nil
+		end
+		local fake = start({ early = { cmd_ask("a", "echo 1") }, hold = true }, { mode = AUTO })
+		local task = mare.task.spawn(fake.delegate)
+		fake.wait_until("approval dialog never opened", function()
+			return opened == 1
+		end)
+		mare.fs.write(fake.dir .. "/release", "")
+		expect.falsy(task:wait().is_error)
+		fake.wait_until("approval dialog did not close on turn completion", function()
+			return closed == 1
+		end)
+		expect.falsy(fake.reply("a"))
+
+		-- (b) Codex process is killed while an approval dialog is open
+		opened, closed = 0, 0
+		fake = start({ early = { cmd_ask("a", "echo 1") }, hold = true }, { mode = AUTO })
+		task = mare.task.spawn(fake.delegate)
+		fake.wait_until("approval dialog never opened", function()
+			return opened == 1
+		end)
+		local pid
+		for line in mare.fs.read(fake.dir .. "/log.jsonl"):gmatch("[^\n]+") do
+			pid = mare.json.decode(line).pid or pid
+		end
+		run("kill", "-KILL", tostring(math.tointeger(pid) or pid))
+		expect.eq(task:wait().error_code, "external_agent.process_failed")
+		fake.wait_until("approval dialog did not close on Codex exit", function()
+			return closed == 1
+		end)
+
+		-- (c) serverRequest/resolved closes only that request's dialog and sends no reply for it
+		local states = {}
+		mare.ui.approve = function(opts)
+			local cmd = opts.approval_arguments.command
+			states[cmd] = "open"
+			opts.cancel:wait()
+			states[cmd] = "closed"
+			return nil
+		end
+		local q_state = "none"
+		mare.ui.questions = function(opts)
+			q_state = "open"
+			opts.cancel:wait()
+			q_state = "closed"
+			return nil, "cancelled"
+		end
+		local q_ask = {
+			id = "q-1",
+			method = "item/tool/requestUserInput",
+			params = {
+				threadId = "thread-1",
+				turnId = "turn-1",
+				questions = { { id = "env", question = "Which?", options = { { label = "A" } } } },
+			},
+		}
+		fake = start({ early = { cmd_ask("a", "cmd-a"), cmd_ask("b", "cmd-b"), q_ask }, hold = true }, { mode = AUTO })
+		task = mare.task.spawn(fake.delegate)
+		fake.wait_until("dialogs did not open", function()
+			return states["cmd-a"] == "open" and states["cmd-b"] == "open" and q_state == "open"
+		end)
+		mare.fs.write(fake.dir .. "/resolve", mare.json.encode({ "a", "q-1" }))
+		fake.wait_until("resolved dialogs did not close", function()
+			return states["cmd-a"] == "closed" and q_state == "closed"
+		end)
+		mare.task.sleep(100)
+		expect.eq(states["cmd-b"], "open")
+		expect.falsy(fake.reply("a"))
+		expect.falsy(fake.reply("q-1"))
+		mare.fs.write(fake.dir .. "/release", "")
+		expect.falsy(task:wait().is_error)
+		fake.wait_until("remaining dialog did not close on completion", function()
+			return states["cmd-b"] == "closed"
+		end)
+
+		-- (d) deny-reason input closes when the turn completes
+		local input_opened, input_closed = false, false
+		mare.ui.approve = function()
+			return "deny"
+		end
+		mare.ui.input = function(opts)
+			input_opened = true
+			opts.cancel:wait()
+			input_closed = true
+			return nil
+		end
+		fake = start({ early = { cmd_ask("d", "echo deny") }, hold = true }, { mode = AUTO })
+		task = mare.task.spawn(fake.delegate)
+		fake.wait_until("deny-reason input never opened", function()
+			return input_opened
+		end)
+		mare.fs.write(fake.dir .. "/release", "")
+		expect.falsy(task:wait().is_error)
+		fake.wait_until("deny-reason input did not close", function()
+			return input_closed
+		end)
+
+		-- (e) a request cancelled before the approvals service calls answer never opens a dialog
+		local bridge_mod = require("external_agents.bridge")
+		local shown, answered = 0, false
+		mare.ui.approve = function()
+			shown = shown + 1
+			return "allow"
+		end
+		local token = mare.task.token()
+		local bridge = bridge_mod.new({
+			request = function(_, _, _, _, answer)
+				answered = true
+				token:cancel()
+				return answer({ owner = "o", turn = "t", request = "r", snapshot = "s" })
+			end,
+			gate = function()
+				return nil
+			end,
+		})
+		local decision = bridge:approve(
+			{ label = "Codex" },
+			{ kind = "command", summary = "$ echo x", arguments = { command = "echo x" } },
+			token
+		)
+		expect.truthy(answered)
+		expect.eq(decision, "deny")
+		expect.eq(shown, 0)
+	end)
+
+	it("shows command cwd when it differs from the run cwd and shows environmentId", function()
+		local snapshots, prompts = {}, {}
+		mare.approvals.register_snapshot = function(binding, action)
+			snapshots[#snapshots + 1] = action
+			return orig_register_snapshot(binding, action)
+		end
+		mare.ui.approve = function(opts)
+			prompts[#prompts + 1] = opts
+			return "allow"
+		end
+		local same_cwd = {
+			id = "same",
+			method = "item/commandExecution/requestApproval",
+			params = {
+				threadId = "thread-1",
+				turnId = "turn-1",
+				command = "echo same",
+				cwd = mare.cwd,
+				availableDecisions = { "accept", "decline" },
+			},
+		}
+		local diff_cwd = {
+			id = "diff",
+			method = "item/commandExecution/requestApproval",
+			params = {
+				threadId = "thread-1",
+				turnId = "turn-1",
+				command = "echo diff",
+				cwd = "/other/dir",
+				environmentId = "env-docker",
+				availableDecisions = { "accept", "decline" },
+			},
+		}
+		local fake = start({ early = { same_cwd, diff_cwd }, hold = true }, { mode = AUTO })
+		local task = mare.task.spawn(fake.delegate)
+		fake.wait_until("cwd replies missing", function()
+			return fake.reply("same") and fake.reply("diff")
+		end)
+		mare.fs.write(fake.dir .. "/release", "")
+		expect.falsy(task:wait().is_error)
+
+		local by_cmd_snap, by_cmd_prompt = {}, {}
+		for _, snap in ipairs(snapshots) do
+			local cmd = snap.call and type(snap.call.arguments) == "table" and snap.call.arguments.command
+			if cmd then
+				by_cmd_snap[cmd] = snap
+			end
+		end
+		for _, p in ipairs(prompts) do
+			by_cmd_prompt[p.approval_arguments.command] = p
+		end
+		expect.eq(by_cmd_snap["echo same"].call.cwd, nil)
+		expect.eq(by_cmd_snap["echo diff"].call.cwd, "/other/dir")
+		expect.eq(by_cmd_prompt["echo diff"].approval_arguments.environmentId, "env-docker")
+		expect.match(by_cmd_prompt["echo diff"].reason, "environment: env%-docker")
+	end)
+
+	it("formats known FileSystemPath entries readably and refuses unknown forms", function()
+		local prompts = {}
+		mare.ui.approve = function(opts)
+			prompts[#prompts + 1] = opts
+			return "allow"
+		end
+		local known = {
+			id = "fs-ok",
+			method = "item/permissions/requestApproval",
+			params = {
+				threadId = "thread-1",
+				turnId = "turn-1",
+				permissions = {
+					fileSystem = {
+						entries = {
+							{ access = "write", path = { type = "path", path = "/etc" } },
+							{ access = "read", path = { type = "glob_pattern", pattern = "**/*.rs" } },
+							{
+								access = "read",
+								path = { type = "special", value = { kind = "project_roots", subpath = "src" } },
+							},
+							{ access = "write", path = { type = "special", value = { kind = "tmpdir" } } },
+							{ access = "write", path = { type = "special", value = { kind = "slash_tmp" } } },
+						},
+					},
+				},
+			},
+		}
+		local function bad_entry(id, path)
+			return {
+				id = id,
+				method = "item/permissions/requestApproval",
+				params = {
+					threadId = "thread-1",
+					turnId = "turn-1",
+					permissions = { fileSystem = { entries = { { access = "write", path = path } } } },
+				},
+			}
+		end
+		local fake = start({
+			early = {
+				known,
+				bad_entry("fs-bad-type", { type = "future_type", value = "x" }),
+				bad_entry("fs-bad-unknown", { type = "special", value = { kind = "unknown", path = "/x" } }),
+				bad_entry("fs-bad-special", { type = "special", value = { kind = "future_kind" } }),
+			},
+			hold = true,
+		}, { mode = AUTO })
+		local task = mare.task.spawn(fake.delegate)
+		fake.wait_until("fs entry replies missing", function()
+			return fake.reply("fs-ok")
+				and fake.reply("fs-bad-type")
+				and fake.reply("fs-bad-unknown")
+				and fake.reply("fs-bad-special")
+		end)
+		mare.fs.write(fake.dir .. "/release", "")
+		expect.falsy(task:wait().is_error)
+
+		expect.eq(#prompts, 1)
+		local reason = prompts[1].reason
+		expect.match(reason, "write /etc")
+		expect.match(reason, "read %*%*/%*%.rs")
+		expect.match(reason, "read <project_roots>/src")
+		expect.match(reason, "write <tmpdir>")
+		expect.match(reason, "write /tmp")
+		expect.falsy(reason:find("{", 1, true))
+		expect.eq(fake.reply("fs-bad-type").result, { permissions = {}, scope = "turn" })
+		expect.eq(fake.reply("fs-bad-unknown").result, { permissions = {}, scope = "turn" })
+		expect.eq(fake.reply("fs-bad-special").result, { permissions = {}, scope = "turn" })
 	end)
 end)

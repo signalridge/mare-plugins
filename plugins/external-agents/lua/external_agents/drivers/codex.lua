@@ -23,6 +23,7 @@ local V2_APPROVAL_METHODS = {
 ---@field peer external_agents.Peer
 ---@field thread_id? string
 ---@field turn_id? string
+---@field run_cwd? string
 ---@field pending_turn? string
 ---@field early {method: string, params: table}[]
 ---@field items table<string, table>
@@ -53,8 +54,8 @@ local function connect(agent, spawn)
 	---@type external_agents.CodexConnection
 	local self = setmetatable({ label = label, early = {}, items = {}, answers = {} }, Connection)
 	self.peer = jsonl.open(proc, label, {
-		request = function(method, params)
-			return self:answer_request(method, params)
+		request = function(method, params, req_cancel)
+			return self:answer_request(method, params, req_cancel)
 		end,
 		notification = function(method, params)
 			self:observe(method, params)
@@ -115,7 +116,7 @@ function Connection:steer_denial(summary, reason)
 	end)
 end
 
-function Connection:answer_request(method, params)
+function Connection:answer_request(method, params, req_cancel)
 	if not self.completion then
 		error("unsupported server request " .. method, 0)
 	end
@@ -154,9 +155,13 @@ function Connection:answer_request(method, params)
 	-- Wait until `commit_turn` has replayed early notifications (such as `item/started` for a
 	-- `fileChange` approval) and confirmed `self.turn_id` for follow-up `turn/steer` or `turn/interrupt`.
 	if not self.turn_id and self.turn_ready then
-		self.turn_ready:wait()
+		mare.task.select(function()
+			self.turn_ready:wait()
+		end, function()
+			req_cancel:wait()
+		end)
 	end
-	if self.peer.failure or not self.turn_id then
+	if req_cancel:is_cancelled() or self.peer.failure or not self.turn_id then
 		return nil, { code = -32000, message = "turn is not active" }
 	end
 
@@ -172,7 +177,7 @@ function Connection:answer_request(method, params)
 		if #items == 0 then
 			return { answers = {} }
 		end
-		local answers = self.sink.question(items)
+		local answers = self.sink.question(items, req_cancel)
 		return { answers = answers and requests.map_answers(answers) or {} }
 	end
 
@@ -183,7 +188,7 @@ function Connection:answer_request(method, params)
 	end
 
 	local item_id = requests.trimmed(params.itemId)
-	local ask = requests.map_approval(method, params, item_id and self.items[item_id] or nil)
+	local ask = requests.map_approval(method, params, item_id and self.items[item_id] or nil, self.run_cwd)
 	local can_accept = is_legacy
 		or method == "item/permissions/requestApproval"
 		or requests.pick_decision(available, { "accept" }) == "accept"
@@ -196,7 +201,7 @@ function Connection:answer_request(method, params)
 		return { decision = requests.pick_decision(available, { "decline", "cancel" }) }
 	end
 
-	local decision, reason = self.sink.approval(ask)
+	local decision, reason = self.sink.approval(ask, req_cancel)
 	if method == "item/permissions/requestApproval" then
 		if decision == "allow" then
 			return { permissions = requests.granted_permissions(params.permissions), scope = "turn" }
@@ -294,6 +299,7 @@ local OBSERVED = {
 		if not TERMINAL_STATUS[params.turn.status] then
 			error("invalid terminal turn status", 0)
 		end
+		self.peer:cancel_all()
 		self.completion:settle({ turn = params.turn })
 	end,
 }
@@ -301,6 +307,12 @@ local OBSERVED = {
 -- Only this thread's one turn counts. Codex may announce other threads (sub-agents) on the same
 -- connection, and an earlier or later turn is not the delegated task.
 function Connection:observe(method, params)
+	if method == "serverRequest/resolved" then
+		if params.threadId == self.thread_id and params.requestId ~= nil then
+			self.peer:cancel_request(params.requestId)
+		end
+		return
+	end
 	local handler = OBSERVED[method]
 	if not handler or not self.completion or params.threadId ~= self.thread_id then
 		return
@@ -370,6 +382,7 @@ end
 ---@param sink external_agents.Sink
 function Connection:turn(run, prompt, sink)
 	local _, sandbox_policy, approval_policy = level.codex(run)
+	self.run_cwd = run.cwd
 	self.sink = sink
 	self.completion = self.peer:waiter()
 	self.turn_ready = mare.task.token()
@@ -399,6 +412,7 @@ end
 --- Ask Codex to end the running turn.
 ---@return boolean whether there was a turn to interrupt
 function Connection:interrupt()
+	self.peer:cancel_all()
 	if not self.turn_id then
 		return false
 	end

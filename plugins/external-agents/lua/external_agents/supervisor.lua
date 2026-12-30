@@ -166,12 +166,12 @@ function Supervisor:work(live)
 	-- No new process may start while the ones it has are being ended.
 	body:abort()
 	on_cancel:abort()
-	for _, proc in ipairs(live.procs) do
-		self:retire(proc, stop_code ~= nil)
-	end
 	if live.connection then
 		live.run.final = live.connection:answer()
 		live.connection:close()
+	end
+	for _, proc in ipairs(live.procs) do
+		self:retire(proc, stop_code ~= nil)
 	end
 	if cause and not stop_code then
 		-- What the last check found may no longer hold, for example after a sign-out.
@@ -213,7 +213,7 @@ function Supervisor:converse(live)
 	live.connection = driver.open(agent, spawn)
 	live.connection:start_thread(run)
 	run.status = "running"
-	live.connection:turn(run, live.prompt, runs.sink(run, live.activity, self.bridge, live.stopping))
+	live.connection:turn(run, live.prompt, runs.sink(run, live.activity, self.bridge))
 end
 
 ---@return mare.Process

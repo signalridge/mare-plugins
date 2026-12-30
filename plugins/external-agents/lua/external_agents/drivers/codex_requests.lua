@@ -55,6 +55,36 @@ local function command_text(raw)
 	return nil
 end
 
+local SPECIAL_PATHS = {
+	root = "<root>",
+	minimal = "<minimal>",
+	tmpdir = "<tmpdir>",
+	slash_tmp = "/tmp",
+}
+
+local function format_fs_path(raw)
+	if type(raw) == "string" then
+		return trimmed(raw)
+	end
+	if not is_object(raw) then
+		return nil
+	end
+	if raw.type == "path" then
+		return trimmed(raw.path)
+	elseif raw.type == "glob_pattern" then
+		return trimmed(raw.pattern)
+	elseif raw.type == "special" and is_object(raw.value) then
+		local value = raw.value
+		local kind = value.kind
+		if kind == "project_roots" or kind == "current_working_directory" then
+			local subpath = trimmed(value.subpath)
+			return subpath and ("<project_roots>/" .. subpath) or "<project_roots>"
+		end
+		return SPECIAL_PATHS[kind]
+	end
+	return nil
+end
+
 local function inspect_permissions(raw)
 	if not present(raw) then
 		return "empty"
@@ -117,8 +147,7 @@ local function inspect_permissions(raw)
 			local labels = {}
 			for _, entry in ipairs(fs.entries) do
 				local access = is_object(entry) and trimmed(entry.access)
-				local path = is_object(entry)
-					and (trimmed(entry.path) or (is_object(entry.path) and mare.json.encode(entry.path)))
+				local path = is_object(entry) and format_fs_path(entry.path)
 				if not access or not path then
 					return "unsupported"
 				end
@@ -202,9 +231,18 @@ end
 ---@param method string
 ---@param params table
 ---@param started_item? table
+---@param run_cwd? string
 ---@return external_agents.Ask?
-function M.map_approval(method, params, started_item)
+function M.map_approval(method, params, started_item, run_cwd)
 	local base_reason = trimmed(params.reason)
+	local env_id = trimmed(params.environmentId)
+	local function finish(ask)
+		if env_id then
+			ask.arguments.environmentId = env_id
+			ask.reason = append_reason(ask.reason, "environment: " .. env_id)
+		end
+		return ask
+	end
 	if method == "item/commandExecution/requestApproval" or method == "execCommandApproval" then
 		if
 			method == "item/commandExecution/requestApproval"
@@ -224,6 +262,7 @@ function M.map_approval(method, params, started_item)
 		end
 		local cmd = command_text(params.command)
 		local cwd = trimmed(params.cwd)
+		local diff_cwd = (cwd and cwd ~= run_cwd) and cwd or nil
 		local args = {}
 		if net_status == "ok" then
 			args.networkApprovalContext = { host = host, protocol = proto }
@@ -254,29 +293,32 @@ function M.map_approval(method, params, started_item)
 		if net_status == "ok" then
 			local target = ("%s access to %s"):format(proto, host)
 			local detail = perm_text and (target .. "; " .. perm_text) or target
-			return {
+			return finish({
 				kind = "command",
 				summary = ("network access (%s %s)"):format(proto, host),
 				arguments = args,
 				command = cmd,
+				cwd = diff_cwd,
 				reason = base_reason and append_reason(base_reason, detail) or ("Approve " .. detail),
-			}
+			})
 		elseif cmd then
 			local reason = base_reason or ("Approve command execution: " .. cmd)
-			return {
+			return finish({
 				kind = "command",
 				summary = "$ " .. mare.text.trunc_width(cmd:gsub("%s+", " "), SUMMARY_CELLS),
 				arguments = args,
 				command = cmd,
+				cwd = diff_cwd,
 				reason = perm_text and append_reason(reason, perm_text) or reason,
-			}
+			})
 		elseif perm_status == "ok" and perm_desc then
-			return {
+			return finish({
 				kind = "permissions",
 				summary = "additional permissions (" .. table.concat(perm_desc, ", ") .. ")",
 				arguments = args,
+				cwd = diff_cwd,
 				reason = base_reason and append_reason(base_reason, perm_text) or ("Approve " .. perm_text),
-			}
+			})
 		end
 		return nil
 	elseif method == "item/fileChange/requestApproval" or method == "applyPatchApproval" then
@@ -309,25 +351,27 @@ function M.map_approval(method, params, started_item)
 		if grant_root then
 			reason = append_reason(reason, "grant write root: " .. grant_root)
 		end
-		return {
+		return finish({
 			kind = "file_change",
 			summary = grant_root and ("file change (grantRoot: " .. grant_root .. ")") or "file change",
 			arguments = args,
 			reason = reason,
-		}
+		})
 	elseif method == "item/permissions/requestApproval" then
 		local status, norm, desc = inspect_permissions(params.permissions)
 		if status ~= "ok" or not desc then
 			return nil
 		end
-		local args = { permissions = norm, cwd = trimmed(params.cwd) }
+		local cwd = trimmed(params.cwd)
+		local args = { permissions = norm, cwd = cwd }
 		local detail = "permissions: " .. table.concat(desc, "; ")
-		return {
+		return finish({
 			kind = "permissions",
 			summary = "permissions (" .. table.concat(desc, ", ") .. ")",
 			arguments = args,
+			cwd = (cwd and cwd ~= run_cwd) and cwd or nil,
 			reason = base_reason and append_reason(base_reason, detail) or ("Approve requested " .. detail),
-		}
+		})
 	end
 	return nil
 end

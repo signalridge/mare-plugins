@@ -50,14 +50,15 @@
 ---@field summary string
 ---@field arguments table
 ---@field command? string
+---@field cwd? string
 ---@field reason? string
 
 --- `progress` feeds the live card. `text` and `thinking` are streamed pieces of item `id`; a `command`
 --- is reported whole, once when it starts and once with its `outcome`.
 ---@class external_agents.Sink
 ---@field progress fun(kind: "text"|"thinking"|"command", text: string, id: string, outcome?: string)
----@field approval fun(ask: external_agents.Ask): ("allow"|"deny"|"abort"), string?
----@field question fun(items: mare.UiQuestionItem[]): table<string, mare.UiQuestionAnswer>?
+---@field approval fun(ask: external_agents.Ask, cancel: mare.Token): ("allow"|"deny"|"abort"), string?
+---@field question fun(items: mare.UiQuestionItem[], cancel: mare.Token): table<string, mare.UiQuestionAnswer>?
 ---@field changed fun(path: string)
 ---@field usage fun(usage: {input: integer, output: integer, cached: integer})
 
@@ -75,7 +76,7 @@
 ---@field close fun(self: external_agents.Connection)
 
 ---@class external_agents.PeerHandlers
----@field request fun(method: string, params: table): table?, table?, (fun())?
+---@field request fun(method: string, params: table, cancel: mare.Token): table?, table?, (fun())?
 ---@field notification fun(method: string, params: table)
 
 ---@class external_agents.Waiter

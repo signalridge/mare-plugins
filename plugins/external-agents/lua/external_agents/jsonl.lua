@@ -12,6 +12,7 @@ local LOG_LINE_BYTES = 200
 ---@field handlers external_agents.PeerHandlers
 ---@field waiting table<external_agents.Waiter, true>
 ---@field requests table<integer, {waiter: external_agents.Waiter, on_result?: fun(result: table)}>
+---@field active_requests table<any, mare.Token>
 ---@field next_id integer
 ---@field failure? external_agents.Failure
 ---@field reader mare.Task
@@ -27,10 +28,15 @@ local M = {}
 ---@return external_agents.Peer
 function M.open(proc, label, handlers)
 	---@type external_agents.Peer
-	local self = setmetatable(
-		{ proc = proc, label = label, handlers = handlers, waiting = {}, requests = {}, next_id = 0 },
-		Peer
-	)
+	local self = setmetatable({
+		proc = proc,
+		label = label,
+		handlers = handlers,
+		waiting = {},
+		requests = {},
+		active_requests = {},
+		next_id = 0,
+	}, Peer)
 	-- A leader that exits can leave a descendant holding its stdout open; ending the tree is what lets
 	-- the reader reach EOF after it has drained every line.
 	self.reaper = mare.task.spawn(function()
@@ -81,20 +87,27 @@ function Peer:receive(frame)
 	if frame.method and frame.id ~= nil then
 		-- Run server requests off the reader fiber so a blocking UI dialog or a follow-up request
 		-- (such as `turn/steer` after a deny reply) never stalls reading from the vendor process.
+		if self.failure then
+			return
+		end
+		local id = frame.id
+		local req_cancel = mare.task.token()
+		self.active_requests[id] = req_cancel
 		mare.task.spawn(function()
-			if self.failure then
-				self:send({ id = frame.id, error = { code = -32000, message = "turn is no longer active" } })
+			local ok, result, rpc_err, after =
+				pcall(self.handlers.request, frame.method, frame.params or {}, req_cancel)
+			local still_active = self.active_requests[id] == req_cancel
+			if still_active then
+				self.active_requests[id] = nil
+			end
+			if not still_active or req_cancel:is_cancelled() or self.failure then
 				return
 			end
-			local ok, result, rpc_err, after = pcall(self.handlers.request, frame.method, frame.params or {})
 			if ok then
-				if self.failure then
-					return
-				end
 				if rpc_err then
-					self:send({ id = frame.id, error = rpc_err })
+					self:send({ id = id, error = rpc_err })
 				else
-					self:send({ id = frame.id, result = result })
+					self:send({ id = id, result = result })
 				end
 				if after then
 					after()
@@ -102,7 +115,7 @@ function Peer:receive(frame)
 				return
 			end
 			local cause = failure.from(result, self.label)
-			self:send({ id = frame.id, error = { code = -32603, message = "mare cannot answer this request" } })
+			self:send({ id = id, error = { code = -32603, message = "mare cannot answer this request" } })
 			self:fail(cause)
 		end)
 	elseif frame.method then
@@ -157,6 +170,24 @@ function Peer:waiter()
 	return waiter
 end
 
+--- Cancel one in-flight server request; its token is cancelled and no reply will be sent.
+---@param id any
+function Peer:cancel_request(id)
+	local token = self.active_requests[id]
+	if token then
+		self.active_requests[id] = nil
+		token:cancel()
+	end
+end
+
+--- Cancel every in-flight server request.
+function Peer:cancel_all()
+	for id, token in pairs(self.active_requests) do
+		self.active_requests[id] = nil
+		token:cancel()
+	end
+end
+
 --- The first failure wins: later ones are its consequences.
 ---@param cause external_agents.Failure
 function Peer:fail(cause)
@@ -164,6 +195,7 @@ function Peer:fail(cause)
 		return
 	end
 	self.failure = cause
+	self:cancel_all()
 	for waiter in pairs(self.waiting) do
 		waiter:settle({ failure = cause })
 	end
@@ -192,6 +224,7 @@ function Peer:notify(method)
 end
 
 function Peer:close()
+	self:cancel_all()
 	self.reader:abort()
 	self.reaper:abort()
 end

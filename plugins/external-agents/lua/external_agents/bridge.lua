@@ -32,6 +32,9 @@ end
 ---@param cancel mare.Token
 ---@return "allow"|"deny"|"abort", string? user_reason
 function Bridge:approve(run, ask, cancel)
+	if cancel and cancel:is_cancelled() then
+		return "deny", nil
+	end
 	local origin = { label = run.label }
 	if type(run.description) == "string" and run.description ~= "" then
 		origin.task = run.description
@@ -42,6 +45,7 @@ function Bridge:approve(run, ask, cancel)
 		call = {
 			name = tool_name,
 			arguments = arguments,
+			cwd = ask.cwd,
 			origin = origin,
 		},
 		info = {
@@ -54,6 +58,9 @@ function Bridge:approve(run, ask, cancel)
 	local result = self.approvals:request("external_agent", action, function()
 		return { decision = "ask" }
 	end, function(binding)
+		if cancel and cancel:is_cancelled() then
+			return { decision = "deny", reason = "approval cancelled", source = "cancelled" }
+		end
 		local choice, human_approval = mare.ui.approve({
 			approval_binding = binding,
 			approval_arguments = arguments,
@@ -100,7 +107,7 @@ end
 ---@param cancel mare.Token
 ---@return table<string, mare.UiQuestionAnswer>? answers nil when declined, gated or unavailable
 function Bridge:questions(run, items, cancel)
-	if self.approvals:gate("external_agent") then
+	if (cancel and cancel:is_cancelled()) or self.approvals:gate("external_agent") then
 		return nil
 	end
 	local res = mare.ui.questions({

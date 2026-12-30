@@ -30,9 +30,8 @@ end
 ---@param run external_agents.Run
 ---@param activity external_agents.Activity
 ---@param bridge external_agents.Bridge
----@param cancel mare.Token
 ---@return external_agents.Sink
-function M.sink(run, activity, bridge, cancel)
+function M.sink(run, activity, bridge)
 	local seen = {}
 	return {
 		progress = function(kind, text, id, outcome)
@@ -43,10 +42,10 @@ function M.sink(run, activity, bridge, cancel)
 				activity:stream(id, text)
 			end
 		end,
-		approval = function(ask)
+		approval = function(ask, cancel)
 			return bridge:approve(run, ask, cancel)
 		end,
-		question = function(items)
+		question = function(items, cancel)
 			return bridge:questions(run, items, cancel)
 		end,
 		changed = function(path)

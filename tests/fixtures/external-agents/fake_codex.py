@@ -51,6 +51,14 @@ def finish_when_released():
     finish()
 
 
+def resolve_when_triggered():
+    trigger = HOME / "resolve"
+    while not trigger.exists():
+        time.sleep(0.02)
+    for req_id in json.loads(trigger.read_text()):
+        send({"method": "serverRequest/resolved", "params": {"threadId": THREAD, "requestId": req_id}})
+
+
 def main():
     record(argv=sys.argv[1:], env={name: os.environ.get(name) for name in SCENARIO.get("env", [])})
     if "--version" in sys.argv:
@@ -92,6 +100,7 @@ def main():
                 send(event)
                 time.sleep(0.005)
             if SCENARIO.get("hold"):
+                threading.Thread(target=resolve_when_triggered, daemon=True).start()
                 threading.Thread(target=finish_when_released, daemon=True).start()
             else:
                 finish()
