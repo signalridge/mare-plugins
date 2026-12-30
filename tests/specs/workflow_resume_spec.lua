@@ -607,7 +607,9 @@ describe("workflow resume", function()
 		second.jobs[1].handle:wait({ timeout_ms = 5000 })
 		expect.eq(second.prompts, { "pending" })
 		expect.eq(second.specs[1].cwd, root:gsub("/$", "") .. "/sub")
-		expect.match(notices[#notices].msg, "job%-1")
+		local resume_notice = notices[#notices].msg
+		expect.match(resume_notice, "^Resumed fan%-out in the background %(wf%-%x+%)%. Check /workflow status%.$")
+		expect.falsy(resume_notice:find("job_output", 1, true), resume_notice)
 
 		-- cancel picker starts nothing
 		local before_count = #second.jobs

@@ -443,9 +443,17 @@ describe("workflow library", function()
 
 		cmd.run('run echo-job {"v":42}')
 		expect.eq(#p.jobs, 1)
+		local run_notice = notices[#notices].msg
+		expect.match(run_notice, "^Started echo%-job in the background %(wf%-%x+%)%. Check /workflow status%.$")
+		expect.falsy(run_notice:find("job_output", 1, true), run_notice)
 		p.jobs[1].handle:wait({ timeout_ms = 5000 })
 		expect.eq(p.prompts, { "hi" })
 		expect.eq(session.of("workflow/run-start")[1].source, { kind = "saved", name = "echo-job", scope = "user" })
+
+		cmd.run("run missing-wf")
+		local missing_notice = notices[#notices].msg
+		expect.eq(missing_notice, "No saved workflow named missing-wf. Run /workflow list to see available workflows.")
+		expect.falsy(missing_notice:find("Error: workflow run failed:", 1, true), missing_notice)
 	end)
 
 	it("saves a run, strips any existing header, chooses a safe bracket level, and enforces --force", function()

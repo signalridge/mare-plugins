@@ -110,6 +110,24 @@ local function build_phase_preview(run)
 	return mare.ui.Lines(lines)
 end
 
+local function format_started_notice(verb, res, fallback_name)
+	local d = res and res.details
+	if type(d) == "table" and d.background == true and type(d.run_id) == "string" then
+		local label = sanitize(d.name or fallback_name or d.run_id)
+		return ("%s %s in the background (%s). Check /workflow status."):format(verb, label, d.run_id)
+	end
+	return res and res.content and tostring(res.content) or nil
+end
+
+local function format_run_error(content, name)
+	local msg = tostring(content or "workflow run failed")
+	local stripped = (msg:gsub("^Error:%s*workflow run failed:%s*", ""))
+	if stripped:match("^saved workflow .+ not found$") then
+		return ("No saved workflow named %s. Run /workflow list to see available workflows."):format(sanitize(name))
+	end
+	return stripped
+end
+
 local function build_saved_preview(entry)
 	local lines = {
 		mare.ui.Line({ mare.ui.Span(entry.scope .. ":" .. sanitize(entry.name)):hl("MareBold") }),
@@ -289,8 +307,11 @@ function M.new(deps)
 		local res = engine.run({ resume = run_id, run_in_background = true }, origin)
 		if res and res.is_error then
 			notify(tostring(res.content or "workflow resume failed"), "error")
-		elseif res and res.content then
-			notify(tostring(res.content), "info")
+		else
+			local msg = format_started_notice("Resumed", res, run_id)
+			if msg then
+				notify(msg, "info")
+			end
 		end
 	end
 
@@ -410,9 +431,12 @@ function M.new(deps)
 		}
 		local res = engine.run({ name = name, args = parsed_args, run_in_background = true }, origin)
 		if res and res.is_error then
-			notify(tostring(res.content or "workflow run failed"), "error")
-		elseif res and res.content then
-			notify(tostring(res.content), "info")
+			notify(format_run_error(res.content, name), "error")
+		else
+			local msg = format_started_notice("Started", res, name)
+			if msg then
+				notify(msg, "info")
+			end
 		end
 	end
 
