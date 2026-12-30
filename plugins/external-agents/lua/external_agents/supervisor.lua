@@ -144,20 +144,25 @@ function Supervisor:claim_session(live, sid)
 		failure.raise("protocol_error", agent.label .. " returned an invalid session identifier.")
 	end
 	local key = session_key(agent.id, sid)
-	if live.reserved_session_key == key then
-		return
+	if live.reserved_session_key ~= key then
+		local holder = self.active_sessions[key]
+		if holder and holder ~= live then
+			failure.raise(
+				"already_running",
+				("Session %s is already running for %s. Wait for it to finish or stop it first."):format(
+					sid,
+					agent.label
+				)
+			)
+		end
+		self.active_sessions[key] = live
+		live.reserved_session_key = key
 	end
-	local holder = self.active_sessions[key]
-	if holder and holder ~= live then
-		failure.raise(
-			"already_running",
-			("Session %s is already running for %s. Wait for it to finish or stop it first."):format(sid, agent.label)
-		)
-	end
-	self.active_sessions[key] = live
-	live.reserved_session_key = key
 	run.vendor_session = sid
-	records.record_start(self.session, run)
+	if not live.start_recorded then
+		live.start_recorded = true
+		records.record_start(self.session, run)
+	end
 end
 
 --- Start one delegation without waiting for it to finish.
@@ -170,18 +175,9 @@ end
 ---@return external_agents.Job? live
 ---@return external_agents.Failure? err
 function Supervisor:start(run, agent, prompt, activity, cancel, opts)
-	if run.resume_session then
-		local key = session_key(agent.id, run.resume_session)
-		if self.active_sessions[key] then
-			return nil,
-				{
-					code = "external_agent.already_running",
-					message = ("Session %s is already running for %s. Wait for it to finish or stop it first."):format(
-						run.resume_session,
-						agent.label
-					),
-				}
-		end
+	local busy = self:check_resume(agent, run)
+	if busy then
+		return nil, busy
 	end
 	---@type external_agents.Job
 	local live = {

@@ -426,7 +426,8 @@ describe("external-agents (background runs)", function()
 		local job_mod = require("external_agents.job")
 		local live = { closed = mare.task.token(), turn_ended = false, connection = nil }
 		local run = { label = "Codex", status = "starting", started_at_ms = mare.task.now() }
-		local handle = job_mod.handle(run, job_mod.buffer(), true, live)
+		local handle, slot = job_mod.handle(run, job_mod.buffer(), true)
+		slot:attach(live)
 		live.closed:cancel()
 		local ok2, err2 = pcall(handle.write, handle, "late steer")
 		expect.falsy(ok2)

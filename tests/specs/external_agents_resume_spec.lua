@@ -396,6 +396,13 @@ describe("external-agents (continuation)", function()
 		wait_until("codex did not start turn", function()
 			return f.frame_index("codex", "turn/start") ~= nil
 		end)
+		wait_until("continued run missing start record", function()
+			for _, rec in ipairs(f.records()) do
+				if rec.run_id == first.details.run_id and rec.status == "running" then
+					return true
+				end
+			end
+		end)
 
 		local second = f.call("delegate_codex", { prompt = "double resume", session = "thread-1" })
 		expect.truthy(second.is_error)

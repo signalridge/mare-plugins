@@ -114,6 +114,7 @@
 ---@field stop_immediate? boolean
 ---@field turn_ended? boolean
 ---@field reserved_session_key? string
+---@field start_recorded? boolean
 ---@field on_activity? fun(line: string)
 ---@field on_finish? fun(run: external_agents.Run)
 ---@field stop fun(self: external_agents.Job, code: "permissions_changed"|"cancelled", opts?: {grace_ms?: integer, immediate?: boolean})
