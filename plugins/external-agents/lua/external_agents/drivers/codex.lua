@@ -357,6 +357,34 @@ end
 ---@param run external_agents.Run
 function Connection:start_thread(run)
 	local sandbox, _, approval_policy = level.codex(run)
+	if run.resume_session then
+		local result, err = self.peer:request("thread/resume", {
+			threadId = run.resume_session,
+			cwd = run.cwd,
+			model = run.model,
+			approvalPolicy = approval_policy,
+			approvalsReviewer = "user",
+			sandbox = sandbox,
+		})
+		if err then
+			failure.raise(
+				"misconfigured",
+				("%s could not resume session %s (error %s)."):format(
+					self.label,
+					run.resume_session,
+					tostring(err.code)
+				)
+			)
+		end
+		---@cast result -?
+		local returned_id = text_field(result.thread.id, "thread id")
+		if returned_id ~= run.resume_session then
+			failure.raise("process_failed", self.label .. " resumed a different session than requested.")
+		end
+		self.thread_id = returned_id
+		run.vendor_session = returned_id
+		return
+	end
 	local result, err = self.peer:request("thread/start", {
 		cwd = run.cwd,
 		model = run.model,

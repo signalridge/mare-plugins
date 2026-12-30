@@ -107,6 +107,8 @@ def main():
             init_result = {"protocolVersion": SCENARIO.get("protocol_version", 1)}
             if "agent_info" in SCENARIO:
                 init_result["agentInfo"] = SCENARIO["agent_info"]
+            if "capabilities" in SCENARIO:
+                init_result["agentCapabilities"] = SCENARIO["capabilities"]
             send({"id": req_id, "result": init_result})
 
         elif method == "session/new":
@@ -114,6 +116,17 @@ def main():
                 send({"id": req_id, "error": SCENARIO["new_error"]})
                 continue
             res = {"sessionId": SESSION}
+            if "modes" in SCENARIO:
+                res["modes"] = SCENARIO["modes"]
+            send({"id": req_id, "result": res})
+
+        elif method == "session/load":
+            if "load_error" in SCENARIO:
+                send({"id": req_id, "error": SCENARIO["load_error"]})
+                continue
+            res = {}
+            if "load_session_id" in SCENARIO:
+                res["sessionId"] = SCENARIO["load_session_id"]
             if "modes" in SCENARIO:
                 res["modes"] = SCENARIO["modes"]
             send({"id": req_id, "result": res})

@@ -18,7 +18,7 @@ Reference for the 25 plugins in `mare-plugins`: manifest metadata, slash command
   - `plan-mode` follows optional `usage` (omits the context-usage label in the review dialog when absent), `workflows` (reads the active registered workflow tool name for the plan-mode gate), and `options` (fallback lookup for `plugins.workflow.tool_name` when `workflows` is absent).
   - `codemode` follows optional `context` and `commands`.
   - `terminals` follows optional `jobs` (required for `run_in_background = true`).
-  - `external-agents` follows optional `commands`.
+  - `external-agents` follows optional `commands` and `jobs` (required for `background = true`).
   - `mermaid` follows optional `commands`.
   - `workflow` follows optional `session`, `context`, `jobs`, `commands`, `ui`, `plan_mode`, and `agent` (the notice about runs a crash left open).
   - `team` follows optional `session`, `context`, `ui`, and `commands`.
@@ -410,11 +410,11 @@ Delegates a self-contained task to a coding agent CLI installed on this machine 
 - **Category**: `tools` (`recommended.cmd = { "codex", "claude", "gemini" }`)
 - **Injects**: `tools`, `session`, `approvals`
 - **Tools**:
-  - `delegate_<id>` (`delegate_codex`, `delegate_claude`, `delegate_gemini` by default), one per configured agent whose command is installed: required `prompt`; optional `description`, `cwd` (inside the workspace), `model`. Unconfined, so mare asks before each call. The card streams the agent's activity while it runs. Vendor approval requests go through `approvals` category `external_agent` as single-use decisions; questions use `ui.questions`, declining secret ones.
+  - `delegate_<id>` (`delegate_codex`, `delegate_claude`, `delegate_gemini` by default), one per configured agent whose command is installed: required `prompt`; optional `description`, `cwd` (inside the workspace), `model`, `background` (runs via optional `jobs` with kind `external`, `job_output` progress, and `job_write` steer for Codex/Claude Code), `session` (continues an earlier run of the same agent in the same mare session by vendor session id or `run_id`, using current permissions and failing closed on mismatch or active duplicate). Unconfined, so mare asks before each call. The card streams the agent's activity while it runs. Vendor approval requests go through `approvals` category `external_agent` as single-use decisions; questions use `ui.questions`, declining secret ones.
 - **Command**: `/external-agents` lists the configured agents and whether each one is ready.
 - **Options**:
   - `agents` (`map`, default `{}`): agents by id. `codex`, `claude`, and `gemini` adjust the built-in presets; any other id needs `driver` (`"codex"`, `"claude-code"`, or `"acp"`) and `command`. Other fields: `args` (ACP only), `modes` (`{ read_only?, auto?, full_access? }`, ACP only), `label`, `description`, `model`, `env`, `env_include`, `enabled`, `native_settings`.
-- **Error codes**: `external_agent.not_installed`, `.auth_required`, `.misconfigured`, `.unsupported`, `.process_failed`, `.protocol_error`, `.permissions_changed`, `.cancelled`; `invalid_arguments` for a refused `cwd`.
+- **Error codes**: `external_agent.not_installed`, `.auth_required`, `.misconfigured`, `.unsupported`, `.already_running`, `.process_failed`, `.protocol_error`, `.permissions_changed`, `.cancelled`; `invalid_arguments` for a refused `cwd` or `session`.
 - **Requirements**: Codex CLI `0.181.0` or later, Claude Code CLI `2.1.314` or later, Gemini CLI `0.30.0` or later, or an ACP v1 agent.
 
 ### `hooks`

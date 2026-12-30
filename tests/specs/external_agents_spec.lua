@@ -14,6 +14,7 @@ local MODULES = {
 	"external_agents.jsonl",
 	"external_agents.level",
 	"external_agents.config",
+	"external_agents.records",
 	"external_agents.run",
 	"external_agents.status",
 	"external_agents.supervisor",

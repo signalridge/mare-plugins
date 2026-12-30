@@ -4,7 +4,7 @@ local COMMAND_CELLS = 160
 local M = {}
 
 ---@param agent external_agents.Agent
----@param opts {cwd: string, description?: string, model?: string, owner_session: string, confinement: external_agents.Confinement}
+---@param opts {cwd: string, description?: string, model?: string, owner_session: string, resume_session?: string, confinement: external_agents.Confinement}
 ---@return external_agents.Run
 function M.new(agent, opts)
 	local run = {
@@ -14,6 +14,7 @@ function M.new(agent, opts)
 		driver = agent.driver,
 		status = "starting",
 		owner_session = opts.owner_session,
+		resume_session = opts.resume_session,
 		cwd = opts.cwd,
 		description = opts.description,
 		model = opts.model or agent.model,

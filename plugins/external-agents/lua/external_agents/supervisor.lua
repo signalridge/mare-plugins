@@ -4,6 +4,7 @@
 local bridge = require("external_agents.bridge")
 local failure = require("external_agents.failure")
 local level = require("external_agents.level")
+local records = require("external_agents.records")
 local runs = require("external_agents.run")
 
 local PROBE_TIMEOUT_MS = 10000
@@ -13,8 +14,10 @@ local STDERR_TAIL_BYTES = 4096
 ---@class external_agents.Supervisor
 ---@field drivers table<string, external_agents.Driver>
 ---@field bridge external_agents.Bridge
+---@field session mare.SessionService?
 ---@field requests mare.Sender
 ---@field live table<external_agents.Job, true> every job that has not ended
+---@field active_sessions table<string, external_agents.Job> live runs keyed by `agent\0vendor_session`
 ---@field versions table<string, string?> CLI version by id of the agents whose last check passed
 ---@field probed table<string, true> ids whose last check passed (even without a reported version)
 ---@field closing? boolean
@@ -22,6 +25,10 @@ local Supervisor = {}
 Supervisor.__index = Supervisor
 
 local M = {}
+
+local function session_key(agent_id, vendor_session)
+	return agent_id .. "\0" .. vendor_session
+end
 
 local function stop_failure(label, code)
 	if code == "permissions_changed" then
@@ -46,10 +53,16 @@ end
 ---@return external_agents.Supervisor
 function M.new(ctx, drivers)
 	local tx, rx = mare.task.channel()
-	local self = setmetatable(
-		{ drivers = drivers, bridge = bridge.new(ctx.approvals), requests = tx, live = {}, versions = {}, probed = {} },
-		Supervisor
-	)
+	local self = setmetatable({
+		drivers = drivers,
+		bridge = bridge.new(ctx.approvals),
+		session = ctx.session,
+		requests = tx,
+		live = {},
+		active_sessions = {},
+		versions = {},
+		probed = {},
+	}, Supervisor)
 	-- Not owned by the plugin: on unload the workers still have to stop their processes. The effect
 	-- below waits for them and then ends this loop.
 	mare.task.spawn(function()
@@ -105,8 +118,23 @@ end
 ---@param activity external_agents.Activity
 ---@param cancel mare.Token
 ---@param opts? {on_activity?: fun(line: string), on_finish?: fun(run: external_agents.Run)}
----@return external_agents.Job
+---@return external_agents.Job? live
+---@return external_agents.Failure? err
 function Supervisor:start(run, agent, prompt, activity, cancel, opts)
+	if run.resume_session then
+		local key = session_key(agent.id, run.resume_session)
+		if self.active_sessions[key] then
+			return nil,
+				{
+					code = "external_agent.already_running",
+					message = ("Session %s is already running for %s. Wait for it to finish or stop it first."):format(
+						run.resume_session,
+						agent.label
+					),
+				}
+		end
+	end
+	---@type external_agents.Job
 	local live = {
 		run = run,
 		agent = agent,
@@ -114,15 +142,15 @@ function Supervisor:start(run, agent, prompt, activity, cancel, opts)
 		prompt = prompt,
 		activity = activity,
 		cancel = cancel,
-		on_activity = opts and opts.on_activity,
-		on_finish = opts and opts.on_finish,
+		on_activity = opts and opts.on_activity or nil,
+		on_finish = opts and opts.on_finish or nil,
+		procs = {},
+		stopping = mare.task.token(),
+		closed = mare.task.token(),
+		stop = function() end,
 	}
 	if self.closing then
-		live.procs = {}
-		live.stopping = mare.task.token()
-		live.closed = mare.task.token()
 		live.turn_ended = true
-		function live:stop() end
 		live.failure = stop_failure(agent.label, "cancelled")
 		runs.finish(run, live.failure)
 		if live.on_finish then
@@ -130,6 +158,11 @@ function Supervisor:start(run, agent, prompt, activity, cancel, opts)
 		end
 		live.closed:cancel()
 		return live
+	end
+	if run.resume_session then
+		local key = session_key(agent.id, run.resume_session)
+		self.active_sessions[key] = live
+		live.reserved_session_key = key
 	end
 	self:enqueue(live)
 	return live
@@ -142,7 +175,12 @@ end
 ---@param activity external_agents.Activity
 ---@param cancel mare.Token
 function Supervisor:delegate(run, agent, prompt, activity, cancel)
-	local live = self:start(run, agent, prompt, activity, cancel)
+	local live, err = self:start(run, agent, prompt, activity, cancel)
+	if err then
+		runs.finish(run, err)
+		return
+	end
+	---@cast live -?
 	live.closed:wait()
 end
 
@@ -236,8 +274,15 @@ function Supervisor:work(live)
 		self.probed[agent.id] = nil
 	end
 	live.failure = stop_code and stop_failure(agent.label, stop_code) or cause
+	if live.reserved_session_key and self.active_sessions[live.reserved_session_key] == live then
+		self.active_sessions[live.reserved_session_key] = nil
+		live.reserved_session_key = nil
+	end
 	if live.run then
 		runs.finish(live.run, live.failure)
+		if live.run.vendor_session and records.is_valid_session_id(live.run.vendor_session) then
+			records.record_end(self.session, live.run)
+		end
 		if live.on_finish then
 			local ok, err = pcall(live.on_finish, live.run)
 			if not ok then
@@ -289,6 +334,25 @@ function Supervisor:converse(live)
 	end
 	live.connection = driver.open(agent, spawn)
 	live.connection:start_thread(run)
+	if run.vendor_session then
+		if not records.is_valid_session_id(run.vendor_session) then
+			failure.raise("protocol_error", agent.label .. " returned an invalid session identifier.")
+		end
+		local key = session_key(agent.id, run.vendor_session)
+		local holder = self.active_sessions[key]
+		if holder and holder ~= live then
+			failure.raise(
+				"already_running",
+				("Session %s is already running for %s. Wait for it to finish or stop it first."):format(
+					run.vendor_session,
+					agent.label
+				)
+			)
+		end
+		self.active_sessions[key] = live
+		live.reserved_session_key = key
+		records.record_start(self.session, run)
+	end
 	run.status = "running"
 	live.connection:turn(run, live.prompt, runs.sink(run, live.activity, self.bridge, live.on_activity))
 end

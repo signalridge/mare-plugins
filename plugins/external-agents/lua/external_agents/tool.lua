@@ -2,6 +2,7 @@
 local activity = require("external_agents.activity")
 local jobs = require("external_agents.job")
 local level = require("external_agents.level")
+local records = require("external_agents.records")
 local runs = require("external_agents.run")
 
 local PREVIEW_LINES = 8
@@ -34,6 +35,12 @@ local function parameters(label)
 			background = {
 				type = "boolean",
 				description = "Run in the background and get a completion notice; read progress with job_output.",
+			},
+			session = {
+				type = "string",
+				description = ("Continue an earlier %s run: pass the session or run id from its result instead of starting fresh."):format(
+					label
+				),
 			},
 		},
 		required = { "prompt" },
@@ -94,14 +101,19 @@ local function start_background(jobs_svc, agent, supervisor, run, prompt, feed, 
 	local buf = jobs.buffer()
 	local can_steer = supervisor:can_steer(agent)
 	local cancel = mare.task.token()
-	local live = supervisor:start(run, agent, prompt, feed, cancel, {
+	local live, start_err = supervisor:start(run, agent, prompt, feed, cancel, {
 		on_activity = function(chunk)
 			buf:append(chunk)
 		end,
 		on_finish = function(finished_run)
-			buf:finish(runs.result(finished_run).content)
+			local content = runs.result(finished_run).content
+			buf:finish(type(content) == "string" and content or "")
 		end,
 	})
+	if start_err then
+		return { content = start_err.message, is_error = true, error_code = start_err.code }
+	end
+	---@cast live -?
 	local handle = jobs.handle(live, run, buf, can_steer)
 	local label = run.description and run.description ~= "" and ("%s: %s"):format(agent.label, run.description)
 		or agent.label
@@ -178,11 +190,21 @@ function M.register(ctx, agent, supervisor, jobs_of)
 					}
 				end
 			end
+			local owner_session = ctx.session:info().session_id
+			local resume_session
+			if args.session ~= nil then
+				local resolved, _, rerr = records.resolve(ctx.session, agent, owner_session, args.session)
+				if not resolved then
+					return { content = rerr, is_error = true, error_code = "invalid_arguments" }
+				end
+				resume_session = resolved.vendor_session
+			end
 			local run = runs.new(agent, {
 				cwd = cwd,
 				description = args.description,
 				model = args.model,
-				owner_session = ctx.session:info().session_id,
+				owner_session = owner_session,
+				resume_session = resume_session,
 				confinement = confinement,
 			})
 			local feed = activity.new()

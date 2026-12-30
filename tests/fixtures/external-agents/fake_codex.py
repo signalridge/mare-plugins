@@ -82,7 +82,13 @@ def main():
                 continue
             if SCENARIO.get("exit_on_thread"):
                 return 7
-            reply = {"thread": {"id": THREAD}}
+            reply = {"thread": {"id": SCENARIO.get("thread_id", THREAD)}}
+        elif method == "thread/resume":
+            if "resume_error" in SCENARIO:
+                send({"id": frame["id"], "error": SCENARIO["resume_error"]})
+                continue
+            resumed = SCENARIO.get("resume_thread_id", (frame.get("params") or {}).get("threadId", THREAD))
+            reply = {"thread": {"id": resumed}}
         elif method == "turn/start":
             if SCENARIO.get("grandchild"):
                 record(grandchild=subprocess.Popen(["sleep", "300"]).pid)

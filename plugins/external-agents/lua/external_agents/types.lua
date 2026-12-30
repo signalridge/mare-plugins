@@ -44,6 +44,7 @@
 ---@field driver "codex"|"claude-code"|"acp"
 ---@field status "starting"|"running"|"completed"|"failed"|"cancelled"
 ---@field owner_session string id of the session that started the run
+---@field resume_session? string vendor session id to resume for this run
 ---@field cwd string canonical
 ---@field description? string
 ---@field model? string
@@ -111,6 +112,7 @@
 ---@field stop_grace_ms? integer
 ---@field stop_immediate? boolean
 ---@field turn_ended? boolean
+---@field reserved_session_key? string
 ---@field on_activity? fun(line: string)
 ---@field on_finish? fun(run: external_agents.Run)
 ---@field stop fun(self: external_agents.Job, code: "permissions_changed"|"cancelled", opts?: {grace_ms?: integer, immediate?: boolean})

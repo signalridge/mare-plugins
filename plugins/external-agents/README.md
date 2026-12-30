@@ -100,6 +100,23 @@ Extra workspace directories beyond `cwd` are passed to Claude Code with `--add-d
 
 The official Claude Agent SDK documentation states: "To load CLAUDE.md project instructions, include `"project"` in `settingSources`." Excluding `project` and `local` therefore skips project-level `CLAUDE.md`, nested `.claude/rules/*.md` (fixed in Claude Code `2.1.211`), and `CLAUDE.local.md`. **Not verified with a live `claude` run here** (specs use a scripted fake CLI).
 
+## Background runs and continuation
+
+Pass `background = true` to run a delegation in the background through mare's `jobs` service (job kind `external`, visible in `/jobs`, the jobs widget, and `/agents`). You receive a completion notice when it ends, with the final answer block written last so it stays in `job_output` and in the notice (including when the run fails or is stopped after producing a partial answer).
+
+- Read progress with `job_output`; retained activity text is bounded to 64 KiB (oldest lines are dropped with a count while the final result is kept intact).
+- Steer a live Codex (`turn/steer`) or Claude Code (`stream-json` user message) run with `job_write`. ACP agents cannot be steered and omit the `job_write` hint from the start message. `job_write` refuses steers before the turn exists, after the run ends, or after the session sandbox policy changes.
+- Narrowing permissions, turning the network off, switching sessions, reloading/unloading the plugin, quitting mare, or calling `job_kill` stops the run and reaps its entire process tree.
+- Requires the `jobs` service; if `jobs` is unavailable, `background = true` fails with `external_agent.unsupported`.
+
+Pass `session = "<vendor session id or run id>"` to continue an earlier run of the same agent in the same mare session (the result trailer prints both ids, so `run_id` still works after compaction):
+
+- Session records (`external-agents/run`) store metadata only (`run_id`, `agent`, `owner_session`, `vendor_session`, `cwd`, `description`, `status`, timestamps) — never prompts or answers. Older sessions without records continue to work normally.
+- A resumed run always uses the **current** permission mode, sandbox mapping, and working directory check, never the first run's.
+- Only the owning mare session can continue a run: a fork (which gets a new session id), another mare session, another agent's run, or an invalid/option-like session id is refused before any vendor process starts. When lookup fails, the error lists the last 3 resumable runs for that agent in this session.
+- Drivers resume via Codex `thread/resume`, Claude Code `--resume <id>`, or ACP `session/load` (only when `agentCapabilities.loadSession` is advertised; otherwise `external_agent.unsupported`). If the vendor answers with a different session id, the run fails closed before sending the prompt.
+- A vendor session that is already active cannot be continued a second time (`external_agent.already_running`).
+
 ## Limits
 
 - mare's built-in credential deny-read list, including mare's own `auth.json`, is not exposed to plugins and is not passed on to Codex, Claude Code, or ACP agents. For Claude Code, policy `deny_read` entries are forwarded both to `sandbox.filesystem.denyRead` (commands) and as `Read(//...)` / `Read(//.../**)` deny rules (best effort). For ACP agents, policy `deny_read` is checked only on paths the agent exposes in `session/request_permission` (`locations`, diff `content`, and `rawInput` path fields); mare does **not** confine ACP agents with an OS sandbox, so reads performed without asking permission, shell commands whose command string touches denied paths, and tools that omit paths are **not** blocked by mare.
@@ -109,4 +126,3 @@ The official Claude Agent SDK documentation states: "To load CLAUDE.md project i
 - Under `auto`, Codex keeps `.git`, `.agents` and `.codex` read-only but not `.mare`. A change Codex reports there shows up in the result's list of changed files. Claude Code's `auto` mapping explicitly adds `.git`, `.mare`, `.agents`, and `.claude` to `denyWrite`.
 - Codex loads its own user configuration, MCP servers included. Claude Code loads your `user` setting source (excluding `project` and `local`) unless `native_settings = true`.
 - Tokens are billed to your vendor account and are not part of mare's `/usage`.
-- One turn per delegation: there is no way yet to continue a session or run it in the background.

@@ -96,6 +96,10 @@ local function build_args(agent, run)
 		args[#args + 1] = "--model"
 		args[#args + 1] = run.model
 	end
+	if run.resume_session then
+		args[#args + 1] = "--resume"
+		args[#args + 1] = run.resume_session
+	end
 	return args
 end
 
@@ -413,6 +417,9 @@ function Connection:receive(frame)
 
 	local sid = requests.trimmed(frame.session_id)
 	if sid then
+		if self.run and self.run.resume_session and sid ~= self.run.resume_session then
+			failure.raise("process_failed", self.label .. " resumed a different session than requested.")
+		end
 		if not self.session_id then
 			self.session_id = sid
 			if self.run then
@@ -557,6 +564,15 @@ function Connection:start_thread(run)
 			self.label .. " refused the stream-json handshake. Update the Claude Code CLI, then try again."
 		)
 	end
+	if run.resume_session then
+		local init_sid = requests.is_object(resp.response) and requests.trimmed(resp.response.session_id)
+			or requests.trimmed(resp.session_id)
+		if init_sid and init_sid ~= run.resume_session then
+			failure.raise("process_failed", self.label .. " resumed a different session than requested.")
+		end
+		self.session_id = run.resume_session
+		run.vendor_session = run.resume_session
+	end
 end
 
 ---@return string?
@@ -576,6 +592,9 @@ end
 function Connection:turn(run, prompt, sink)
 	self.run = run
 	self.sink = sink
+	if self.failure then
+		error(self.failure, 0)
+	end
 	self.completion = self:waiter()
 	self:send({
 		type = "user",
