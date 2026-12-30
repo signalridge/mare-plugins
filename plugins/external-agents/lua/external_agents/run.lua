@@ -4,7 +4,7 @@ local COMMAND_CELLS = 160
 local M = {}
 
 ---@param agent external_agents.Agent
----@param opts {cwd: string, model?: string, owner_session: string, confinement: external_agents.Confinement}
+---@param opts {cwd: string, description?: string, model?: string, owner_session: string, confinement: external_agents.Confinement}
 ---@return external_agents.Run
 function M.new(agent, opts)
 	local run = {
@@ -15,6 +15,7 @@ function M.new(agent, opts)
 		status = "starting",
 		owner_session = opts.owner_session,
 		cwd = opts.cwd,
+		description = opts.description,
 		model = opts.model or agent.model,
 		changed = mare.json.array(),
 		started_at_ms = mare.task.now(),
@@ -25,11 +26,13 @@ function M.new(agent, opts)
 	return run
 end
 
---- What a driver reports while its turn runs.
+--- What a driver reports and asks while its turn runs.
 ---@param run external_agents.Run
 ---@param activity external_agents.Activity
+---@param bridge external_agents.Bridge
+---@param cancel mare.Token
 ---@return external_agents.Sink
-function M.sink(run, activity)
+function M.sink(run, activity, bridge, cancel)
 	local seen = {}
 	return {
 		progress = function(kind, text, id, outcome)
@@ -39,6 +42,12 @@ function M.sink(run, activity)
 			else
 				activity:stream(id, text)
 			end
+		end,
+		approval = function(ask)
+			return bridge:approve(run, ask, cancel)
+		end,
+		question = function(items)
+			return bridge:questions(run, items, cancel)
 		end,
 		changed = function(path)
 			local prefix = run.cwd .. "/"

@@ -79,14 +79,32 @@ end
 ---@param frame table
 function Peer:receive(frame)
 	if frame.method and frame.id ~= nil then
-		local ok, result = pcall(self.handlers.request, frame.method, frame.params or {})
-		if ok then
-			self:send({ id = frame.id, result = result })
-			return
-		end
-		local cause = failure.from(result, self.label)
-		self:send({ id = frame.id, error = { code = -32603, message = "mare cannot answer this request" } })
-		self:fail(cause)
+		-- Run server requests off the reader fiber so a blocking UI dialog or a follow-up request
+		-- (such as `turn/steer` after a deny reply) never stalls reading from the vendor process.
+		mare.task.spawn(function()
+			if self.failure then
+				self:send({ id = frame.id, error = { code = -32000, message = "turn is no longer active" } })
+				return
+			end
+			local ok, result, rpc_err, after = pcall(self.handlers.request, frame.method, frame.params or {})
+			if ok then
+				if self.failure then
+					return
+				end
+				if rpc_err then
+					self:send({ id = frame.id, error = rpc_err })
+				else
+					self:send({ id = frame.id, result = result })
+				end
+				if after then
+					after()
+				end
+				return
+			end
+			local cause = failure.from(result, self.label)
+			self:send({ id = frame.id, error = { code = -32603, message = "mare cannot answer this request" } })
+			self:fail(cause)
+		end)
 	elseif frame.method then
 		self.handlers.notification(frame.method, frame.params or {})
 	else

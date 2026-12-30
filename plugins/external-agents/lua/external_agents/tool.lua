@@ -106,6 +106,7 @@ function M.register(ctx, agent, supervisor)
 			end
 			local run = runs.new(agent, {
 				cwd = cwd,
+				description = args.description,
 				model = args.model,
 				owner_session = ctx.session:info().session_id,
 				confinement = confinement,

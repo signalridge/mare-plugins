@@ -1,6 +1,6 @@
 # external-agents
 
-Lets the model hand a self-contained task to another coding agent installed on your machine. This release supports Codex: `delegate_codex` starts the Codex CLI, runs one unattended turn in your workspace, and returns its final answer.
+Lets the model hand a self-contained task to another coding agent installed on your machine. This release supports Codex: `delegate_codex` starts the Codex CLI, runs one turn in your workspace with approvals and questions bridged into mare, and returns its final answer.
 
 ```
 delegate_codex{ prompt = "...", description = "fix flaky test" }
@@ -57,7 +57,9 @@ A delegation runs outside mare's sandbox, under Codex's own. mare asks before ea
 | `auto` | writes to the same roots as mare; network only when mare's is fully open |
 | `full-access` | none |
 
-- Codex never gets more: a command its sandbox blocks fails, and any approval it requests is declined.
+- Under `read-only` and `auto`, Codex uses `on-request`: its approval requests go through mare's `external_agent` approval category as single-use decisions (`allow`, `deny`, or `abort`; never session or rule amendments). A deny reason is sent back to Codex via `turn/steer`. Opaque or unsupported shapes, closed or timed-out prompts, and requests under approval policy `never` fail closed as denials.
+- Non-secret Codex questions go through mare's question dialog; secret questions and questions under approval policy `never` or without a UI are declined.
+- Under `full-access`, Codex uses `never`.
 - The working directory must be inside the workspace, and writable under `auto`.
 - Narrowing the mode, or turning the network off, stops a running delegation. Widening it does not change a running one.
 - Cancelling the call, switching sessions or unloading the plugin stops the Codex process and everything it started.
@@ -68,4 +70,4 @@ A delegation runs outside mare's sandbox, under Codex's own. mare asks before ea
 - Under `auto`, Codex keeps `.git`, `.agents` and `.codex` read-only but not `.mare`. A change Codex reports there shows up in the result's list of changed files.
 - Codex loads its own user configuration, MCP servers included.
 - Tokens are billed to your Codex account and are not part of mare's `/usage`.
-- One turn per delegation: there is no way yet to answer Codex, continue a session or run it in the background.
+- One turn per delegation: there is no way yet to continue a session or run it in the background.

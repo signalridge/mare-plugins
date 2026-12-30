@@ -1,6 +1,7 @@
 -- Owns every vendor process. The plugin's own fiber runs outside a tool call, so what it spawns is
 -- not confined by mare's sandbox; code in a tool's `execute` is, and a CLI started from there could
 -- not write its own state. `execute` therefore only sends requests here.
+local bridge = require("external_agents.bridge")
 local failure = require("external_agents.failure")
 local level = require("external_agents.level")
 local runs = require("external_agents.run")
@@ -11,6 +12,7 @@ local STDERR_TAIL_BYTES = 4096
 
 ---@class external_agents.Supervisor
 ---@field drivers table<string, external_agents.Driver>
+---@field bridge external_agents.Bridge
 ---@field requests mare.Sender
 ---@field live table<external_agents.Job, true> every job that has not ended
 ---@field versions table<string, string> CLI version by id of the agents whose last check passed
@@ -43,7 +45,10 @@ end
 ---@return external_agents.Supervisor
 function M.new(ctx, drivers)
 	local tx, rx = mare.task.channel()
-	local self = setmetatable({ drivers = drivers, requests = tx, live = {}, versions = {} }, Supervisor)
+	local self = setmetatable(
+		{ drivers = drivers, bridge = bridge.new(ctx.approvals), requests = tx, live = {}, versions = {} },
+		Supervisor
+	)
 	-- Not owned by the plugin: on unload the workers still have to stop their processes. The effect
 	-- below waits for them and then ends this loop.
 	mare.task.spawn(function()
@@ -208,7 +213,7 @@ function Supervisor:converse(live)
 	live.connection = driver.open(agent, spawn)
 	live.connection:start_thread(run)
 	run.status = "running"
-	live.connection:turn(run, live.prompt, runs.sink(run, live.activity))
+	live.connection:turn(run, live.prompt, runs.sink(run, live.activity, self.bridge, live.stopping))
 end
 
 ---@return mare.Process

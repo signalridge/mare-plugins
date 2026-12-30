@@ -81,6 +81,8 @@ def main():
             for early in SCENARIO.get("early", []):
                 send(early)
             reply = {"turn": {"id": TURN, "status": "inProgress"}}
+        elif method == "turn/steer":
+            reply = {"turnId": TURN}
         elif method == "turn/interrupt" and SCENARIO.get("ignore_interrupt"):
             continue
         if "id" in frame and method:
@@ -94,6 +96,8 @@ def main():
             else:
                 finish()
         elif method == "turn/interrupt":
+            send(ended("interrupted"))
+        elif not method and (frame.get("result") or {}).get("decision") == "cancel":
             send(ended("interrupted"))
     if SCENARIO.get("ignore_eof"):
         signal.pause()

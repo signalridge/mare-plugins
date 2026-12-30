@@ -1,13 +1,22 @@
--- Codex through `codex app-server --stdio`: one connection, one thread, one unattended turn.
+-- Codex through `codex app-server --stdio`: one connection, one thread, one turn with bridged
+-- single-use approvals and user-input questions.
 local failure = require("external_agents.failure")
 local jsonl = require("external_agents.jsonl")
 local level = require("external_agents.level")
+local requests = require("external_agents.drivers.codex_requests")
 
 -- The first release line whose app-server knows `disableImplicitProjectTrust`. An older one ignores
 -- the field without an error and records the project as trusted in the user's Codex config.
 local MIN_VERSION = { 0, 181, 0 }
 local TRUST_REFUSAL = "would implicitly trust the project"
 local TERMINAL_STATUS = { completed = true, interrupted = true, failed = true }
+local STEER_TIMEOUT_MS = 5000
+local LEGACY_METHODS = { execCommandApproval = true, applyPatchApproval = true }
+local V2_APPROVAL_METHODS = {
+	["item/commandExecution/requestApproval"] = true,
+	["item/fileChange/requestApproval"] = true,
+	["item/permissions/requestApproval"] = true,
+}
 
 ---@class external_agents.CodexConnection: external_agents.Connection
 ---@field label string
@@ -16,8 +25,10 @@ local TERMINAL_STATUS = { completed = true, interrupted = true, failed = true }
 ---@field turn_id? string
 ---@field pending_turn? string
 ---@field early {method: string, params: table}[]
+---@field items table<string, table>
 ---@field answers table<string, string> latest text by phase
 ---@field completion? external_agents.Waiter
+---@field turn_ready? mare.Token
 ---@field sink external_agents.Sink
 local Connection = {}
 Connection.__index = Connection
@@ -32,40 +43,6 @@ local function text_field(value, what)
 	return value
 end
 
--- Nobody answers a delegation, so an approval is refused with the strongest refusal Codex offers.
-local function refusal(params)
-	local available = params.availableDecisions
-	if available == nil then
-		return "decline"
-	end
-	for _, wanted in ipairs({ "cancel", "decline" }) do
-		for _, decision in ipairs(available) do
-			if decision == wanted then
-				return wanted
-			end
-		end
-	end
-	error("no unattended decision offered", 0)
-end
-
-local UNATTENDED = {
-	["item/commandExecution/requestApproval"] = function(params)
-		return { decision = refusal(params) }
-	end,
-	["item/fileChange/requestApproval"] = function(params)
-		return { decision = refusal(params) }
-	end,
-	["item/permissions/requestApproval"] = function()
-		return { permissions = {}, scope = "turn" }
-	end,
-	["item/tool/requestUserInput"] = function()
-		return { answers = {} }
-	end,
-	["mcpServer/elicitation/request"] = function()
-		return { action = "decline", content = mare.json.null, _meta = mare.json.null }
-	end,
-}
-
 --- A connected app-server that has completed the handshake.
 ---@param agent external_agents.Agent
 ---@param spawn fun(args: string[]): mare.Process
@@ -74,7 +51,7 @@ local function connect(agent, spawn)
 	local label = agent.label
 	local proc = spawn({ "app-server", "--stdio" })
 	---@type external_agents.CodexConnection
-	local self = setmetatable({ label = label, early = {}, answers = {} }, Connection)
+	local self = setmetatable({ label = label, early = {}, items = {}, answers = {} }, Connection)
 	self.peer = jsonl.open(proc, label, {
 		request = function(method, params)
 			return self:answer_request(method, params)
@@ -98,6 +75,9 @@ local function connect(agent, spawn)
 end
 
 function Connection:close()
+	if self.turn_ready then
+		self.turn_ready:cancel()
+	end
 	self.peer:close()
 end
 
@@ -116,22 +96,144 @@ function Connection:commit_turn(turn_id)
 	for _, early in ipairs(self.early) do
 		self:observe(early.method, early.params)
 	end
+	if self.turn_ready then
+		self.turn_ready:cancel()
+	end
+end
+
+function Connection:steer_denial(summary, reason)
+	if not reason or reason == "" or not self.thread_id or not self.turn_id or self.peer.failure then
+		return
+	end
+	local text = ("User denied approval for %s. Reason: %s"):format(summary, reason)
+	mare.task.timeout(STEER_TIMEOUT_MS, function()
+		pcall(self.peer.request, self.peer, "turn/steer", {
+			threadId = self.thread_id,
+			expectedTurnId = self.turn_id,
+			input = { { type = "text", text = text, text_elements = mare.json.array() } },
+		})
+	end)
 end
 
 function Connection:answer_request(method, params)
-	local answer = UNATTENDED[method]
-	if not answer or not self.completion or params.threadId ~= self.thread_id then
+	if not self.completion then
 		error("unsupported server request " .. method, 0)
 	end
-	if params.turnId ~= nil or method ~= "mcpServer/elicitation/request" then
+	local is_legacy = LEGACY_METHODS[method] == true
+	if is_legacy then
+		if params.conversationId ~= self.thread_id then
+			error("server request for another thread", 0)
+		end
+	elseif method == "mcpServer/elicitation/request" then
+		if params.threadId ~= self.thread_id then
+			error("unsupported server request " .. method, 0)
+		end
+		if params.turnId ~= nil then
+			local turn_id = text_field(params.turnId, "turn id")
+			if not self.turn_id then
+				self:provisional(turn_id)
+			elseif turn_id ~= self.turn_id then
+				error("server request for another turn", 0)
+			end
+		end
+		return { action = "decline", content = mare.json.null, _meta = mare.json.null }
+	elseif V2_APPROVAL_METHODS[method] or method == "item/tool/requestUserInput" then
+		if params.threadId ~= self.thread_id then
+			error("unsupported server request " .. method, 0)
+		end
 		local turn_id = text_field(params.turnId, "turn id")
 		if not self.turn_id then
 			self:provisional(turn_id)
 		elseif turn_id ~= self.turn_id then
 			error("server request for another turn", 0)
 		end
+	else
+		error("unsupported server request " .. method, 0)
 	end
-	return answer(params)
+
+	-- Wait until `commit_turn` has replayed early notifications (such as `item/started` for a
+	-- `fileChange` approval) and confirmed `self.turn_id` for follow-up `turn/steer` or `turn/interrupt`.
+	if not self.turn_id and self.turn_ready then
+		self.turn_ready:wait()
+	end
+	if self.peer.failure or not self.turn_id then
+		return nil, { code = -32000, message = "turn is not active" }
+	end
+
+	if method == "item/tool/requestUserInput" then
+		local raw = params.questions
+		if type(raw) ~= "table" or not mare.json.is_array(raw) then
+			return { answers = {} }
+		end
+		if requests.has_secret_question(raw) then
+			return nil, { code = -32000, message = "Secret user input questions are not supported." }
+		end
+		local items = requests.map_questions(raw)
+		if #items == 0 then
+			return { answers = {} }
+		end
+		local answers = self.sink.question(items)
+		return { answers = answers and requests.map_answers(answers) or {} }
+	end
+
+	local available = params.availableDecisions
+	local has_refusal = is_legacy or method == "item/permissions/requestApproval"
+	if not has_refusal and not requests.pick_decision(available, { "decline", "cancel" }) then
+		error("no refusal decision offered", 0)
+	end
+
+	local item_id = requests.trimmed(params.itemId)
+	local ask = requests.map_approval(method, params, item_id and self.items[item_id] or nil)
+	local can_accept = is_legacy
+		or method == "item/permissions/requestApproval"
+		or requests.pick_decision(available, { "accept" }) == "accept"
+	if not ask or not can_accept then
+		if method == "item/permissions/requestApproval" then
+			return { permissions = {}, scope = "turn" }
+		elseif is_legacy then
+			return { decision = { denied = { rejection = "unsupported or opaque approval request" } } }
+		end
+		return { decision = requests.pick_decision(available, { "decline", "cancel" }) }
+	end
+
+	local decision, reason = self.sink.approval(ask)
+	if method == "item/permissions/requestApproval" then
+		if decision == "allow" then
+			return { permissions = requests.granted_permissions(params.permissions), scope = "turn" }
+		elseif decision == "abort" then
+			return { permissions = {}, scope = "turn" }, nil, function()
+				self:interrupt()
+			end
+		end
+		return { permissions = {}, scope = "turn" },
+			nil,
+			reason and function()
+				self:steer_denial(ask.summary, reason)
+			end or nil
+	elseif is_legacy then
+		if decision == "allow" then
+			return { decision = "approved" }
+		elseif decision == "abort" then
+			return { decision = "abort" }, nil, function()
+				self:interrupt()
+			end
+		end
+		return { decision = { denied = { rejection = reason or "Denied by user" } } }
+	end
+
+	if decision == "allow" then
+		return { decision = "accept" }
+	elseif decision == "abort" then
+		local picked = requests.pick_decision(available, { "cancel", "decline" })
+		return { decision = picked }, nil, picked ~= "cancel" and function()
+			self:interrupt()
+		end or nil
+	end
+	return { decision = requests.pick_decision(available, { "decline", "cancel" }) },
+		nil,
+		reason and function()
+			self:steer_denial(ask.summary, reason)
+		end or nil
 end
 
 -- Codex reports the argv it ran as one quoted line. The shell around a script is noise, and its own
@@ -160,6 +262,8 @@ local OBSERVED = {
 		local item = params.item
 		if item.type == "commandExecution" then
 			self.sink.progress("command", script_of(item.command), item.id)
+		elseif item.type == "fileChange" and type(item.id) == "string" then
+			self.items[item.id] = item
 		end
 	end,
 	["item/completed"] = function(self, params)
@@ -212,11 +316,11 @@ end
 
 ---@param run external_agents.Run
 function Connection:start_thread(run)
-	local sandbox = level.codex(run)
+	local sandbox, _, approval_policy = level.codex(run)
 	local result, err = self.peer:request("thread/start", {
 		cwd = run.cwd,
 		model = run.model,
-		approvalPolicy = "never",
+		approvalPolicy = approval_policy,
 		approvalsReviewer = "user",
 		sandbox = sandbox,
 		disableImplicitProjectTrust = true,
@@ -265,19 +369,21 @@ end
 ---@param prompt string
 ---@param sink external_agents.Sink
 function Connection:turn(run, prompt, sink)
-	local _, sandbox_policy = level.codex(run)
+	local _, sandbox_policy, approval_policy = level.codex(run)
 	self.sink = sink
 	self.completion = self.peer:waiter()
+	self.turn_ready = mare.task.token()
 	local _, err = self.peer:request("turn/start", {
 		threadId = self.thread_id,
 		input = { { type = "text", text = prompt } },
-		approvalPolicy = "never",
+		approvalPolicy = approval_policy,
 		approvalsReviewer = "user",
 		sandboxPolicy = sandbox_policy,
 	}, function(result)
 		self:commit_turn(text_field(result.turn.id, "turn id"))
 	end)
 	if err then
+		self.turn_ready:cancel()
 		failure.raise("process_failed", ("%s refused the task (error %s)."):format(self.label, tostring(err.code)))
 	end
 	local turn = self.completion:wait().turn
