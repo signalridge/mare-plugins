@@ -219,8 +219,9 @@ function Peer:request(method, params, on_result)
 end
 
 ---@param method string
-function Peer:notify(method)
-	self:send({ method = method })
+---@param params? table
+function Peer:notify(method, params)
+	self:send({ method = method, params = params })
 end
 
 function Peer:close()

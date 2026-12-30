@@ -41,7 +41,8 @@ local function check_all(agents, supervisor)
 end
 
 local function headline(row)
-	return row.version and ("%s · %s"):format(row.state, row.version) or row.state
+	return type(row.version) == "string" and row.version ~= "" and ("%s · %s"):format(row.state, row.version)
+		or row.state
 end
 
 ---@param row external_agents.Status

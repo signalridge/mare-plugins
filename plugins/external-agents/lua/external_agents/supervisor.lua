@@ -15,7 +15,8 @@ local STDERR_TAIL_BYTES = 4096
 ---@field bridge external_agents.Bridge
 ---@field requests mare.Sender
 ---@field live table<external_agents.Job, true> every job that has not ended
----@field versions table<string, string> CLI version by id of the agents whose last check passed
+---@field versions table<string, string?> CLI version by id of the agents whose last check passed
+---@field probed table<string, true> ids whose last check passed (even without a reported version)
 ---@field closing? boolean
 local Supervisor = {}
 Supervisor.__index = Supervisor
@@ -46,7 +47,7 @@ end
 function M.new(ctx, drivers)
 	local tx, rx = mare.task.channel()
 	local self = setmetatable(
-		{ drivers = drivers, bridge = bridge.new(ctx.approvals), requests = tx, live = {}, versions = {} },
+		{ drivers = drivers, bridge = bridge.new(ctx.approvals), requests = tx, live = {}, versions = {}, probed = {} },
 		Supervisor
 	)
 	-- Not owned by the plugin: on unload the workers still have to stop their processes. The effect
@@ -104,7 +105,7 @@ end
 ---@return string? version, external_agents.Failure? failure
 function Supervisor:probe(agent)
 	local job = { agent = agent, cwd = mare.cwd, cancel = mare.task.token() }
-	if not self.versions[agent.id] then
+	if not self.probed[agent.id] then
 		self:perform(job)
 	end
 	return self.versions[agent.id], job.failure
@@ -176,6 +177,7 @@ function Supervisor:work(live)
 	if cause and not stop_code then
 		-- What the last check found may no longer hold, for example after a sign-out.
 		self.versions[agent.id] = nil
+		self.probed[agent.id] = nil
 	end
 	live.failure = stop_code and stop_failure(agent.label, stop_code) or cause
 	if live.run then
@@ -188,11 +190,23 @@ end
 --- Check the agent unless that has passed before, then one session and one turn when there is a run.
 function Supervisor:converse(live)
 	local run, agent = live.run, live.agent
-	local driver = self.drivers[agent.driver]
-	local function spawn(args)
-		return self:spawn(live, args)
+	if run and agent.driver == "acp" and run.level == "read-only" and not agent.is_gemini then
+		local ro_mode = agent.modes and agent.modes.read_only
+		if type(ro_mode) ~= "string" or not ro_mode:find("%S") then
+			failure.raise(
+				"unsupported",
+				(
+					"%s has no read-only mode configured. Set `agents.%s.modes.read_only` in your mare config "
+					.. "to use it from a read-only session."
+				):format(agent.label, agent.id)
+			)
+		end
 	end
-	if not self.versions[agent.id] then
+	local driver = self.drivers[agent.driver]
+	local function spawn(args, extra_env)
+		return self:spawn(live, args, extra_env)
+	end
+	if not self.probed[agent.id] then
 		local in_time, ok, result = mare.task.timeout(PROBE_TIMEOUT_MS, pcall, driver.probe, agent, spawn)
 		if not in_time then
 			failure.raise(
@@ -203,6 +217,7 @@ function Supervisor:converse(live)
 			error(result, 0)
 		end
 		self.versions[agent.id] = result
+		self.probed[agent.id] = true
 		for _, proc in ipairs(live.procs) do
 			self:retire(proc, false)
 		end
@@ -217,13 +232,23 @@ function Supervisor:converse(live)
 end
 
 ---@return mare.Process
-function Supervisor:spawn(live, args)
+function Supervisor:spawn(live, args, extra_env)
 	local agent = live.agent
+	local env = agent.env
+	if extra_env then
+		env = {}
+		for k, v in pairs(extra_env) do
+			env[k] = v
+		end
+		for k, v in pairs(agent.env or {}) do
+			env[k] = v
+		end
+	end
 	local ok, proc = pcall(mare.proc.spawn, {
 		cmd = agent.command,
 		args = args,
 		cwd = live.cwd,
-		env = agent.env,
+		env = env,
 		env_include = agent.env_include,
 		stdin = true,
 		stderr = "pipe",

@@ -7,16 +7,21 @@ return {
 		agents = {
 			type = "map",
 			default = {},
-			desc = "Agents by id: `codex` and `claude` adjust built-in presets, any other id adds an agent.",
+			desc = "Agents by id: `codex`, `claude`, and `gemini` adjust built-in presets, any other id adds an agent.",
 			values = {
 				type = "object",
 				fields = {
 					driver = {
 						type = "enum",
-						choices = { "codex", "claude-code" },
+						choices = { "codex", "claude-code", "acp" },
 						desc = "Protocol the CLI speaks (required for a new id).",
 					},
 					command = { type = "string", desc = "Executable: a name on PATH, or a path." },
+					args = {
+						type = "list",
+						items = { type = "string" },
+						desc = 'Arguments for an ACP agent (only used with driver = "acp").',
+					},
 					label = { type = "string", desc = "Display name." },
 					description = {
 						type = "string",
@@ -35,6 +40,15 @@ return {
 						desc = "Credential variables to pass through; mare removes them otherwise.",
 					},
 					enabled = { type = "boolean", desc = "Offer this agent (default true)." },
+					modes = {
+						type = "object",
+						desc = 'ACP mode ids by mare permission mode (only used with driver = "acp").',
+						fields = {
+							read_only = { type = "string", desc = "Mode id for read-only sessions." },
+							auto = { type = "string", desc = "Mode id for auto sessions." },
+							full_access = { type = "string", desc = "Mode id for full-access sessions." },
+						},
+					},
 					native_settings = {
 						type = "boolean",
 						desc = "Let the vendor's own settings apply instead of mare's isolation (default false).",
@@ -47,6 +61,7 @@ return {
 		local supervisor = require("external_agents.supervisor").new(ctx, {
 			codex = require("external_agents.drivers.codex"),
 			["claude-code"] = require("external_agents.drivers.claude"),
+			acp = require("external_agents.drivers.acp"),
 		})
 		local agents = require("external_agents.config").agents(cfg)
 		for _, agent in ipairs(agents) do

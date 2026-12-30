@@ -3,10 +3,18 @@
 
 ---@alias external_agents.Level "read-only"|"auto"|"full-access"
 
+---@class external_agents.Modes
+---@field read_only? string
+---@field auto? string
+---@field full_access? string
+
 ---@class external_agents.Agent one enabled entry of `agents`, merged with its preset
 ---@field id string
----@field driver "codex"|"claude-code"
+---@field driver "codex"|"claude-code"|"acp"
 ---@field command string
+---@field args? string[]
+---@field modes? external_agents.Modes
+---@field is_gemini? boolean
 ---@field label string
 ---@field description? string
 ---@field model? string
@@ -33,7 +41,7 @@
 ---@field run_id string
 ---@field agent string config id
 ---@field label string
----@field driver "codex"|"claude-code"
+---@field driver "codex"|"claude-code"|"acp"
 ---@field status "starting"|"running"|"completed"|"failed"|"cancelled"
 ---@field owner_session string id of the session that started the run
 ---@field cwd string canonical
@@ -54,6 +62,7 @@
 ---@field command? string
 ---@field cwd? string
 ---@field reason? string
+---@field supports_reason? boolean false skips the follow-up deny reason input (default true)
 
 --- `progress` feeds the live card. `text` and `thinking` are streamed pieces of item `id`; a `command`
 --- is reported whole, once when it starts and once with its `outcome`.
@@ -67,8 +76,8 @@
 --- One vendor protocol. Drivers run in the supervisor and start processes only through `spawn`; they
 --- raise `external_agents.Failure`.
 ---@class external_agents.Driver
----@field probe async fun(agent: external_agents.Agent, spawn: fun(args: string[]): mare.Process): string the CLI's version
----@field open async fun(agent: external_agents.Agent, spawn: fun(args: string[]): mare.Process): external_agents.Connection
+---@field probe async fun(agent: external_agents.Agent, spawn: fun(args: string[], extra_env?: table<string, string>): mare.Process): string? the CLI's version
+---@field open async fun(agent: external_agents.Agent, spawn: fun(args: string[], extra_env?: table<string, string>): mare.Process): external_agents.Connection
 
 ---@class external_agents.Connection
 ---@field start_thread async fun(self: external_agents.Connection, run: external_agents.Run)
