@@ -134,17 +134,46 @@ function M.new(deps)
 		return state.active == true or state.pending == true
 	end
 
-	local function format_status()
-		local runs = summary.list()
-		local now = math.floor(mare.task.now())
-		local lines = {
-			("Workflow is %s (recorded runs in session: %d)."):format(get_enabled() and "on" or "off", #runs),
+	local function is_resumable(run)
+		return run.resumable == true and not engine.is_active(run.run_id)
+	end
+
+	local function build_run_item(run, now, mark_resumable)
+		local c = counts_of(run)
+		local suffix = (mark_resumable and is_resumable(run)) and "  resumable" or ""
+		return {
+			label = ("%s  %s  %d/%d  %s%s"):format(
+				tostring(run.status or "unknown"),
+				sanitize(run.name or run.run_id),
+				c.completed or 0,
+				c.total or 0,
+				relative_age(run.started_at_ms, now),
+				suffix
+			),
+			detail = tostring(run.run_id),
+			preview = build_phase_preview(run),
 		}
+	end
+
+	local function latest_runs()
+		local runs = summary.list()
+		local out = {}
 		local start_idx = math.max(1, #runs - MAX_STATUS_RUNS + 1)
 		for i = #runs, start_idx, -1 do
-			local run = runs[i]
+			out[#out + 1] = runs[i]
+		end
+		return out, #runs
+	end
+
+	local function format_status()
+		local recent, total = latest_runs()
+		local now = math.floor(mare.task.now())
+		local lines = {
+			("Workflow is %s (recorded runs in session: %d)."):format(get_enabled() and "on" or "off", total),
+		}
+		for _, run in ipairs(recent) do
 			local c = counts_of(run)
-			local flag = run.resumable and "  resumable" or ""
+			local flag = is_resumable(run) and "  resumable" or ""
 			lines[#lines + 1] = ("  %s  %s  %s  %d/%d  %s%s"):format(
 				tostring(run.run_id),
 				tostring(run.status or "unknown"),
@@ -164,7 +193,7 @@ function M.new(deps)
 		local out = {}
 		for i = #runs, 1, -1 do
 			local run = runs[i]
-			if run.resumable and not engine.is_active(run.run_id) then
+			if is_resumable(run) then
 				out[#out + 1] = run
 			end
 		end
@@ -178,24 +207,17 @@ function M.new(deps)
 		end
 		local now = math.floor(mare.task.now())
 		local items = {}
-		for _, run in ipairs(candidates) do
-			local c = counts_of(run)
-			items[#items + 1] = {
-				label = ("%s  %s  %d/%d  %s"):format(
-					tostring(run.status or "unknown"),
-					sanitize(run.name or run.run_id),
-					c.completed or 0,
-					c.total or 0,
-					relative_age(run.started_at_ms, now)
-				),
-				detail = tostring(run.run_id),
-				preview = build_phase_preview(run),
-			}
+		for i, run in ipairs(candidates) do
+			items[i] = build_run_item(run, now, false)
 		end
-		local idx = mare.ui.select({
+		local idx, reason = mare.ui.select({
 			title = "Resume workflow run",
 			items = items,
 		})
+		if reason == "unavailable" then
+			notify("No picker UI available; pass /workflow resume <run_id>.", "warning")
+			return nil
+		end
 		if not idx or not candidates[idx] then
 			return nil
 		end
@@ -289,6 +311,45 @@ function M.new(deps)
 		notify(tostring(msg or (ok and "Pausing workflow." or "Cannot pause workflow.")), ok and "info" or "warning")
 	end
 
+	local function run_status()
+		local recent, total = latest_runs()
+		if #recent == 0 or not (mare.ui and type(mare.ui.select) == "function") then
+			notify(format_status(), "info")
+			return
+		end
+		local now = math.floor(mare.task.now())
+		local items = {}
+		for i, run in ipairs(recent) do
+			items[i] = build_run_item(run, now, true)
+		end
+		local count_note = total > #recent and ("%d latest of %d runs"):format(#recent, total)
+			or ("%d run%s"):format(total, total == 1 and "" or "s")
+		local title = ("Workflow is %s (%s)"):format(get_enabled() and "on" or "off", count_note)
+		local idx, reason = mare.ui.select({
+			title = title,
+			items = items,
+		})
+		if reason == "unavailable" then
+			notify(format_status(), "info")
+			return
+		end
+		local chosen = idx and recent[idx] or nil
+		if not chosen or not is_resumable(chosen) then
+			return
+		end
+		-- Keep resuming behind an explicit second choice so Enter alone never starts a run.
+		local action = mare.ui.select({
+			title = ("%s (%s)"):format(sanitize(chosen.name or chosen.run_id), tostring(chosen.run_id)),
+			items = {
+				{ label = "Close", detail = "Return without starting a run" },
+				{ label = "Resume", detail = "Continue this run in the background" },
+			},
+		})
+		if action == 2 then
+			run_resume(chosen.run_id)
+		end
+	end
+
 	local C = {}
 
 	function C.complete()
@@ -305,7 +366,7 @@ function M.new(deps)
 		elseif cmd == "off" and rest == "" then
 			set_enabled(false)
 		elseif cmd == "" or (cmd == "status" and rest == "") then
-			notify(format_status(), "info")
+			run_status()
 		elseif cmd == "resume" then
 			run_resume(rest)
 		elseif cmd == "pause" then

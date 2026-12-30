@@ -616,7 +616,8 @@ describe("workflow resume", function()
 		cmd.run("resume")
 		expect.eq(#second.jobs, before_count)
 
-		-- status caps at latest 10 runs and marks resumable
+		-- status caps at latest 10 runs and marks resumable when no picker is available
+		mare.ui.select = nil
 		local many = {}
 		for i = 1, 12 do
 			many[i] = {
@@ -821,5 +822,228 @@ describe("workflow resume", function()
 		p2.jobs[1].handle:kill()
 		p2.jobs[1].handle:wait({ timeout_ms = 5000 })
 		expect.eq(session2.of("workflow/run-end")[1].status, "cancelled")
+	end)
+
+	it("holds back queued agents on pause, counts only running children, and resumes them", function()
+		local script = [[
+			local f = {}
+			for i = 1, 8 do
+				f[i] = function() return agent("p" .. i) end
+			end
+			local r = parallel(f)
+			return { r, agent("after") }
+		]]
+		local session = new_session()
+		local finished_tasks = {}
+		local tasks_mock = {
+			register = function()
+				return function() end
+			end,
+			update = function() end,
+			finish = function(_, task_id, status)
+				finished_tasks[task_id] = status
+			end,
+		}
+		local two_tx, two_rx = mare.task.channel(1)
+		local release = mare.task.token()
+		local n = 0
+		local p = new_process(session, function(spec)
+			n = n + 1
+			if n == 2 then
+				two_tx:try_send(true)
+			end
+			mare.task.timeout(5000, function()
+				release:wait()
+			end)
+			return echo(spec)
+		end, { cfg = { max_concurrent_agents = 2 }, tasks = tasks_mock })
+
+		local st = p.engine.run({ meta = META, script = script, run_in_background = true })
+		expect.falsy(st.is_error, st.content)
+		local paused_id = st.details.run_id
+		mare.task.timeout(5000, function()
+			two_rx:recv()
+		end)
+		-- With max_concurrent_agents = 2, the VM spawns 4 workers: 2 run and 2 wait in the semaphore queue.
+		local waited = 0
+		while #session.of("workflow/agent-start") < 4 and waited < 100 do
+			mare.task.sleep(10)
+			waited = waited + 1
+		end
+		mare.task.sleep(20)
+		local before = #p.prompts
+		expect.eq(before, 2)
+
+		local ok_pause, pause_msg = p.engine.pause(paused_id)
+		expect.eq(ok_pause, true)
+		expect.match(pause_msg, "waiting for 2 in%-flight agents")
+
+		release:cancel()
+		local jst = p.jobs[1].handle:wait({ timeout_ms = 8000 })
+		expect.eq(jst.code, 0)
+		expect.eq(#p.prompts, 2)
+		local out = p.jobs[1].handle:read({ max_bytes = 65536 }).text
+		expect.match(out, "was paused by the user")
+		expect.match(out, "2 of 4 agents finished")
+		expect.eq(session.of("workflow/run-end")[1].status, "paused")
+		expect.eq(#session.of("workflow/run-result"), 0)
+
+		local completed, cancelled = 0, 0
+		for _, r in ipairs(session.of("workflow/agent-end")) do
+			if r.status == "completed" then
+				completed = completed + 1
+			elseif r.status == "cancelled" then
+				cancelled = cancelled + 1
+				expect.eq(r.error, "paused")
+			end
+			expect.eq(finished_tasks[paused_id .. "#" .. r.seq], r.status)
+		end
+		expect.eq(completed, 2)
+		expect.eq(cancelled, 2)
+
+		local resumed = new_process(session, echo, { cfg = { max_concurrent_agents = 2 } })
+		local res = resumed.engine.run({ resume = paused_id })
+		expect.falsy(res.is_error, res.content)
+		expect.eq(#resumed.prompts, 7)
+		expect.eq(res.details.result[2], "re:after")
+
+		-- Cancel still wins immediately while queued agents are parked after a pause.
+		local session2 = new_session()
+		local two2_tx, two2_rx = mare.task.channel(1)
+		local hold2 = mare.task.token()
+		local m = 0
+		local p2 = new_process(session2, function(spec, run_opts)
+			m = m + 1
+			if m == 2 then
+				two2_tx:try_send(true)
+			end
+			mare.task.timeout(5000, function()
+				mare.task.select(function()
+					run_opts.cancel:wait()
+				end, function()
+					hold2:wait()
+				end)
+			end)
+			if run_opts.cancel:is_cancelled() then
+				return { ok = false, status = "cancelled", error = "cancelled" }
+			end
+			return echo(spec)
+		end, { cfg = { max_concurrent_agents = 2 } })
+		local st2 = p2.engine.run({ meta = META, script = script, run_in_background = true })
+		mare.task.timeout(5000, function()
+			two2_rx:recv()
+		end)
+		waited = 0
+		while #session2.of("workflow/agent-start") < 4 and waited < 100 do
+			mare.task.sleep(10)
+			waited = waited + 1
+		end
+		mare.task.sleep(20)
+		p2.engine.pause(st2.details.run_id)
+		mare.task.sleep(50)
+		p2.jobs[1].handle:kill()
+		p2.jobs[1].handle:wait({ timeout_ms = 5000 })
+		expect.eq(#p2.prompts, 2)
+		expect.eq(session2.of("workflow/run-end")[1].status, "cancelled")
+	end)
+
+	it("opens a picker for /workflow status, requires explicit Resume, and falls back when unavailable", function()
+		local orig_select = mare.ui.select
+		local notices = {}
+		mare.ui.notify = function(msg, level)
+			notices[#notices + 1] = { msg = msg, level = level }
+		end
+		local _restore <close> = setmetatable({}, {
+			__close = function()
+				mare.ui.select = orig_select
+			end,
+		})
+
+		local runs = {}
+		local now = math.floor(mare.task.now())
+		for i = 1, 12 do
+			runs[i] = {
+				run_id = ("wf-%02d"):format(i),
+				name = "run-" .. i,
+				status = i == 12 and "paused" or (i == 11 and "completed" or "failed"),
+				resumable = i % 2 == 0,
+				started_at_ms = now - (12 - i) * 60000,
+				agents = {},
+				counts = { completed = 1, total = 2 },
+			}
+		end
+		local resumed_ids = {}
+		local cmd = commands_mod.new({
+			svc = {
+				jobs = {
+					track = function()
+						return { job_id = "job-1" }
+					end,
+				},
+			},
+			engine = {
+				is_active = function(id)
+					return id == "wf-10"
+				end,
+				run = function(params)
+					resumed_ids[#resumed_ids + 1] = params.resume
+					return { content = "resumed " .. params.resume }
+				end,
+			},
+			summary = {
+				list = function()
+					return runs
+				end,
+			},
+			get_enabled = function()
+				return true
+			end,
+			set_enabled = function() end,
+		})
+
+		-- Selecting a resumable run opens a second picker; choosing Close (1) starts nothing.
+		local calls = {}
+		local answers = { 1, 1 }
+		mare.ui.select = function(opts)
+			calls[#calls + 1] = opts
+			return table.remove(answers, 1)
+		end
+		cmd.run("status")
+		expect.eq(#calls, 2)
+		expect.match(calls[1].title, "Workflow is on")
+		expect.match(calls[1].title, "10 latest of 12")
+		expect.eq(#calls[1].items, 10)
+		expect.eq(calls[1].items[1].detail, "wf-12")
+		expect.match(calls[1].items[1].label, "resumable")
+		expect.truthy(calls[1].items[1].preview)
+		expect.eq(calls[1].items[10].detail, "wf-03")
+		-- wf-10 is active, so it must not be marked resumable
+		expect.falsy(calls[1].items[3].label:find("resumable", 1, true))
+		expect.eq(calls[2].items[1].label, "Close")
+		expect.eq(calls[2].items[2].label, "Resume")
+		expect.eq(#resumed_ids, 0)
+
+		-- Explicit Resume (2) starts the run.
+		answers = { 1, 2 }
+		cmd.run("status")
+		expect.eq(resumed_ids, { "wf-12" })
+
+		-- Non-resumable run (wf-11 is index 2) opens no second picker and starts nothing.
+		calls = {}
+		answers = { 2 }
+		cmd.run("status")
+		expect.eq(#calls, 1)
+		expect.eq(#resumed_ids, 1)
+
+		-- Unavailable picker (mare -p / headless RPC) falls back to the text list.
+		mare.ui.select = function()
+			return nil, "unavailable"
+		end
+		cmd.run("status")
+		local msg = notices[#notices].msg
+		expect.truthy(msg:find("wf-12", 1, true), msg)
+		expect.truthy(msg:find("wf-03", 1, true), msg)
+		expect.falsy(msg:find("wf-02", 1, true), msg)
+		expect.truthy(msg:find("resumable", 1, true), msg)
 	end)
 end)

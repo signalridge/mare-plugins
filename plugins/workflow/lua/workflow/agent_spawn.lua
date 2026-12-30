@@ -293,10 +293,13 @@ function M.new(rs)
 		end
 
 		local member_cancel = cancel:child()
+		local wait_cancel = member_cancel:child()
 		local task_entry = {
 			seq = seq,
 			settled = false,
 			sem_acquired = false,
+			running = false,
+			wait_cancel = wait_cancel,
 			write_pending = false,
 			start_write = nil,
 			orphaned = false,
@@ -356,26 +359,49 @@ function M.new(rs)
 		end
 		job_log(("[#%d %s] queued"):format(seq, label))
 
-		local acquired, acq_err = sem.acquire(member_cancel)
+		local acquired, acq_err = sem.acquire(wait_cancel)
 		task_entry.sem_acquired = acquired == true
-		if not acquired or member_cancel:is_cancelled() or cancel:is_cancelled() or session_switched() then
+		task_entry.wait_cancel = nil
+		local paused_while_queued = is_paused and is_paused() or false
+		if
+			paused_while_queued
+			or not acquired
+			or member_cancel:is_cancelled()
+			or cancel:is_cancelled()
+			or session_switched()
+		then
 			if session_switched() then
 				cancel:cancel()
 			end
+			local cancelled_by_pause = paused_while_queued
+				and not member_cancel:is_cancelled()
+				and not cancel:is_cancelled()
+				and not session_switched()
 			local is_exhausted = acq_err == "exhausted"
+				and not paused_while_queued
 				and not member_cancel:is_cancelled()
 				and not cancel:is_cancelled()
 				and not session_switched()
 			local pre_err = session_switched() and "session changed; workflow cancelled"
-				or (is_exhausted and "concurrency slots exhausted by stop_unconfirmed children" or "cancelled")
+				or (is_exhausted and "concurrency slots exhausted by stop_unconfirmed children")
+				or (cancelled_by_pause and "paused")
+				or "cancelled"
 			local _, _, final_err, final_status = settle_member(seq, {
 				ok = false,
 				status = is_exhausted and "failed" or "cancelled",
 				error = pre_err,
 			})
+			if cancelled_by_pause then
+				pause_stop:wait()
+				if cancel:is_cancelled() then
+					return { ok = false, error = "workflow run was cancelled" }
+				end
+				return { ok = false, error = "workflow run was paused" }
+			end
 			return { ok = false, error = final_err or final_status or pre_err }
 		end
 
+		task_entry.running = true
 		member.status = "running"
 		member.preview = "running…"
 		tasks_call("update", { task_id = member_id, last_action = "running" })

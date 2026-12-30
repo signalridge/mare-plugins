@@ -8,7 +8,7 @@ The `workflow` tool starts disabled by default (`tool_enabled = false`) and togg
 
 - `/workflow on`: enable the `workflow` tool and prompt guidance.
 - `/workflow off`: disable the `workflow` tool and prompt guidance.
-- `/workflow` or `/workflow status`: show current status and up to the 10 latest recorded workflow runs in the active session (`run_id`, status, name, `done/total`, age, `resumable`).
+- `/workflow` or `/workflow status`: when a picker is available and the session has recorded runs, opens a `mare.ui.select` list of up to the 10 latest runs (titled with the on/off state, sharing the resume picker's row format, phase preview and `resumable` mark). Picking a resumable run opens a second `Close` / `Resume` prompt so Enter alone never starts a run. When no picker is available (for example `mare -p` or RPC without a UI) or there are no recorded runs, prints the text list instead.
 - `/workflow resume [run_id]`: continue a resumable run as a background job under the session's live permission policy and sandbox (with the tool ceiling derived from `llm:current()` only). Without `run_id`, opens a picker showing each resumable run's status, name, progress, age and a phase-count preview. Refused while plan mode is active or pending, or when the `jobs` service is unavailable.
 - `/workflow pause [run_id]`: cooperatively pause an active run; see [Pausing a run](#pausing-a-run). Without `run_id`, pauses the sole active run or opens a picker when more than one is active.
 
@@ -42,7 +42,7 @@ A run that was interrupted, cancelled, paused or failed can be continued with `r
 
 ## Pausing a run
 
-`/workflow pause [run_id]` drains an active run instead of killing it mid-flight: new `agent()` calls park without allocating a sequence number or writing `workflow/agent-start`, while already running children finish and record their outputs. Once nothing is in flight, the VM stops and the run ends with status `paused` (no `workflow/run-result` is written). The returned text tells the model not to resume the run unless you ask; continue it later with `/workflow resume` or `resume = "<run_id>"`.
+`/workflow pause [run_id]` drains an active run instead of killing it mid-flight: only children that are already running finish and record their outputs, while the pause notice counts only those running children. Queued agents waiting for a concurrency slot never start a child; they settle as `cancelled` (closing their dock entry and releasing any slot) and park so the script does not continue. New `agent()` calls park without allocating a sequence number or writing `workflow/agent-start`. Once nothing is in flight, the VM stops and the run ends with status `paused` (no `workflow/run-result` is written). The returned text tells the model not to resume the run unless you ask; continue it later with `/workflow resume` or `resume = "<run_id>"`.
 
 Immediate cancellation (Esc, the tasks dock, or `job_kill`) stays immediate and takes precedence over a pending pause; cancelled runs remain resumable.
 

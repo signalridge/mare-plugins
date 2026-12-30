@@ -21,11 +21,19 @@ function M.new(opts)
 	local function inflight_count()
 		local n = 0
 		for _, entry in pairs(inflight_tasks) do
-			if not entry.settled then
+			if not entry.settled and entry.running then
 				n = n + 1
 			end
 		end
 		return n
+	end
+
+	local function cancel_queued_waiters()
+		for _, entry in pairs(inflight_tasks) do
+			if not entry.settled and not entry.running and entry.wait_cancel then
+				entry.wait_cancel:cancel()
+			end
+		end
 	end
 
 	local P = {}
@@ -40,6 +48,7 @@ function M.new(opts)
 		end
 		paused = true
 		local inflight = inflight_count()
+		cancel_queued_waiters()
 		if not drain_task then
 			local drain_deadline = mare.task.clock() + deadline_ms
 			drain_task = mare.task.spawn(function()
