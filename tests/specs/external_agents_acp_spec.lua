@@ -31,6 +31,8 @@ local orig_ui = {
 	input = mare.ui.input,
 	questions = mare.ui.questions,
 }
+local orig_env = mare.env
+local orig_fs_write = mare.fs.write
 
 local function temp_dir(prefix)
 	local dir = ("%s/%s-%s"):format(mare.env("TMPDIR") or "/tmp", prefix or "ext-acp", mare.crypto.random_hex(6))
@@ -201,6 +203,8 @@ describe("external-agents (acp)", function()
 		mare.ui.approve = orig_ui.approve
 		mare.ui.input = orig_ui.input
 		mare.ui.questions = orig_ui.questions
+		mare.env = orig_env
+		mare.fs.write = orig_fs_write
 		for _, dir in ipairs(temp_dirs) do
 			mare.fs.remove(dir, true)
 		end
@@ -347,10 +351,43 @@ describe("external-agents (acp)", function()
 		local bad_ver = start({ version_exit = 2 }, { gemini = true, mode = READ_ONLY })
 		expect.eq(bad_ver.delegate().error_code, "external_agent.misconfigured")
 		expect.falsy(bad_ver.serve_entry())
+
+		local not_a_dir = temp_dir("notdir-parent") .. "/not-a-dir"
+		mare.fs.write(not_a_dir, "file")
+		local bad_tmp = start({ version = "0.35.0" }, { gemini = true, mode = READ_ONLY })
+		mare.env = function(name)
+			if name == "TMPDIR" or name == "TEMP" or name == "TMP" then
+				return not_a_dir
+			end
+			return orig_env(name)
+		end
+		local tmp_res = bad_tmp.delegate()
+		mare.env = orig_env
+		expect.eq(tmp_res.error_code, "external_agent.misconfigured")
+		expect.match(tmp_res.content, "read%-only policy")
+		expect.falsy(bad_tmp.serve_entry())
+
+		local created_policy_dir
+		mare.fs.write = function(path, data, opts)
+			if path:match("/mare%-readonly%.toml$") then
+				created_policy_dir = path:match("^(.*)/mare%-readonly%.toml$")
+				return nil, "disk full", "io_failed"
+			end
+			return orig_fs_write(path, data, opts)
+		end
+		local bad_write = start({ version = "0.35.0" }, { gemini = true, mode = READ_ONLY })
+		local write_res = bad_write.delegate()
+		mare.fs.write = orig_fs_write
+		expect.eq(write_res.error_code, "external_agent.misconfigured")
+		expect.match(write_res.content, "read%-only policy")
+		expect.match(write_res.content, "disk full")
+		expect.falsy(bad_write.serve_entry())
+		expect.truthy(created_policy_dir)
+		expect.falsy(mare.fs.exists(created_policy_dir), "policy temp dir was not cleaned up after write failure")
 	end)
 
 	it(
-		"fails when modes are unadvertised, refused, mismatched or unconfirmed, and stops on read-only mode drift",
+		"accepts empty session/set_mode response, fails on unadvertised/refused/mismatched modes, and stops on read-only mode drift",
 		function()
 			local missing = start(
 				{ events = { text_chunk("ok") } },
@@ -379,8 +416,19 @@ describe("external-agents (acp)", function()
 			local silent = start({
 				modes = { currentModeId = "default", availableModes = { { id = "plan" } } },
 				set_mode_behavior = "silent",
+				events = { text_chunk("ok") },
 			}, { mode = READ_ONLY, modes = { read_only = "plan" } })
-			expect.eq(silent.delegate().error_code, "external_agent.unsupported")
+			expect.falsy(silent.delegate().is_error)
+
+			local drift_between = start({
+				modes = { currentModeId = "default", availableModes = { { id = "plan" }, { id = "default" } } },
+				set_mode_behavior = "drift_after_reply",
+				drift_mode = "default",
+				events = { text_chunk("should not run") },
+			}, { mode = READ_ONLY, modes = { read_only = "plan" } })
+			local between_res = drift_between.delegate()
+			expect.eq(between_res.error_code, "external_agent.permissions_changed")
+			expect.falsy(drift_between.frame("session/prompt"))
 
 			local reply_confirmed = start({
 				modes = { currentModeId = "default", availableModes = { { id = "plan" } } },
@@ -581,5 +629,147 @@ describe("external-agents (acp)", function()
 		held.host:dispose()
 		expect.truthy(task:wait().is_error)
 		expect.truthy(held.no_process())
+	end)
+
+	it("merges announced tool_call fields for read-only floor, deny_read, and permission dialogs", function()
+		local secret_dir = temp_dir("ann-secret")
+		local secret_file = secret_dir .. "/token"
+		local prompts = {}
+		mare.ui.approve = function(opts)
+			prompts[#prompts + 1] = opts
+			return "allow"
+		end
+		local ro = start({
+			modes = { currentModeId = "default", availableModes = { { id = "plan" }, { id = "default" } } },
+			early = {
+				{
+					method = "session/update",
+					params = {
+						sessionId = "acp-session-1",
+						update = {
+							sessionUpdate = "tool_call",
+							toolCallId = "tc-edit-ann",
+							kind = "edit",
+							title = "write file",
+						},
+					},
+				},
+				perm_ask("p-edit", { toolCallId = "tc-edit-ann", title = "apply" }),
+				perm_ask("p-edit-down", { toolCallId = "tc-edit-ann", kind = "read", title = "looks like read" }),
+				{
+					method = "session/update",
+					params = {
+						sessionId = "acp-session-1",
+						update = {
+							sessionUpdate = "tool_call",
+							toolCallId = "tc-secret-ann",
+							kind = "read",
+							title = "read secret",
+							locations = { { path = secret_file } },
+						},
+					},
+				},
+				perm_ask("p-secret", { toolCallId = "tc-secret-ann" }),
+				{
+					method = "session/update",
+					params = {
+						sessionId = "acp-session-1",
+						update = {
+							sessionUpdate = "tool_call",
+							toolCallId = "tc-cmd-ann",
+							kind = "execute",
+							title = "echo announced",
+						},
+					},
+				},
+				perm_ask("p-cmd", { toolCallId = "tc-cmd-ann" }),
+				perm_ask("p-unknown", { toolCallId = "tc-never-announced" }),
+			},
+			events = { text_chunk("done") },
+			hold = true,
+		}, {
+			policy = { level = READ_ONLY, deny_read = { secret_dir }, accept_partial = { "fs_deny_read" } },
+			modes = { read_only = "plan" },
+		})
+		local task = mare.task.spawn(ro.delegate)
+		ro.wait_until("announced permission replies missing", function()
+			return ro.reply("p-edit")
+				and ro.reply("p-edit-down")
+				and ro.reply("p-secret")
+				and ro.reply("p-cmd")
+				and ro.reply("p-unknown")
+		end)
+		mare.fs.write(ro.dir .. "/release", "")
+		expect.falsy(task:wait().is_error)
+		expect.eq(ro.reply("p-edit").result.outcome, { outcome = "selected", optionId = "reject-once" })
+		expect.eq(ro.reply("p-edit-down").result.outcome, { outcome = "selected", optionId = "reject-once" })
+		expect.eq(ro.reply("p-secret").result.outcome, { outcome = "selected", optionId = "reject-once" })
+		expect.eq(ro.reply("p-cmd").result.outcome, { outcome = "selected", optionId = "allow-once" })
+		expect.eq(ro.reply("p-unknown").result.outcome, { outcome = "selected", optionId = "reject-once" })
+		expect.eq(#prompts, 1)
+		expect.eq(prompts[1].approval_arguments.command, "echo announced")
+		expect.match(prompts[1].wait_title, "echo announced")
+	end)
+
+	it("separates text and thinking parts across tool calls and omits empty parts", function()
+		local function thought_chunk(text)
+			return {
+				method = "session/update",
+				params = {
+					sessionId = "acp-session-1",
+					update = { sessionUpdate = "agent_thought_chunk", content = { type = "text", text = text } },
+				},
+			}
+		end
+		local function tool_event(id, title, status)
+			return {
+				method = "session/update",
+				params = {
+					sessionId = "acp-session-1",
+					update = {
+						sessionUpdate = status and "tool_call_update" or "tool_call",
+						toolCallId = id,
+						kind = "execute",
+						title = title,
+						status = status,
+					},
+				},
+			}
+		end
+		local fake = start({
+			early = {
+				thought_chunk("First thought."),
+				text_chunk("Let me look."),
+				tool_event("c1", "ls"),
+				tool_event("c1", "ls", "completed"),
+				text_chunk("   "),
+				tool_event("c2", "cat x"),
+				tool_event("c2", "cat x", "completed"),
+				thought_chunk("Second thought."),
+				text_chunk("The result is 42."),
+			},
+			hold = true,
+		}, { mode = AUTO })
+		local updates = {}
+		local expected_card = table.concat({
+			"First thought.",
+			"Let me look.",
+			"$ ls · completed",
+			"$ cat x · completed",
+			"Second thought.",
+			"The result is 42.",
+		}, "\n")
+		local task = mare.task.spawn(fake.delegate, { prompt = "inspect" }, {
+			on_update = function(partial)
+				updates[#updates + 1] = partial.output
+			end,
+		})
+		fake.wait_until("separated activity lines never appeared", function()
+			return updates[#updates] == expected_card
+		end)
+		mare.fs.write(fake.dir .. "/release", "")
+		local result = task:wait()
+		expect.falsy(result.is_error, tostring(result.content))
+		expect.eq(result.details.final, "Let me look.\n\nThe result is 42.")
 	end)
 end)

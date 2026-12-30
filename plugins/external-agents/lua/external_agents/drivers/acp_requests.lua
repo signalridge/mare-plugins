@@ -369,9 +369,54 @@ local function ask_kind(tool_kind, tool_name)
 	return "tool"
 end
 
+---@class external_agents.AcpTrackedTool
+---@field name string
+---@field kind? string
+---@field title? string
+---@field paths string[]
+---@field content? any
+---@field raw_input? table
+---@field meta? table
+
+local function merge_tool_call(raw_tc, tracked)
+	if not tracked then
+		return raw_tc
+	end
+	local merged = {}
+	if tracked.kind then
+		merged.kind = tracked.kind
+	end
+	if tracked.title then
+		merged.title = tracked.title
+	end
+	if tracked.content ~= nil then
+		merged.content = tracked.content
+	end
+	if tracked.raw_input ~= nil then
+		merged.rawInput = tracked.raw_input
+	end
+	if tracked.meta ~= nil then
+		merged._meta = tracked.meta
+	end
+	if #tracked.paths > 0 then
+		local locs = {}
+		for _, p in ipairs(tracked.paths) do
+			locs[#locs + 1] = { path = p }
+		end
+		merged.locations = locs
+	end
+	for k, v in pairs(raw_tc) do
+		if v ~= nil and v ~= mare.json.null then
+			merged[k] = v
+		end
+	end
+	return merged
+end
+
 ---@param params any
+---@param tracked? external_agents.AcpTrackedTool
 ---@return {kind: "prompt"|"decline", tool_call_id?: string, tool_name?: string, tool_kind?: string, paths?: string[], allow_once_id?: string, reject_once_id?: string, ask?: external_agents.Ask, reason?: string}
-function M.map_permission(params)
+function M.map_permission(params, tracked)
 	if not is_object(params) then
 		return { kind = "decline", reason = "malformed permission request" }
 	end
@@ -382,11 +427,12 @@ function M.map_permission(params)
 	if not is_object(params.toolCall) then
 		return { kind = "decline", reject_once_id = reject_id, reason = "missing toolCall metadata" }
 	end
-	local tc = params.toolCall
-	local tool_call_id = trimmed(tc.toolCallId)
+	local raw_tc = params.toolCall
+	local tool_call_id = trimmed(raw_tc.toolCallId)
 	if not tool_call_id then
 		return { kind = "decline", reject_once_id = reject_id, reason = "missing toolCallId" }
 	end
+	local tc = merge_tool_call(raw_tc, tracked)
 	local raw_kind = tc.kind
 	local tool_kind
 	if raw_kind ~= nil and raw_kind ~= mare.json.null then

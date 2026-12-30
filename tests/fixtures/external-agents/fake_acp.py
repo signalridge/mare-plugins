@@ -130,6 +130,25 @@ def main():
                 send({"id": req_id, "result": {"currentModeId": "other"}})
             elif behavior == "silent":
                 send({"id": req_id, "result": {}})
+            elif behavior == "drift_after_reply":
+                drift_mode = SCENARIO.get("drift_mode", "default")
+                payload = (
+                    json.dumps({"jsonrpc": "2.0", "id": req_id, "result": {}})
+                    + "\n"
+                    + json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "method": "session/update",
+                            "params": {
+                                "sessionId": SESSION,
+                                "update": {"sessionUpdate": "current_mode_update", "currentModeId": drift_mode},
+                            },
+                        }
+                    )
+                    + "\n"
+                )
+                sys.stdout.write(payload)
+                sys.stdout.flush()
             else:
                 send(
                     {

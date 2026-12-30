@@ -12,7 +12,6 @@ local DISABLED_SENTINEL = "__mare_disabled__"
 local INIT_TIMEOUT_MS = 30000
 local SESSION_TIMEOUT_MS = 30000
 local MODE_TIMEOUT_MS = 10000
-local MODE_CONFIRM_TIMEOUT_MS = 1000
 
 local STOP_ERRORS = {
 	max_tokens = "stopped at its token limit.",
@@ -34,11 +33,12 @@ local STOP_ERRORS = {
 ---@field current_mode? string
 ---@field expected_mode? string
 ---@field mode_settled? boolean
----@field mode_waiter? mare.Token
 ---@field text_parts string[]
+---@field text_dirty boolean
 ---@field text_seq integer
+---@field thinking_dirty boolean
 ---@field thinking_seq integer
----@field tracked_tools table<string, {name: string, kind?: string, title?: string, paths: string[]}>
+---@field tracked_tools table<string, external_agents.AcpTrackedTool>
 ---@field seen_changed table<string, true>
 local Connection = {}
 Connection.__index = Connection
@@ -60,18 +60,42 @@ local function older(a, b)
 	return false
 end
 
-local function create_gemini_policy_dir()
-	local base = mare.env("TMPDIR") or "/tmp"
-	local dir = ("%s/mare-gemini-policy-%s"):format(base, mare.crypto.random_hex(8))
-	mare.fs.mkdir(dir)
-	mare.fs.write(dir .. "/mare-readonly.toml", requests.GEMINI_READ_ONLY_POLICY)
-	return dir
+local function temp_root()
+	for _, name in ipairs({ "TMPDIR", "TEMP", "TMP" }) do
+		local val = mare.env(name)
+		if type(val) == "string" and val ~= "" then
+			return val
+		end
+	end
+	return "/tmp"
 end
 
 local function cleanup_dir(dir)
 	if dir then
 		pcall(mare.fs.remove, dir, true)
 	end
+end
+
+local function create_gemini_policy_dir(label)
+	local dir = ("%s/mare-gemini-policy-%s"):format(temp_root(), mare.crypto.random_hex(8))
+	local ok_dir, mkdir_err = pcall(mare.fs.mkdir, dir)
+	if not ok_dir then
+		mare.log("debug", ("external-agents: %s: policy mkdir failed: %s"):format(label, tostring(mkdir_err)))
+		failure.raise(
+			"misconfigured",
+			("Could not write the read-only policy for %s (%s)."):format(label, tostring(mkdir_err or "mkdir failed"))
+		)
+	end
+	local ok_write, write_err = mare.fs.write(dir .. "/mare-readonly.toml", requests.GEMINI_READ_ONLY_POLICY)
+	if not ok_write then
+		cleanup_dir(dir)
+		mare.log("debug", ("external-agents: %s: policy write failed: %s"):format(label, tostring(write_err)))
+		failure.raise(
+			"misconfigured",
+			("Could not write the read-only policy for %s (%s)."):format(label, tostring(write_err or "write failed"))
+		)
+	end
+	return dir
 end
 
 local function build_args(agent, run_level, model, policy_dir)
@@ -128,8 +152,8 @@ local function has_available_mode(modes_info, target)
 	return false
 end
 
-local function request_with_timeout(peer, method, params, timeout_ms, label, what)
-	local in_time, ok, result, err = mare.task.timeout(timeout_ms, pcall, peer.request, peer, method, params)
+local function request_with_timeout(peer, method, params, timeout_ms, label, what, on_result)
+	local in_time, ok, result, err = mare.task.timeout(timeout_ms, pcall, peer.request, peer, method, params, on_result)
 	if not in_time then
 		failure.raise("process_failed", ("%s did not answer %s within %d s."):format(label, what, timeout_ms // 1000))
 	elseif not ok then
@@ -141,7 +165,7 @@ end
 function Connection:connect(run_level, model)
 	local policy_dir
 	if self.agent.is_gemini and run_level == "read-only" then
-		policy_dir = create_gemini_policy_dir()
+		policy_dir = create_gemini_policy_dir(self.label)
 		self.policy_dir = policy_dir
 	end
 	local extra_env = self.agent.is_gemini and { GEMINI_CLI_NO_RELAUNCH = "1" } or nil
@@ -207,19 +231,52 @@ function Connection:answer_request(method, params, req_cancel)
 		return nil, { code = -32000, message = "request is for another session" }
 	end
 
-	local mapped = requests.map_permission(params)
+	local tc = requests.is_object(params.toolCall) and params.toolCall or nil
+	local tc_id = tc and requests.trimmed(tc.toolCallId) or nil
+	local tracked = tc_id and self.tracked_tools[tc_id] or nil
+	local mapped = requests.map_permission(params, tracked)
 	if mapped.kind == "decline" then
 		return requests.reject_outcome(mapped.reject_once_id)
 	end
 
-	-- Read-only floor: deny edits, deletes, moves and mode switches without a dialog.
-	if self.run.level == "read-only" and requests.is_read_only_denied(mapped.tool_name, mapped.tool_kind) then
+	-- Read-only floor: deny edits, deletes, moves and mode switches without a dialog, whether
+	-- declared in the earlier `tool_call` announcement or in this permission request.
+	local req_kind = tc and requests.trimmed(tc.kind)
+	req_kind = req_kind and req_kind:lower() or nil
+	local req_has_name = tc and (req_kind ~= nil or requests.trimmed(tc.title) ~= nil or requests.is_object(tc._meta))
+	local req_name
+	if tc and req_has_name then
+		req_name = requests.extract_tool_name(tc)
+	end
+	local ro_denied = requests.is_read_only_denied(mapped.tool_name, mapped.tool_kind)
+		or (tracked ~= nil and requests.is_read_only_denied(tracked.name, tracked.kind))
+		or (req_has_name and requests.is_read_only_denied(req_name, req_kind))
+	if self.run.level == "read-only" and ro_denied then
 		return requests.reject_outcome(mapped.reject_once_id)
 	end
 
-	-- Credential deny_read: deny any request whose visible path matches policy deny_read.
-	if self.run.level ~= "full-access" and level.is_path_denied(self.run, mapped.paths) then
-		return requests.reject_outcome(mapped.reject_once_id)
+	-- Credential deny_read: deny any request whose visible path (in the announcement or the
+	-- request) matches policy deny_read.
+	if self.run.level ~= "full-access" then
+		local all_paths, seen = {}, {}
+		local function add_paths(list)
+			if not list then
+				return
+			end
+			for _, path in ipairs(list) do
+				if not seen[path] then
+					seen[path] = true
+					all_paths[#all_paths + 1] = path
+				end
+			end
+		end
+		if tracked then
+			add_paths(tracked.paths)
+		end
+		add_paths(mapped.paths)
+		if level.is_path_denied(self.run, all_paths) then
+			return requests.reject_outcome(mapped.reject_once_id)
+		end
 	end
 
 	-- Single-use only: if the agent offered no `allow_once` option, deny without a dialog.
@@ -253,10 +310,6 @@ end
 function Connection:handle_mode_update(update)
 	local new_mode = requests.trimmed(update.currentModeId)
 	self.current_mode = new_mode
-	if self.mode_waiter and self.expected_mode and new_mode == self.expected_mode then
-		self.mode_waiter:cancel()
-		return
-	end
 	if self.run and self.run.level == "read-only" and self.mode_settled then
 		if self.expected_mode then
 			if new_mode ~= self.expected_mode then
@@ -315,17 +368,24 @@ function Connection:observe(method, params)
 	if kind == "agent_thought_chunk" then
 		local text = requests.extract_update_text(update)
 		if text ~= "" then
+			self.thinking_dirty = true
 			self.sink.progress("thinking", text, "thinking-" .. tostring(self.thinking_seq))
 		end
 	elseif kind == "agent_message_chunk" then
 		local meta = requests.is_object(update._meta) and update._meta or nil
 		if meta and meta.reset == true then
 			self.text_parts = {}
+			self.text_dirty = false
 			self.text_seq = self.text_seq + 1
 		end
 		local text = requests.extract_update_text(update)
 		if text ~= "" then
-			self.text_parts[#self.text_parts + 1] = text
+			if not self.text_dirty or #self.text_parts == 0 then
+				self.text_parts[#self.text_parts + 1] = text
+			else
+				self.text_parts[#self.text_parts] = self.text_parts[#self.text_parts] .. text
+			end
+			self.text_dirty = true
 			self.sink.progress("text", text, "text-" .. tostring(self.text_seq))
 		end
 	elseif kind == "tool_call" or kind == "tool_call_update" then
@@ -333,9 +393,18 @@ function Connection:observe(method, params)
 		if not id then
 			return
 		end
+		if self.text_dirty then
+			self.text_seq = self.text_seq + 1
+			self.text_dirty = false
+		end
+		if self.thinking_dirty then
+			self.thinking_seq = self.thinking_seq + 1
+			self.thinking_dirty = false
+		end
 		local existing = self.tracked_tools[id]
 		local tool_kind = requests.trimmed(update.kind)
 		local tool_title = requests.trimmed(update.title)
+		local has_name = tool_kind ~= nil or tool_title ~= nil or requests.is_object(update._meta)
 		local tool_name = requests.extract_tool_name(update)
 		local paths = requests.extract_paths(update)
 		if not existing then
@@ -344,17 +413,41 @@ function Connection:observe(method, params)
 				kind = tool_kind and tool_kind:lower() or nil,
 				title = tool_title,
 				paths = paths,
+				content = update.content ~= mare.json.null and update.content or nil,
+				raw_input = requests.is_object(update.rawInput) and update.rawInput or nil,
+				meta = requests.is_object(update._meta) and update._meta or nil,
 			}
 			self.tracked_tools[id] = existing
 		else
+			if has_name then
+				existing.name = tool_name
+			end
 			if tool_kind then
 				existing.kind = tool_kind:lower()
 			end
 			if tool_title then
 				existing.title = tool_title
 			end
+			if update.content ~= nil and update.content ~= mare.json.null then
+				existing.content = update.content
+			end
+			if requests.is_object(update.rawInput) then
+				existing.raw_input = update.rawInput
+			end
+			if requests.is_object(update._meta) then
+				existing.meta = update._meta
+			end
 			if #paths > 0 then
-				existing.paths = paths
+				local seen = {}
+				for _, p in ipairs(existing.paths) do
+					seen[p] = true
+				end
+				for _, p in ipairs(paths) do
+					if not seen[p] then
+						seen[p] = true
+						existing.paths[#existing.paths + 1] = p
+					end
+				end
 			end
 		end
 		local status = requests.trimmed(update.status)
@@ -397,53 +490,48 @@ function Connection:apply_mode(run, modes_info)
 	local initial_mode = requests.is_object(modes_info) and requests.trimmed(modes_info.currentModeId) or nil
 	self.expected_mode = target
 	self.current_mode = initial_mode
-	self.mode_waiter = mare.task.token()
+	-- Mark settled synchronously in on_result so any current_mode_update frame immediately
+	-- following the session/set_mode response (even before session/prompt) fails the run.
 	local res, err = request_with_timeout(
 		self.peer,
 		"session/set_mode",
 		{ sessionId = self.session_id, modeId = target },
 		MODE_TIMEOUT_MS,
 		self.label,
-		"session/set_mode"
+		"session/set_mode",
+		function(result)
+			if requests.is_object(result) then
+				local resp_mode = requests.trimmed(result.currentModeId) or requests.trimmed(result.modeId)
+				if resp_mode then
+					self.current_mode = resp_mode
+				end
+			end
+			self.mode_settled = true
+		end
 	)
 	if err then
-		self.mode_waiter = nil
 		failure.raise(
 			"unsupported",
 			("%s refused mode `%s` for %s (error %s)."):format(self.label, target, run.level, tostring(err.code))
 		)
 	end
 	if not requests.is_object(res) then
-		self.mode_waiter = nil
 		failure.raise(
 			"protocol_error",
 			("%s returned an invalid response to session/set_mode for `%s`."):format(self.label, target)
 		)
 	end
 	local resp_mode = requests.trimmed(res.currentModeId) or requests.trimmed(res.modeId)
-	if resp_mode then
-		if resp_mode ~= target then
-			self.mode_waiter = nil
-			failure.raise(
-				"unsupported",
-				("%s switched to mode `%s` instead of `%s`."):format(self.label, resp_mode, target)
-			)
-		end
-		self.current_mode = resp_mode
-	elseif self.current_mode ~= target then
-		-- Standard ACP v1 `session/set_mode` returns `{}` and confirms via `current_mode_update`.
-		local waiter = self.mode_waiter
-		---@cast waiter -?
-		mare.task.timeout(MODE_CONFIRM_TIMEOUT_MS, function()
-			waiter:wait()
-		end)
-		if self.current_mode ~= target then
-			self.mode_waiter = nil
-			failure.raise("unsupported", ("%s did not confirm switching to mode `%s`."):format(self.label, target))
-		end
+	if resp_mode and resp_mode ~= target then
+		failure.raise(
+			"unsupported",
+			("%s switched to mode `%s` instead of `%s`."):format(self.label, resp_mode, target)
+		)
 	end
-	self.mode_waiter = nil
 	self.mode_settled = true
+	if self.peer.failure then
+		error(self.peer.failure, 0)
+	end
 end
 
 ---@param run external_agents.Run
@@ -481,8 +569,16 @@ end
 
 ---@return string?
 function Connection:answer()
-	local text = table.concat(self.text_parts)
-	return text:find("%S") and text or nil
+	local parts = {}
+	for _, part in ipairs(self.text_parts) do
+		if part:find("%S") then
+			parts[#parts + 1] = part
+		end
+	end
+	if #parts == 0 then
+		return nil
+	end
+	return table.concat(parts, "\n\n")
 end
 
 ---@param run external_agents.Run
@@ -491,6 +587,9 @@ end
 function Connection:turn(run, prompt, sink)
 	self.run = run
 	self.sink = sink
+	if self.peer.failure then
+		error(self.peer.failure, 0)
+	end
 	self.turn_active = true
 	local result, err = self.peer:request("session/prompt", {
 		sessionId = self.session_id,
@@ -544,10 +643,6 @@ end
 
 function Connection:close()
 	self.turn_active = false
-	if self.mode_waiter then
-		self.mode_waiter:cancel()
-		self.mode_waiter = nil
-	end
 	if self.peer then
 		self.peer:close()
 	end
@@ -565,7 +660,9 @@ local function open_connection(agent, spawn)
 		label = agent.label,
 		spawn = spawn,
 		text_parts = {},
+		text_dirty = false,
 		text_seq = 1,
+		thinking_dirty = false,
 		thinking_seq = 1,
 		tracked_tools = {},
 		seen_changed = {},
