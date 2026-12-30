@@ -86,6 +86,9 @@ def main():
         if "id" in frame and method:
             send({"id": frame["id"], "result": reply})
         if method == "turn/start":
+            for event in SCENARIO.get("paced", []):
+                send(event)
+                time.sleep(0.005)
             if SCENARIO.get("hold"):
                 threading.Thread(target=finish_when_released, daemon=True).start()
             else:

@@ -12,6 +12,7 @@
 ---@field model? string
 ---@field env? table<string, string>
 ---@field env_include? string[]
+---@field missing? boolean its command was not found, so it has no tool
 
 ---@class external_agents.Failure
 ---@field code string `external_agent.*`
@@ -43,14 +44,17 @@
 ---@field started_at_ms number
 ---@field ended_at_ms? number
 
+--- `progress` feeds the live card. `text` and `thinking` are streamed pieces of item `id`; a `command`
+--- is reported whole, once when it starts and once with its `outcome`.
 ---@class external_agents.Sink
+---@field progress fun(kind: "text"|"thinking"|"command", text: string, id: string, outcome?: string)
 ---@field changed fun(path: string)
 ---@field usage fun(usage: {input: integer, output: integer, cached: integer})
 
 --- One vendor protocol. Drivers run in the supervisor and start processes only through `spawn`; they
 --- raise `external_agents.Failure`.
 ---@class external_agents.Driver
----@field probe async fun(agent: external_agents.Agent, spawn: fun(args: string[]): mare.Process)
+---@field probe async fun(agent: external_agents.Agent, spawn: fun(args: string[]): mare.Process): string the CLI's version
 ---@field open async fun(agent: external_agents.Agent, spawn: fun(args: string[]): mare.Process): external_agents.Connection
 
 ---@class external_agents.Connection
@@ -67,3 +71,26 @@
 ---@class external_agents.Waiter
 ---@field settle fun(self: external_agents.Waiter, outcome: table)
 ---@field wait async fun(self: external_agents.Waiter): table raises the peer's failure
+
+--- One piece of supervised work: a delegation, or a check of the agent when it has no `run`.
+---@class external_agents.Job
+---@field agent external_agents.Agent
+---@field cwd string
+---@field cancel mare.Token
+---@field run? external_agents.Run
+---@field prompt? string
+---@field activity? external_agents.Activity
+---@field procs mare.Process[]
+---@field connection? external_agents.Connection
+---@field stopping mare.Token
+---@field stop_code? "permissions_changed"|"cancelled"
+---@field stop fun(self: external_agents.Job, code: "permissions_changed"|"cancelled")
+---@field failure? external_agents.Failure
+---@field closed mare.Token
+
+--- One row of `/external-agents`.
+---@class external_agents.Status
+---@field agent external_agents.Agent
+---@field state string
+---@field version? string
+---@field problem? string why it is not ready and what to do

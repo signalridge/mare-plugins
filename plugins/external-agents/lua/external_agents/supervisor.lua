@@ -12,25 +12,25 @@ local STDERR_TAIL_BYTES = 4096
 ---@class external_agents.Supervisor
 ---@field drivers table<string, external_agents.Driver>
 ---@field requests mare.Sender
----@field live table<table, true> every run that has not ended
----@field ready table<string, true> agents whose probe passed since the plugin loaded
+---@field live table<external_agents.Job, true> every job that has not ended
+---@field versions table<string, string> CLI version by id of the agents whose last check passed
 ---@field closing? boolean
 local Supervisor = {}
 Supervisor.__index = Supervisor
 
 local M = {}
 
-local function stop_failure(run, code)
+local function stop_failure(label, code)
 	if code == "permissions_changed" then
 		return {
 			code = "external_agent.permissions_changed",
 			message = (
 				"Permissions were narrowed while %s was running, so the run was stopped. "
 				.. "Start a new delegation to continue under the new mode."
-			):format(run.label),
+			):format(label),
 		}
 	end
-	return { code = "external_agent.cancelled", message = run.label .. " was cancelled before it finished." }
+	return { code = "external_agent.cancelled", message = label .. " was cancelled before it finished." }
 end
 
 local function exits_within(proc, ms)
@@ -43,7 +43,7 @@ end
 ---@return external_agents.Supervisor
 function M.new(ctx, drivers)
 	local tx, rx = mare.task.channel()
-	local self = setmetatable({ drivers = drivers, requests = tx, live = {}, ready = {} }, Supervisor)
+	local self = setmetatable({ drivers = drivers, requests = tx, live = {}, versions = {} }, Supervisor)
 	-- Not owned by the plugin: on unload the workers still have to stop their processes. The effect
 	-- below waits for them and then ends this loop.
 	mare.task.spawn(function()
@@ -60,14 +60,14 @@ function M.new(ctx, drivers)
 	ctx:on("sandbox/changed", function(data)
 		local now = level.from_policy(data.policy)
 		for live in pairs(self.live) do
-			if level.narrowed(live.run, now) then
+			if live.run and level.narrowed(live.run, now) then
 				live:stop("permissions_changed")
 			end
 		end
 	end)
 	ctx:on("session/changed", function(data)
 		for live in pairs(self.live) do
-			if live.run.owner_session ~= data.session_id then
+			if live.run and live.run.owner_session ~= data.session_id then
 				live:stop("cancelled")
 			end
 		end
@@ -88,17 +88,27 @@ end
 ---@param run external_agents.Run
 ---@param agent external_agents.Agent
 ---@param prompt string
+---@param activity external_agents.Activity
 ---@param cancel mare.Token
-function Supervisor:delegate(run, agent, prompt, cancel)
-	local live = {
-		run = run,
-		agent = agent,
-		prompt = prompt,
-		cancel = cancel,
-		procs = {},
-		stopping = mare.task.token(),
-		closed = mare.task.token(),
-	}
+function Supervisor:delegate(run, agent, prompt, activity, cancel)
+	self:perform({ run = run, agent = agent, cwd = run.cwd, prompt = prompt, activity = activity, cancel = cancel })
+end
+
+--- Check one agent without a delegation. A check that has passed is only repeated after a failed run.
+---@param agent external_agents.Agent
+---@return string? version, external_agents.Failure? failure
+function Supervisor:probe(agent)
+	local job = { agent = agent, cwd = mare.cwd, cancel = mare.task.token() }
+	if not self.versions[agent.id] then
+		self:perform(job)
+	end
+	return self.versions[agent.id], job.failure
+end
+
+function Supervisor:perform(live)
+	live.procs = {}
+	live.stopping = mare.task.token()
+	live.closed = mare.task.token()
 	-- The first reason wins: a cancel that follows a narrowing does not relabel it.
 	function live:stop(code)
 		if not self.stop_code then
@@ -126,7 +136,7 @@ function Supervisor:shutdown()
 end
 
 function Supervisor:work(live)
-	local run = live.run
+	local agent = live.agent
 	local on_cancel = mare.task.spawn(function()
 		live.cancel:wait()
 		live:stop("cancelled")
@@ -135,7 +145,7 @@ function Supervisor:work(live)
 	local cause
 	local body = mare.task.spawn(function()
 		local ok, err = pcall(self.converse, self, live)
-		cause = not ok and failure.from(err, run.label) or nil
+		cause = not ok and failure.from(err, agent.label) or nil
 		finished:cancel()
 	end)
 	mare.task.select(function()
@@ -155,59 +165,69 @@ function Supervisor:work(live)
 		self:retire(proc, stop_code ~= nil)
 	end
 	if live.connection then
-		run.final = live.connection:answer()
+		live.run.final = live.connection:answer()
 		live.connection:close()
 	end
-	runs.finish(run, stop_code and stop_failure(run, stop_code) or cause)
+	if cause and not stop_code then
+		-- What the last check found may no longer hold, for example after a sign-out.
+		self.versions[agent.id] = nil
+	end
+	live.failure = stop_code and stop_failure(agent.label, stop_code) or cause
+	if live.run then
+		runs.finish(live.run, live.failure)
+	end
 	self.live[live] = nil
 	live.closed:cancel()
 end
 
---- Probe on first use, then one session and one turn.
+--- Check the agent unless that has passed before, then one session and one turn when there is a run.
 function Supervisor:converse(live)
 	local run, agent = live.run, live.agent
 	local driver = self.drivers[agent.driver]
 	local function spawn(args)
 		return self:spawn(live, args)
 	end
-	if not self.ready[agent.id] then
-		local in_time, ok, err = mare.task.timeout(PROBE_TIMEOUT_MS, pcall, driver.probe, agent, spawn)
+	if not self.versions[agent.id] then
+		local in_time, ok, result = mare.task.timeout(PROBE_TIMEOUT_MS, pcall, driver.probe, agent, spawn)
 		if not in_time then
 			failure.raise(
 				"process_failed",
-				("%s did not answer within %d s."):format(run.label, PROBE_TIMEOUT_MS // 1000)
+				("%s did not answer within %d s."):format(agent.label, PROBE_TIMEOUT_MS // 1000)
 			)
 		elseif not ok then
-			error(err, 0)
+			error(result, 0)
 		end
-		self.ready[agent.id] = true
+		self.versions[agent.id] = result
 		for _, proc in ipairs(live.procs) do
 			self:retire(proc, false)
 		end
 	end
+	if not run then
+		return
+	end
 	live.connection = driver.open(agent, spawn)
 	live.connection:start_thread(run)
 	run.status = "running"
-	live.connection:turn(run, live.prompt, runs.sink(run))
+	live.connection:turn(run, live.prompt, runs.sink(run, live.activity))
 end
 
 ---@return mare.Process
 function Supervisor:spawn(live, args)
-	local run, agent = live.run, live.agent
+	local agent = live.agent
 	local ok, proc = pcall(mare.proc.spawn, {
 		cmd = agent.command,
 		args = args,
-		cwd = run.cwd,
+		cwd = live.cwd,
 		env = agent.env,
 		env_include = agent.env_include,
 		stdin = true,
 		stderr = "pipe",
 	})
 	if not ok then
-		mare.log("debug", ("external-agents: %s: %s"):format(run.label, tostring(proc)))
+		mare.log("debug", ("external-agents: %s: %s"):format(agent.label, tostring(proc)))
 		failure.raise(
 			"not_installed",
-			("%s could not be started. Install it or check its `command`."):format(run.label)
+			("%s could not be started. Install it or check its `command`."):format(agent.label)
 		)
 	end
 	live.procs[#live.procs + 1] = proc
@@ -221,7 +241,7 @@ function Supervisor:spawn(live, args)
 			tail = (tail .. line .. "\n"):sub(-STDERR_TAIL_BYTES)
 		end
 		if tail ~= "" then
-			mare.log("debug", ("external-agents: %s stderr: %s"):format(run.label, tail))
+			mare.log("debug", ("external-agents: %s stderr: %s"):format(agent.label, tail))
 		end
 	end)
 	return proc

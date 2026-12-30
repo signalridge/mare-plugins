@@ -11,4 +11,5 @@ cmd = ["codex"]
 
 [provides]
 tools = ["delegate_codex"]
+commands = ["/external-agents"]
 hooks = ["app/shutdown", "sandbox/changed", "session/changed"]

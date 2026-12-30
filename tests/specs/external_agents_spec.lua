@@ -5,13 +5,15 @@ local support = dofile("tests/specs/support.lua")
 local describe, it, expect = t.describe, t.it, t.expect
 
 local FAKE = mare.fs.realpath("tests/fixtures/external-agents/fake_codex.py")
-local BUILTINS = { "llm", "tools", "agent", "context", "session", "approvals", "permissions" }
+local BUILTINS = { "llm", "commands", "tools", "agent", "context", "session", "approvals", "permissions" }
 local MODULES = {
+	"external_agents.activity",
 	"external_agents.failure",
 	"external_agents.jsonl",
 	"external_agents.level",
 	"external_agents.config",
 	"external_agents.run",
+	"external_agents.status",
 	"external_agents.supervisor",
 	"external_agents.tool",
 	"external_agents.drivers.codex",
@@ -71,7 +73,10 @@ local function start(scenario, opts)
 	local fake = { host = host, dir = dir, session = host:get("session"), asked = 0 }
 	fake.session:set_sandbox_mode(opts.mode or READ_ONLY)
 	host:load(support.load_lua("plugins/external-agents/init.lua"), {
-		agents = { codex = { command = opts.command or FAKE, env = env, env_include = opts.env_include } },
+		agents = {
+			codex = { command = opts.command or FAKE, env = env, env_include = opts.env_include },
+			absent = opts.absent,
+		},
 	})
 	expect.settled(host)
 
@@ -129,6 +134,12 @@ local function start(scenario, opts)
 		local task = mare.task.spawn(fake.delegate, nil, execute_opts)
 		fake.wait_until("the turn never started", fake.reply)
 		return task
+	end
+	function fake.play(next_scenario)
+		mare.fs.write(dir .. "/scenario.json", mare.json.encode(next_scenario))
+	end
+	function fake.status()
+		return host:get("commands"):run("/external-agents").result
 	end
 	-- Every process the CLI logged, itself included.
 	function fake.no_process()
@@ -285,12 +296,12 @@ describe("external-agents", function()
 		expect.eq(broken.error_code, "external_agent.process_failed")
 		expect.match(broken.content, "stopped accepting input")
 
-		mare.fs.write(fake.dir .. "/scenario.json", mare.json.encode({ exit_on_thread = true }))
+		fake.play({ exit_on_thread = true })
 		local exited = fake.delegate()
 		expect.eq(exited.error_code, "external_agent.process_failed")
 		expect.match(exited.content, "exited with code 7")
 
-		mare.fs.write(fake.dir .. "/scenario.json", "{}")
+		fake.play({})
 		expect.falsy(fake.delegate().is_error)
 	end)
 
@@ -400,6 +411,80 @@ describe("external-agents", function()
 		fake = start({ env = { key } }, { env_include = { key } })
 		fake.delegate()
 		expect.eq(fake.log("env")[1], { [key] = "ambient" })
+	end)
+
+	-- dim codex-driver.test.mjs:896 (streams progress), :1277 (only of the accepted turn).
+	it("shows what Codex is doing while it runs, in few updates", function()
+		local function event(method, params, thread)
+			params.threadId, params.turnId = thread or "thread-1", "turn-1"
+			return { method = method, params = params }
+		end
+		local function command(method, id, line, exit_code)
+			local item = { type = "commandExecution", id = id, command = line, exitCode = exit_code }
+			return event(method, { item = item })
+		end
+		local function text(delta, thread)
+			return event("item/agentMessage/delta", { itemId = "message", delta = delta }, thread)
+		end
+		local change = { type = "fileChange", status = "completed", changes = { { path = mare.cwd .. "/src/a.rs" } } }
+		local events = {
+			event("item/reasoning/summaryTextDelta", { itemId = "r", summaryIndex = 0, delta = "Looking at " }),
+			command("item/started", "c1", "/bin/bash -lc 'cargo test'"),
+			event("item/reasoning/summaryTextDelta", { itemId = "r", summaryIndex = 0, delta = "the test" }),
+			command("item/started", "c2", "python3 -c 'print(1)'"),
+			command("item/completed", "c1", "/bin/bash -lc 'cargo test'", 101),
+			event("item/completed", { item = change }),
+			text("not this thread", "thread-2"),
+			text("Fixed it.\n\nTests "),
+		}
+		-- Spread over a second: only the interval between updates can merge these.
+		local deltas = {}
+		for i = 1, 200 do
+			deltas[i] = text(".")
+		end
+		local fake = start({ early = events, paced = deltas, hold = true })
+		local updates = {}
+		local task = mare.task.spawn(fake.delegate, nil, {
+			on_update = function(partial)
+				updates[#updates + 1] = partial.output
+			end,
+		})
+		fake.wait_until("the last activity never showed", function()
+			return updates[#updates]
+				== table.concat({
+					"Looking at the test",
+					"$ cargo test · exit 101",
+					"$ python3 -c 'print(1)'",
+					"✎ src/a.rs",
+					"Fixed it.",
+					"Tests " .. ("."):rep(200),
+				}, "\n")
+		end)
+		expect.truthy(#updates < 100, ("%d updates"):format(#updates))
+		mare.fs.write(fake.dir .. "/release", "")
+		expect.falsy(task:wait().is_error)
+	end)
+
+	it("reports each agent's state, checking a working CLI again only after a failed run", function()
+		local fake = start({}, { absent = { driver = "codex", command = "no-such-agent-cli" } })
+		local function checks()
+			local count = 0
+			for _, argv in ipairs(fake.log("argv")) do
+				count = count + (argv[1] == "--version" and 1 or 0)
+			end
+			return count
+		end
+		expect.match(fake.status(), "absent: Not installed.*Codex: Ready · 0%.181%.0")
+		expect.falsy(fake.host:get("tools"):get("delegate_absent"))
+		fake.status()
+		expect.falsy(fake.delegate().is_error)
+		expect.eq(checks(), 1)
+		expect.truthy(fake.no_process())
+
+		fake.play({ exit_on_thread = true, account = { requiresOpenaiAuth = true } })
+		expect.truthy(fake.delegate().is_error)
+		expect.match(fake.status(), "Codex: Sign%-in needed\n  .*codex login")
+		expect.eq(checks(), 2)
 	end)
 
 	it("asks once under auto, before Codex starts", function()

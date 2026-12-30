@@ -134,12 +134,40 @@ function Connection:answer_request(method, params)
 	return answer(params)
 end
 
+-- Codex reports the argv it ran as one quoted line. The shell around a script is noise, and its own
+-- UI hides it too.
+local function script_of(command)
+	local argv = mare.text.shell_split(command)
+	if argv and #argv == 3 and argv[1]:find("sh$") and argv[2]:find("^%-l?c$") then
+		return argv[3]
+	end
+	return command
+end
+
 local OBSERVED = {
 	-- Only its turn id matters, while the response to `turn/start` is outstanding.
 	["turn/started"] = function() end,
+	["item/agentMessage/delta"] = function(self, params)
+		self.sink.progress("text", params.delta, params.itemId)
+	end,
+	["item/reasoning/summaryTextDelta"] = function(self, params)
+		self.sink.progress("thinking", params.delta, ("%s/summary/%s"):format(params.itemId, params.summaryIndex))
+	end,
+	["item/reasoning/textDelta"] = function(self, params)
+		self.sink.progress("thinking", params.delta, ("%s/text/%s"):format(params.itemId, params.contentIndex))
+	end,
+	["item/started"] = function(self, params)
+		local item = params.item
+		if item.type == "commandExecution" then
+			self.sink.progress("command", script_of(item.command), item.id)
+		end
+	end,
 	["item/completed"] = function(self, params)
 		local item = params.item
-		if item.type == "fileChange" and item.status == "completed" then
+		if item.type == "commandExecution" then
+			local outcome = item.exitCode and ("exit %d"):format(item.exitCode) or item.status
+			self.sink.progress("command", script_of(item.command), item.id, outcome)
+		elseif item.type == "fileChange" and item.status == "completed" then
 			for _, change in ipairs(item.changes) do
 				self.sink.changed(change.path)
 			end
@@ -288,9 +316,10 @@ local function older(a, b)
 	return false
 end
 
---- Whether the installed CLI can run a delegation; raises the reason when it cannot.
+--- The version of an installed CLI that can run a delegation; raises the reason when it cannot.
 ---@param agent external_agents.Agent
 ---@param spawn fun(args: string[]): mare.Process
+---@return string version
 function M.probe(agent, spawn)
 	local label = agent.label
 	local proc = spawn({ "--version" })
@@ -324,6 +353,7 @@ function M.probe(agent, spawn)
 	if account.requiresOpenaiAuth and not account.account then
 		failure.raise("auth_required", ("%s is not signed in. Run `codex login`, then try again."):format(label))
 	end
+	return table.concat(version, ".")
 end
 
 M.open = connect

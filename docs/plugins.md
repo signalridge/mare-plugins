@@ -18,6 +18,7 @@ Reference for the 25 plugins in `mare-plugins`: manifest metadata, slash command
   - `plan-mode` follows optional `usage` (omits the context-usage label in the review dialog when absent), `workflows` (reads the active registered workflow tool name for the plan-mode gate), and `options` (fallback lookup for `plugins.workflow.tool_name` when `workflows` is absent).
   - `codemode` follows optional `context` and `commands`.
   - `terminals` follows optional `jobs` (required for `run_in_background = true`).
+  - `external-agents` follows optional `commands`.
   - `mermaid` follows optional `commands`.
   - `workflow` follows optional `session`, `context`, `jobs`, `commands`, `ui`, and `agent` (the notice about runs a crash left open).
   - `team` follows optional `session`, `context`, `ui`, and `commands`.
@@ -409,7 +410,8 @@ Delegates a self-contained task to a coding agent CLI installed on this machine 
 - **Category**: `tools` (`recommended.cmd = { "codex" }`)
 - **Injects**: `tools`, `session`
 - **Tools**:
-  - `delegate_<id>` (`delegate_codex` by default), one per configured agent whose command is installed: required `prompt`; optional `description`, `cwd` (inside the workspace), `model`. Unconfined, so mare asks before each call.
+  - `delegate_<id>` (`delegate_codex` by default), one per configured agent whose command is installed: required `prompt`; optional `description`, `cwd` (inside the workspace), `model`. Unconfined, so mare asks before each call. The card streams the agent's activity while it runs.
+- **Command**: `/external-agents` lists the configured agents and whether each one is ready.
 - **Options**:
   - `agents` (`map`, default `{}`): agents by id. `codex` adjusts the built-in preset; any other id needs `driver = "codex"` and `command`. Other fields: `label`, `description`, `model`, `env`, `env_include`, `enabled`.
 - **Error codes**: `external_agent.not_installed`, `.auth_required`, `.misconfigured`, `.unsupported`, `.process_failed`, `.protocol_error`, `.permissions_changed`, `.cancelled`; `invalid_arguments` for a refused `cwd`.

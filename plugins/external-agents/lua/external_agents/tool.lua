@@ -1,4 +1,5 @@
 -- The model-facing `delegate_<id>` tool and its card.
+local activity = require("external_agents.activity")
 local level = require("external_agents.level")
 local runs = require("external_agents.run")
 
@@ -45,17 +46,31 @@ local function description(agent)
 	return agent.description and (text .. " " .. agent.description) or text
 end
 
+local function tokens(usage)
+	local total = usage.input + usage.output
+	return total < 1000 and ("%d tokens"):format(total) or ("%.1fk tokens"):format(total / 1000)
+end
+
 local function render(_, result, expanded)
 	local run = result and result.details
 	if type(run) ~= "table" or not run.run_id then
 		return nil
 	end
 	local status = { completed = "Completed", cancelled = "Cancelled" }
-	local line = mare.ui
+	local outcome = mare.ui
 		.Span(status[run.status] or ("Failed – " .. run.error.code))
 		:hl(run.status == "failed" and "MareError" or "MareDim")
+	local facts = { run.level }
+	if run.model then
+		table.insert(facts, 1, run.model)
+	end
+	if run.usage then
+		facts[#facts + 1] = tokens(run.usage)
+	end
 	---@type mare.Node[]
-	local nodes = { mare.ui.Line({ line }) }
+	local nodes = {
+		mare.ui.Line({ outcome, mare.ui.Span(" · " .. table.concat(facts, " · ")):hl("MareDim") }),
+	}
 	if run.status == "failed" then
 		nodes[#nodes + 1] = mare.ui.Paragraph(run.error.message)
 	end
@@ -95,7 +110,12 @@ function M.register(ctx, agent, supervisor)
 				owner_session = ctx.session:info().session_id,
 				confinement = confinement,
 			})
-			supervisor:delegate(run, agent, args.prompt, tctx.cancel)
+			local feed = activity.new()
+			mare.task.select(function()
+				supervisor:delegate(run, agent, args.prompt, feed, tctx.cancel)
+			end, function()
+				feed:follow(tctx.update)
+			end)
 			return runs.result(run)
 		end,
 	})

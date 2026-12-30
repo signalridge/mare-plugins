@@ -6,11 +6,15 @@ Lets the model hand a self-contained task to another coding agent installed on y
 delegate_codex{ prompt = "...", description = "fix flaky test" }
 ```
 
+While Codex works, the tool card shows its latest messages, the commands it runs with their exit codes, and the files it changes. The finished card shows the outcome, the model if one was set, the permission mode the run started under, and the tokens Codex reports.
+
 The result ends with one line naming the outcome, the run, the Codex session (`codex resume <session>` opens it) and the files Codex reports as changed.
 
 ## Setup
 
 Install the Codex CLI (0.181.0 or later) and run `codex login`. The tool appears when the `codex` command is found; enabling the plugin is the only opt-in. The first delegation checks the CLI's version and sign-in, and says what to fix when it cannot be used.
+
+`/external-agents` lists the configured agents with their state (ready with the CLI version, not installed, sign-in needed, misconfigured, unsupported version, not responding) and shows how to fix one that is not ready. A check that passed is reused until a delegation to that agent fails or the plugin is reloaded; one that failed is repeated each time.
 
 Older Codex versions are refused because they record a project as trusted in your Codex config when another program starts a writable session in it. From 0.181.0 on, Codex refuses instead: open the project in Codex once and choose whether to trust it.
 

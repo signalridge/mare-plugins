@@ -1,4 +1,6 @@
 -- The record of one delegation and what the model reads when it ends.
+local COMMAND_CELLS = 160
+
 local M = {}
 
 ---@param agent external_agents.Agent
@@ -25,15 +27,25 @@ end
 
 --- What a driver reports while its turn runs.
 ---@param run external_agents.Run
+---@param activity external_agents.Activity
 ---@return external_agents.Sink
-function M.sink(run)
+function M.sink(run, activity)
 	local seen = {}
 	return {
+		progress = function(kind, text, id, outcome)
+			if kind == "command" then
+				local line = "$ " .. mare.text.trunc_width(text:gsub("%s+", " "), COMMAND_CELLS)
+				activity:set(id, outcome and ("%s · %s"):format(line, outcome) or line)
+			else
+				activity:stream(id, text)
+			end
+		end,
 		changed = function(path)
 			local prefix = run.cwd .. "/"
 			if path:sub(1, #prefix) == prefix then
 				path = path:sub(#prefix + 1)
 			end
+			activity:push((mare.ui.icon_set() == "ascii" and "~ " or "✎ ") .. path)
 			if not seen[path] then
 				seen[path] = true
 				run.changed[#run.changed + 1] = path
