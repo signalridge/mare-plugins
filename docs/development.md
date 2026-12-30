@@ -9,6 +9,7 @@ This page covers the repository layout, `mare-plugin.toml` manifest rules, servi
 - `plugins/<name>/`: 25 plugin directories containing `mare-plugin.toml`, `init.lua`, `README.md`, `NEWS.md`, optional `lua/<mod>/...` modules, optional `types.lua`, and optional co-located Web Panel sources/assets (`web/`, `dist/`, `web-build.json`).
 - `packages/panel-sdk/`: lightweight workspace SDK (`@mare-web/panel-sdk`) implementing Mare's `mare.panel/1` iframe bridge, theme tokens, and shared panel UI helpers (`scripts/build_web_panels.mjs` builds and verifies plugin `dist/` bundles and `web-build.json`).
 - `themes/`: 37 Lua flavor files and `themes/syntax/*.tmTheme`.
+- Packages may also ship saved workflow scripts under `workflows/<name>.lua` (with a leading `--[=[workflow {...} ]=]` JSON metadata header whose `name` matches the file stem); the `workflow` plugin discovers them after user and trusted project workflows.
 - `tests/`: manifest validators, `service-contracts.lua`, `mare.test` unit specs (`tests/specs/`), and Python/Bash E2E scripts.
 
 ## Manifest schema

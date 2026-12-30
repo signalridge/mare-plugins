@@ -294,6 +294,7 @@ function M.new(deps)
 				run_id = attempt.run_id,
 				resume_of = attempt.resume_of,
 				replay = attempt.replay,
+				source = attempt.source,
 				job_id = job_id,
 				cancel = bg_cancel,
 				cwd = origin_cwd,
