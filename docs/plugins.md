@@ -20,7 +20,7 @@ Reference for the 25 plugins in `mare-plugins`: manifest metadata, slash command
   - `terminals` follows optional `jobs` (required for `run_in_background = true`).
   - `external-agents` follows optional `commands`.
   - `mermaid` follows optional `commands`.
-  - `workflow` follows optional `session`, `context`, `jobs`, `commands`, `ui`, and `agent` (the notice about runs a crash left open).
+  - `workflow` follows optional `session`, `context`, `jobs`, `commands`, `ui`, `plan_mode`, and `agent` (the notice about runs a crash left open).
   - `team` follows optional `session`, `context`, `ui`, and `commands`.
 
 ### Core capability and runtime boundaries
@@ -160,7 +160,7 @@ Whole-list task checklists with diff tracking, collapsible UI progress widget, a
 
 ### `workflow`
 
-Deterministic Lua multi-agent workflow orchestration running inside a bounded `mare.sandbox` VM, integrated with the core `tasks` dock (`kind = "workflow"`), optional background job tracking, and durable session records (`workflow/run-start`, `workflow/agent-start`, `workflow/agent-end`, `workflow/run-end`, plus `workflow/run-input`, `workflow/agent-value` and `workflow/run-result` for resuming). An interrupted, cancelled or failed run continues with `resume = "<run_id>"` without running its finished agents again. See [plugins/workflow/README.md](../plugins/workflow/README.md).
+Deterministic Lua multi-agent workflow orchestration running inside a bounded `mare.sandbox` VM, integrated with the core `tasks` dock (`kind = "workflow"`), optional background job tracking, and durable session records (`workflow/run-start`, `workflow/agent-start`, `workflow/agent-end`, `workflow/run-end`, plus `workflow/run-input`, `workflow/agent-value` and `workflow/run-result` for resuming). An interrupted, cancelled, paused or failed run continues with `resume = "<run_id>"` (or `/workflow resume [run_id]`) without running its finished agents again; `/workflow pause [run_id]` drains in-flight agents and ends the run as `paused`. See [plugins/workflow/README.md](../plugins/workflow/README.md).
 
 - **Category**: `agent` (`provide = { "workflows" }`)
 - **Injects**: `tools`, `task`, `bus` (follows optional `session`, `context`, `jobs`, `commands`, `ui`, `subagent`, `tasks`, `agent`)
@@ -168,8 +168,8 @@ Deterministic Lua multi-agent workflow orchestration running inside a bounded `m
   - Required: either `resume` (`string`, the `run_id` of a recorded run) alone, or `script` (`string`, Lua ending with `return <json-value>`) with `meta` (`{ name, description, when_to_use?, phases? }`, where `name` is lowercase kebab-case 1..64 chars matching `^[a-z][a-z0-9-]*$` with no consecutive `--` and no trailing `-`, and `phases` entries take `{ title, detail?, model? }`).
   - Optional: `args` (JSON object exposed as `args`; not with `resume`), `run_in_background` (`boolean`, requires optional `jobs` service).
   - Script globals: `agent(prompt, opts?)`, `parallel(fns)`, `pipeline(items, stage1, ...)`, `phase(title)`, `log(msg)`, `args`, `json`. `setTimeout`, `clearTimeout`, and `sleep` are hidden from scripts.
-- **Command**: `/workflow [on|off|status]` (persists `workflow_enabled` in `state.json`)
-- **Service (`workflows`, `expose = "both"`)**: `tool_name()` (`host` scope, `access = "peer"`) — returns the currently registered workflow tool name captured when the plugin applied (not a pending un-reloaded `plugins.workflow.tool_name` option update); `snapshot()` and `inspect(run_id)` (`session` scope, `access = "peer"`).
+- **Command**: `/workflow [on|off|status|resume [run_id]|pause [run_id]]` (persists `workflow_enabled` in `state.json`; `status` lists the latest 10 session runs; `resume` opens a picker and runs as a background job under live policy, refused in plan mode; `pause` drains in-flight agents)
+- **Service (`workflows`, `expose = "both"`)**: `tool_name()` (`host` scope, `access = "peer"`) — returns the currently registered workflow tool name captured when the plugin applied (not a pending un-reloaded `plugins.workflow.tool_name` option update); `snapshot()` and `inspect(run_id)` (`session` scope, `access = "peer"`, with optional `resumable`, `resume_of`, `reused`, `counts.paused`, and lazy inspect-only `result_text`).
 - **Web Panel (`[web]`)**: `panel_id = "runs"`, `slot = "inspector"`, `scope = "session"` (`dist/index.html`, `web-build.json`)
 - **Bus events**: emits `workflow/changed`, `workflow/started`, `workflow/phase`, `workflow/log`, `workflow/agent-started`, `workflow/agent-completed`, and `workflow/completed` on `ctx.bus` with bus listener isolation.
 - **Options**:

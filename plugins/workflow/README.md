@@ -8,7 +8,9 @@ The `workflow` tool starts disabled by default (`tool_enabled = false`) and togg
 
 - `/workflow on`: enable the `workflow` tool and prompt guidance.
 - `/workflow off`: disable the `workflow` tool and prompt guidance.
-- `/workflow` or `/workflow status`: show current status and the number of recorded workflow runs in the active session.
+- `/workflow` or `/workflow status`: when a picker is available and the session has recorded runs, opens a `mare.ui.select` list of up to the 10 latest runs (titled with the on/off state, sharing the resume picker's row format, phase preview and `resumable` mark). Picking a resumable run opens a second `Close` / `Resume` prompt so Enter alone never starts a run. When no picker is available (for example `mare -p` or RPC without a UI) or there are no recorded runs, prints the text list instead.
+- `/workflow resume [run_id]`: continue a resumable run as a background job under the session's live permission policy and sandbox (with the tool ceiling derived from `llm:current()` only). Without `run_id`, opens a picker showing each resumable run's status, name, progress, age and a phase-count preview. Refused while plan mode is active or pending, or when the `jobs` service is unavailable.
+- `/workflow pause [run_id]`: cooperatively pause an active run; see [Pausing a run](#pausing-a-run). Without `run_id`, pauses the sole active run or opens a picker when more than one is active.
 
 ## Tool (`workflow`)
 
@@ -30,13 +32,19 @@ Every result names its run, for example `workflow "pr-review" (run wf-1a2b3c4d5e
 
 ## Resuming a run
 
-A run that was interrupted, cancelled or failed can be continued with `resume = "<run_id>"`, in the same session. It becomes a new run with its own id that executes the recorded script with the recorded `args`, `meta` and working directory. Agents that already finished are not run again: their recorded values are returned to the script at once. All others (failed, cancelled, interrupted or never started) run live. The result reports the counts, for example `(run wf-new, resumed from wf-old) completed (40 agents, 35 reused, 5 ran again).`
+A run that was interrupted, cancelled, paused or failed can be continued with `resume = "<run_id>"` (or `/workflow resume [run_id]`), in the same session. It becomes a new run with its own id that executes the recorded script with the recorded `args`, `meta` and working directory. Agents that already finished are not run again: their recorded values are returned to the script at once. All others (failed, cancelled, interrupted or never started) run live. The result reports the counts, for example `(run wf-new, resumed from wf-old) completed (40 agents, 35 reused, 5 ran again).`
 
 - **What is reused**: an `agent()` call whose input is identical to that of a finished agent. The input is the prompt, the type, `model`, `effort` and `system` (after type and phase defaults), `tools`, `cwd` and `schema` as the script gave them. `label` and `phase` do not count, and neither does the order in which agents finished.
 - **Pass results on**: when a rerun agent's output goes into a later prompt, that prompt changes and the later agent runs again as well. A script that ignores a `nil` from a failed `agent()` and then starts an agent with a constant prompt that relies on the failed agent's file changes gets the old value of that later agent. Put upstream results into downstream prompts, or check for `nil`.
 - **Completed runs**: resuming one returns its stored result and runs nothing, even if some of its agents failed. This is also how to get back the result of a background run whose job output is gone.
 - **Refused**: runs that are still running or already being resumed, runs recorded by older versions, runs whose script is larger than 256 KiB, and runs whose working directory no longer exists.
 - **After a crash**: when a session is opened and the tool is enabled, the model is told once which resumable runs were still running when the session was last closed. Nothing continues on its own; the model is asked to resume a run only if you want it to.
+
+## Pausing a run
+
+`/workflow pause [run_id]` drains an active run instead of killing it mid-flight: only children that are already running finish and record their outputs, while the pause notice counts only those running children. Queued agents waiting for a concurrency slot never start a child; they settle as `cancelled` (closing their dock entry and releasing any slot) and park so the script does not continue. New `agent()` calls park without allocating a sequence number or writing `workflow/agent-start`. Once nothing is in flight, the VM stops and the run ends with status `paused` (no `workflow/run-result` is written). The returned text tells the model not to resume the run unless you ask; continue it later with `/workflow resume` or `resume = "<run_id>"`.
+
+Immediate cancellation (Esc, the tasks dock, or `job_kill`) stays immediate and takes precedence over a pending pause; cancelled runs remain resumable.
 
 ## Script globals and helpers
 
@@ -68,7 +76,7 @@ return { count = reviews.n, reviews = reviews, errors = errors }
 ## Events, tasks, and session records
 
 - **Live `tasks` dock integration**: runs register with the optional core `tasks` service (`kind = "workflow"`, phase progress, cooperative cancellation) and attach each member under `parent_id = run_id` with `phase`, `subagent_id` binding, live tool progress, and per-member cancellation.
-- **Service (`workflows`, `expose = "both"`, `access = "peer"`)**: `workflows:tool_name()` (`host` scope) returns the active registered workflow tool name captured at plugin startup/reload (never an un-reloaded `plugins.workflow.tool_name` option update); `workflows:snapshot()` and `workflows:inspect(run_id)` (`session` scope) return detached read-only run/phase/agent projections for the Web Panel (`panel_id = "runs"`, `slot = "inspector"`, `scope = "session"`).
+- **Service (`workflows`, `expose = "both"`, `access = "peer"`)**: `workflows:tool_name()` (`host` scope) returns the active registered workflow tool name captured at plugin startup/reload (never an un-reloaded `plugins.workflow.tool_name` option update); `workflows:snapshot()` and `workflows:inspect(run_id)` (`session` scope) return detached read-only run/phase/agent projections for the Web Panel (`panel_id = "runs"`, `slot = "inspector"`, `scope = "session"`). Runs include optional `resumable`, `resume_of` and `reused` fields; `result_text` is inspect-only and read lazily from `workflow/run-result`. `snapshot().counts` includes `paused`.
 - **Durable history**: on writable non-ephemeral parent sessions, the engine writes serialized monotonic records (`workflow/run-start`, `workflow/agent-start`, `workflow/agent-end`, `workflow/run-end`) and registers a `workflow/run-start` entry renderer so `/resume` reconstructs run summaries (marking unfinished runs `interrupted`). Three more kinds are read only to resume a run: `workflow/run-input` (script, args and working directory), `workflow/agent-value` (the value of a finished agent) and `workflow/run-result` (the result text). Switching sessions cancels active runs for the previous session; they can be resumed later.
 - **Bus events**: emits `workflow/changed`, `workflow/started`, `workflow/phase`, `workflow/log`, `workflow/agent-started`, `workflow/agent-completed`, and `workflow/completed` on `ctx.bus` with bus listener isolation.
 

@@ -800,6 +800,100 @@ describe("@mare-web/panel-sdk and official web panels", () => {
     }
   });
 
+  test("workflow panel shows resumed-from link, reused count, and result_text", async () => {
+    const dom = installMockDom();
+    const controller = new AbortController();
+    const inspectedIds: string[] = [];
+
+    const runOld = {
+      run_id: "wf-old",
+      name: "Old Run",
+      description: "first attempt",
+      status: "paused",
+      background: false,
+      duration_ms: 100,
+      resumable: true,
+      counts: { total: 2, running: 0, queued: 0, completed: 1, failed: 0, cancelled: 0, interrupted: 0 },
+      phases: [],
+      agents: [],
+      logs: [],
+    };
+    const runNew = {
+      run_id: "wf-new",
+      name: "New Run",
+      description: "second attempt",
+      status: "completed",
+      background: true,
+      duration_ms: 200,
+      resumable: true,
+      resume_of: "wf-old",
+      reused: 1,
+      result_text: '{"ok":true}',
+      counts: { total: 2, running: 0, queued: 0, completed: 2, failed: 0, cancelled: 0, interrupted: 0 },
+      phases: [],
+      agents: [],
+      logs: [],
+    };
+
+    const mockCtx: MarePanelContext = {
+      binding: {
+        scope: "session",
+        plugin: "workflow",
+        panel_id: "runs",
+        instance_id: "inst-wf-resume",
+        mount_generation: "gen-1",
+        session_id: "sess-1",
+        session_epoch: "epoch-1",
+      },
+      methods: ["workflows.snapshot", "workflows.inspect"],
+      theme: null,
+      signal: controller.signal,
+      call<T>(method: string, params?: unknown): Promise<T> {
+        if (method === "workflows.snapshot") {
+          return Promise.resolve({
+            enabled: true,
+            tool_name: "workflow",
+            counts: { total: 2, running: 0, completed: 1, failed: 0, cancelled: 0, interrupted: 0, paused: 1 },
+            runs: [runOld, runNew],
+          } as T);
+        }
+        const runId = (params as { run_id: string }).run_id;
+        inspectedIds.push(runId);
+        return Promise.resolve((runId === "wf-old" ? runOld : runNew) as T);
+      },
+      onThemeChange() {
+        return () => {};
+      },
+      releaseFocus() {},
+    };
+
+    try {
+      const cleanup = await mountWorkflowPanel(mockCtx);
+      try {
+        await new Promise((r) => setTimeout(r, 15));
+        const text = dom.walkNodes().map((n) => n.textContent).join("\n");
+        expect(text).toContain("1 reused");
+        expect(text).toContain("resumed from wf-old");
+        expect(text).toContain('{"ok":true}');
+
+        const linkBtn = dom.walkNodes().find(
+          (n) => n.tagName === "button" && (n.textContent ?? "").includes("resumed from wf-old"),
+        );
+        expect(linkBtn).toBeDefined();
+        linkBtn!.click();
+        await new Promise((r) => setTimeout(r, 15));
+        expect(inspectedIds).toContain("wf-old");
+        const pausedBadges = dom.walkNodes().filter((n) => n.textContent === "paused");
+        expect(pausedBadges.some((n) => n.className.includes("badge-warning"))).toBe(true);
+      } finally {
+        controller.abort();
+        cleanup();
+      }
+    } finally {
+      dom.restore();
+    }
+  });
+
   test("terminals panel discards stale terminals.inspect replies and isolates inspect errors", async () => {
     const dom = installMockDom();
     const controller = new AbortController();

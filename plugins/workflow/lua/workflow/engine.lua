@@ -11,6 +11,7 @@ local child_tools_mod = require("workflow.child_tools")
 local members_mod = require("workflow.members")
 local agent_spawn = require("workflow.agent_spawn")
 local background = require("workflow.background")
+local pause_mod = require("workflow.pause")
 local resume_mod = require("workflow.resume")
 
 local M = {}
@@ -94,6 +95,34 @@ function M.new(deps)
 		return false
 	end
 
+	--- Run ids currently executing in this process, sorted for stable display.
+	function E.active_ids()
+		local ids = {}
+		for run_id in pairs(active_runs) do
+			ids[#ids + 1] = run_id
+		end
+		table.sort(ids)
+		return ids
+	end
+
+	--- Request a cooperative pause: new agent() calls park, in-flight children finish and record,
+	--- and the run ends with status "paused". Cancel (Esc / job_kill) stays immediate.
+	function E.pause(run_id)
+		local state = active_runs[run_id]
+		if not state then
+			for _, entry in pairs(pending_bg) do
+				if entry.run_id == run_id then
+					return false, ("run %s is still starting"):format(run_id)
+				end
+			end
+			return false, ("run %s is not running"):format(run_id)
+		end
+		if state.pause then
+			return state.pause.request()
+		end
+		return false, ("run %s is not running"):format(run_id)
+	end
+
 	local resume = resume_mod.new({ svc = svc, is_active = E.is_active })
 
 	if ctx and type(ctx.effect) == "function" then
@@ -170,6 +199,8 @@ function M.new(deps)
 		local concurrency = config.resolve_concurrency(cfg)
 		local sem = make_semaphore(concurrency)
 		local cancel = exec_opts.cancel and exec_opts.cancel:child() or mare.task.token()
+		local pause_stop = cancel:child()
+		local run_done = mare.task.token()
 		local run_id = exec_opts.run_id
 		local resume_of = exec_opts.resume_of
 		local run_label = ('workflow "%s" (%s)'):format(meta.name, run_ref(run_id, resume_of))
@@ -189,7 +220,23 @@ function M.new(deps)
 				ephemeral = sess_info.ephemeral == true,
 				owner = type(sess_owner) == "string" and sess_owner or nil,
 			}
-		local run_state = { cancel = cancel, origin = origin_session, session_switched = false }
+		local active_handles = {}
+		local inflight_tasks = {}
+		local pending_writes = {}
+		local task_disposers = { root = nil, members = {} }
+		local finished_normally = false
+		local tool_ceiling = exec_opts.tool_ceiling or {}
+		local eff_stop_grace_ms = resolve_effective_stop_grace(cfg, exec_opts)
+		local pause = pause_mod.new({
+			run_id = run_id,
+			cancel = cancel,
+			pause_stop = pause_stop,
+			run_done = run_done,
+			inflight_tasks = inflight_tasks,
+			active_handles = active_handles,
+			deadline_ms = (cfg.child_timeout_ms or 7200000) + eff_stop_grace_ms,
+		})
+		local run_state = { cancel = cancel, origin = origin_session, session_switched = false, pause = pause }
 		active_runs[run_id] = run_state
 
 		local function session_switched()
@@ -213,7 +260,6 @@ function M.new(deps)
 			}
 		end
 
-		local eff_stop_grace_ms = resolve_effective_stop_grace(cfg, exec_opts)
 		local stop_deadline_clock = nil
 		local function ensure_stop_deadline()
 			if not stop_deadline_clock then
@@ -278,13 +324,6 @@ function M.new(deps)
 			effort = exec_opts.effort,
 		}
 
-		local active_handles = {}
-		local inflight_tasks = {}
-		local pending_writes = {}
-		local task_disposers = { root = nil, members = {} }
-		local finished_normally = false
-		local tool_ceiling = exec_opts.tool_ceiling or {}
-
 		local members = members_mod.new({
 			ctx = ctx,
 			svc = svc,
@@ -310,6 +349,7 @@ function M.new(deps)
 		local _run_guard <close> = setmetatable({}, {
 			__close = function()
 				active_runs[run_id] = nil
+				pause.stop()
 				stop_cancel_watcher()
 				if not finished_normally then
 					cancel:cancel()
@@ -446,6 +486,8 @@ function M.new(deps)
 				run = run,
 				run_id = run_id,
 				cancel = cancel,
+				pause_stop = pause_stop,
+				is_paused = pause.is_paused,
 				origin_session = origin_session,
 				phase_meta = phase_meta,
 				tool_ceiling = tool_ceiling,
@@ -473,13 +515,19 @@ function M.new(deps)
 			args = params.args or {},
 			cfg = vm_cfg,
 			concurrency = concurrency,
-			cancel = cancel,
+			cancel = pause_stop,
 			sandbox_new = deps.sandbox_new,
 			callbacks = callbacks,
 		})
 
 		-- Cooperative cancellation & grace wait if any child handles/tasks remain open.
-		if vm_res.cancelled or session_switched() or next(inflight_tasks) ~= nil or next(active_handles) ~= nil then
+		local pause_drained = pause.is_paused() and not cancel:is_cancelled() and not session_switched()
+		if
+			(vm_res.cancelled and not pause_drained)
+			or session_switched()
+			or next(inflight_tasks) ~= nil
+			or next(active_handles) ~= nil
+		then
 			local deadline = ensure_stop_deadline()
 			cancel:cancel()
 			local wait_helpers = {}
@@ -544,11 +592,16 @@ function M.new(deps)
 		end
 
 		await_pending_writes()
+		pause.stop()
 		stop_cancel_watcher()
 		active_runs[run_id] = nil
 		run.ended_at_ms = now_ms()
 		run.duration_ms = math.max(0, run.ended_at_ms - run.started_at_ms)
-		if vm_res.cancelled or run_state.session_switched then
+		if cancel:is_cancelled() or run_state.session_switched then
+			run.status = "cancelled"
+		elseif pause.is_paused() then
+			run.status = "paused"
+		elseif vm_res.cancelled then
 			run.status = "cancelled"
 		elseif not vm_res.ok then
 			run.status = "failed"
@@ -573,6 +626,8 @@ function M.new(deps)
 		-- nil for a run that resumes nothing: it has no reuse to report
 		local reused = resume_of and run.reused or nil
 		local reran = resume_of and run.total - run.reused or nil
+		run.has_result = result_text ~= nil
+		run.reused = reused
 
 		writer.run_end({
 			run_id = run_id,
@@ -614,6 +669,19 @@ function M.new(deps)
 
 		local progress = ("%d of %d agents finished"):format(run.completed, run.total)
 			.. (resume_of and (", %d reused"):format(reused) or "")
+		if run.status == "paused" then
+			job_log("workflow paused")
+			return {
+				content = ("%s was paused by the user: %s. Do not resume it unless the user asks; it can be continued later with resume = %q or /workflow resume."):format(
+					run_label,
+					progress,
+					run_id
+				),
+				paused = true,
+				stop_unconfirmed = run.stop_unconfirmed == true,
+				details = { run = run },
+			}
+		end
 		if vm_res.cancelled or run_state.session_switched then
 			job_log("workflow cancelled")
 			return {

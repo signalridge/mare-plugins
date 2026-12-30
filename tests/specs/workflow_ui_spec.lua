@@ -16,6 +16,7 @@ local wf_plugin = support.load_plugin("workflow", {
 	"workflow.resume",
 	"workflow.notice",
 	"workflow.vm",
+	"workflow.projection",
 	"workflow.summary",
 	"workflow.policy",
 	"workflow.runner",
@@ -23,7 +24,9 @@ local wf_plugin = support.load_plugin("workflow", {
 	"workflow.members",
 	"workflow.agent_spawn",
 	"workflow.background",
+	"workflow.pause",
 	"workflow.engine",
+	"workflow.commands",
 })
 
 local config = require("workflow.config")

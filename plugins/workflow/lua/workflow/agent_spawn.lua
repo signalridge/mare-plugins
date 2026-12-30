@@ -117,6 +117,8 @@ function M.new(rs)
 	local run = rs.run
 	local run_id = rs.run_id
 	local cancel = rs.cancel
+	local pause_stop = rs.pause_stop or cancel
+	local is_paused = rs.is_paused
 	local origin_session = rs.origin_session
 	local phase_meta = rs.phase_meta
 	local tool_ceiling = rs.tool_ceiling
@@ -227,6 +229,20 @@ function M.new(rs)
 			cwd = agent_opts.cwd,
 			schema = agent_opts.schema,
 		})
+		local function park_if_paused()
+			if is_paused and is_paused() then
+				pause_stop:wait()
+				if cancel:is_cancelled() then
+					return { ok = false, error = "workflow run was cancelled" }
+				end
+				return { ok = false, error = "workflow run was paused" }
+			end
+			return nil
+		end
+		local parked = park_if_paused()
+		if parked then
+			return parked
+		end
 		local reused = replay and replay.take(input_hash)
 		-- a reused call starts no child, so its directory may be gone by now
 		if not reused and not custom_runner and agent_opts.cwd ~= nil and type(resolved_cwd) == "string" then
@@ -236,6 +252,13 @@ function M.new(rs)
 					fatal = true,
 					error = ("agent() opts.cwd is not an accessible directory: %s"):format(resolved_cwd),
 				}
+			end
+		end
+		-- Recheck after fs.stat so a pause that began during the yield allocates no seq.
+		if not reused then
+			parked = park_if_paused()
+			if parked then
+				return parked
 			end
 		end
 		seq_counter = seq_counter + 1
@@ -270,10 +293,13 @@ function M.new(rs)
 		end
 
 		local member_cancel = cancel:child()
+		local wait_cancel = member_cancel:child()
 		local task_entry = {
 			seq = seq,
 			settled = false,
 			sem_acquired = false,
+			running = false,
+			wait_cancel = wait_cancel,
 			write_pending = false,
 			start_write = nil,
 			orphaned = false,
@@ -333,26 +359,49 @@ function M.new(rs)
 		end
 		job_log(("[#%d %s] queued"):format(seq, label))
 
-		local acquired, acq_err = sem.acquire(member_cancel)
+		local acquired, acq_err = sem.acquire(wait_cancel)
 		task_entry.sem_acquired = acquired == true
-		if not acquired or member_cancel:is_cancelled() or cancel:is_cancelled() or session_switched() then
+		task_entry.wait_cancel = nil
+		local paused_while_queued = is_paused and is_paused() or false
+		if
+			paused_while_queued
+			or not acquired
+			or member_cancel:is_cancelled()
+			or cancel:is_cancelled()
+			or session_switched()
+		then
 			if session_switched() then
 				cancel:cancel()
 			end
+			local cancelled_by_pause = paused_while_queued
+				and not member_cancel:is_cancelled()
+				and not cancel:is_cancelled()
+				and not session_switched()
 			local is_exhausted = acq_err == "exhausted"
+				and not paused_while_queued
 				and not member_cancel:is_cancelled()
 				and not cancel:is_cancelled()
 				and not session_switched()
 			local pre_err = session_switched() and "session changed; workflow cancelled"
-				or (is_exhausted and "concurrency slots exhausted by stop_unconfirmed children" or "cancelled")
+				or (is_exhausted and "concurrency slots exhausted by stop_unconfirmed children")
+				or (cancelled_by_pause and "paused")
+				or "cancelled"
 			local _, _, final_err, final_status = settle_member(seq, {
 				ok = false,
 				status = is_exhausted and "failed" or "cancelled",
 				error = pre_err,
 			})
+			if cancelled_by_pause then
+				pause_stop:wait()
+				if cancel:is_cancelled() then
+					return { ok = false, error = "workflow run was cancelled" }
+				end
+				return { ok = false, error = "workflow run was paused" }
+			end
 			return { ok = false, error = final_err or final_status or pre_err }
 		end
 
+		task_entry.running = true
 		member.status = "running"
 		member.preview = "running…"
 		tasks_call("update", { task_id = member_id, last_action = "running" })

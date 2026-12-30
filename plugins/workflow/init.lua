@@ -12,6 +12,7 @@ local WORKFLOW_COUNTS_SCHEMA = {
 		failed = { type = "integer" },
 		cancelled = { type = "integer" },
 		interrupted = { type = "integer" },
+		paused = { type = "integer" },
 	},
 }
 
@@ -42,6 +43,10 @@ local WORKFLOW_RUN_SCHEMA = {
 		duration_ms = { type = { "integer", "null" } },
 		error = { type = { "string", "null" } },
 		stop_unconfirmed = { type = "boolean" },
+		resumable = { type = "boolean" },
+		resume_of = { type = { "string", "null" } },
+		reused = { type = { "integer", "null" } },
+		result_text = { type = { "string", "null" } },
 		counts = {
 			type = "object",
 			additionalProperties = false,
@@ -211,9 +216,11 @@ return {
 		local events = require("workflow.events")
 		local summary_mod = require("workflow.summary")
 		local engine_mod = require("workflow.engine")
+		local commands_mod = require("workflow.commands")
 		local notice = require("workflow.notice")
 		local call_label = require("workflow.policy").call_label
 		local lib = require("mare_lib")
+		local plan_mode_of = lib.follow(ctx, "plan_mode")
 		local svc = lib.followers(
 			ctx,
 			{ "session", "context", "jobs", "commands", "ui", "subagent", "tasks", "permissions", "llm", "agent" }
@@ -285,7 +292,7 @@ return {
 		local registered_tool_name = cfg.tool_name
 		ctx.tools:register(registered_tool_name, {
 			snippet = "Run a deterministic Lua multi-agent orchestration script",
-			description = 'Execute a Lua orchestration script that fans out work to child subagents via agent(prompt, opts), pipeline(items, ...), parallel(fns), phase(title), log(msg), and args. Allowed agent() opts: label, type (default: "general"; e.g. "general", "explore", "plan"), phase, model, effort, tools, system, cwd, schema. End the script with `return <json-value>`. When the user asks to continue a run that was interrupted, cancelled or failed, call with `resume = <run_id>` instead of `script`; its finished agents are not run again.',
+			description = 'Execute a Lua orchestration script that fans out work to child subagents via agent(prompt, opts), pipeline(items, ...), parallel(fns), phase(title), log(msg), and args. Allowed agent() opts: label, type (default: "general"; e.g. "general", "explore", "plan"), phase, model, effort, tools, system, cwd, schema. End the script with `return <json-value>`. When the user asks to continue a run that was interrupted, cancelled, paused or failed, call with `resume = <run_id>` instead of `script`; its finished agents are not run again.',
 			allow_nested = false,
 			side_effect = "external",
 			idempotent = false,
@@ -363,31 +370,19 @@ return {
 			})
 		end)
 
+		local commands = commands_mod.new({
+			svc = svc,
+			engine = engine,
+			summary = summary,
+			get_enabled = function()
+				return enabled
+			end,
+			set_enabled = set_enabled,
+			plan_mode_of = plan_mode_of,
+		})
+
 		ctx:inject({ "commands" }, function(sub)
-			sub.commands:register("workflow", {
-				description = "Toggle or inspect multi-agent workflow orchestration (/workflow on|off|status)",
-				args = "[on|off|status]",
-				complete = function()
-					return { "on", "off", "status" }
-				end,
-				run = function(arg)
-					local trimmed = tostring(arg or ""):match("^%s*(.-)%s*$"):lower()
-					if trimmed == "on" then
-						set_enabled(true)
-					elseif trimmed == "off" then
-						set_enabled(false)
-					elseif trimmed == "" or trimmed == "status" then
-						local runs = summary.list()
-						local msg = ("Workflow is %s (recorded runs in session: %d). Usage: /workflow on|off|status"):format(
-							enabled and "on" or "off",
-							#runs
-						)
-						pcall(mare.ui.notify, msg, "info")
-					else
-						pcall(mare.ui.notify, "Usage: /workflow on|off|status", "warning")
-					end
-				end,
-			})
+			commands.register(sub)
 		end)
 
 		ctx:on("session/loaded", function(ev)

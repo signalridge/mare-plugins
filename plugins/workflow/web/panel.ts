@@ -53,6 +53,10 @@ interface WorkflowRun {
   duration_ms?: number | null;
   error?: string | null;
   stop_unconfirmed?: boolean;
+  resumable?: boolean;
+  resume_of?: string | null;
+  reused?: number | null;
+  result_text?: string | null;
   counts: {
     total: number;
     running: number;
@@ -78,6 +82,7 @@ interface WorkflowSnapshot {
     failed: number;
     cancelled: number;
     interrupted: number;
+    paused?: number;
   };
   runs: WorkflowRun[];
   truncated?: boolean;
@@ -91,6 +96,7 @@ function statusBadgeClass(status: string): string {
       return "badge-accent";
     case "cancelled":
     case "interrupted":
+    case "paused":
     case "stop_unconfirmed":
       return "badge-warning";
     case "failed":
@@ -290,7 +296,36 @@ export async function mountWorkflowPanel(ctx: MarePanelContext) {
                     className: "badge badge-accent",
                     text: `phase: ${activeRun.current_phase}`,
                   }),
+                activeRun.reused != null &&
+                  activeRun.reused > 0 &&
+                  el("span", {
+                    className: "badge badge-info tabular",
+                    text: `${activeRun.reused} reused`,
+                  }),
+                activeRun.resume_of &&
+                  (runs.some((r) => r.run_id === activeRun.resume_of)
+                    ? el("button", {
+                        key: `resume-of:${activeRun.run_id}`,
+                        className: "btn btn-sm",
+                        type: "button",
+                        text: `resumed from ${activeRun.resume_of}`,
+                        onClick: () => void inspectSelected(activeRun.resume_of!),
+                      })
+                    : el("span", {
+                        className: "badge mono",
+                        text: `resumed from ${activeRun.resume_of}`,
+                      })),
               ]),
+              activeRun.result_text
+                ? el("div", { key: `result-wrap:${activeRun.run_id}` }, [
+                    el("div", { className: "section-label", text: "Result" }),
+                    el("pre", {
+                      key: `result:${activeRun.run_id}`,
+                      className: "code-box",
+                      text: activeRun.result_text,
+                    }),
+                  ])
+                : null,
               activeRun.stop_unconfirmed
                 ? el("div", {
                     className: "error-banner",
