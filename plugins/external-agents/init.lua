@@ -58,6 +58,8 @@ return {
 		},
 	},
 	apply = function(ctx, cfg)
+		-- Follow optional jobs before registering tools so background runs work whenever jobs is up.
+		local jobs_of = require("mare_lib").follow(ctx, "jobs")
 		local supervisor = require("external_agents.supervisor").new(ctx, {
 			codex = require("external_agents.drivers.codex"),
 			["claude-code"] = require("external_agents.drivers.claude"),
@@ -66,7 +68,7 @@ return {
 		local agents = require("external_agents.config").agents(cfg)
 		for _, agent in ipairs(agents) do
 			if not agent.missing then
-				require("external_agents.tool").register(ctx, agent, supervisor)
+				require("external_agents.tool").register(ctx, agent, supervisor, jobs_of)
 			end
 		end
 		ctx:inject({ "commands" }, function(sub)

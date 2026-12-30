@@ -27,6 +27,7 @@ local STOP_ERRORS = {
 ---@field policy_dir? string
 ---@field session_id? string
 ---@field agent_version? string
+---@field supports_load? boolean
 ---@field run? external_agents.Run
 ---@field sink? external_agents.Sink
 ---@field turn_active? boolean
@@ -212,6 +213,8 @@ function Connection:connect(run_level, model)
 	end
 	local info = requests.is_object(init_res.agentInfo) and init_res.agentInfo or nil
 	self.agent_version = info and requests.trimmed(info.version) or nil
+	local caps = requests.is_object(init_res.agentCapabilities) and init_res.agentCapabilities or nil
+	self.supports_load = caps ~= nil and caps.loadSession == true
 end
 
 function Connection:answer_request(method, params, req_cancel)
@@ -538,6 +541,42 @@ end
 function Connection:start_thread(run)
 	self.run = run
 	self:connect(run.level, run.model)
+	if run.resume_session then
+		if not self.supports_load then
+			failure.raise(
+				"unsupported",
+				("%s does not support continuing sessions (loadSession is not advertised)."):format(self.label)
+			)
+		end
+		local result, err = request_with_timeout(
+			self.peer,
+			"session/load",
+			{ sessionId = run.resume_session, cwd = run.cwd, mcpServers = mare.json.array() },
+			SESSION_TIMEOUT_MS,
+			self.label,
+			"session/load"
+		)
+		if err then
+			if requests.is_auth_error(err) then
+				failure.raise("auth_required", self.label .. " requires sign-in. Sign in to it, then try again.")
+			end
+			failure.raise(
+				"misconfigured",
+				("%s refused to load session %s (error %s)."):format(self.label, run.resume_session, tostring(err.code))
+			)
+		end
+		if not requests.is_object(result) then
+			failure.raise("protocol_error", self.label .. " returned an invalid session/load response.")
+		end
+		local returned_sid = requests.trimmed(result.sessionId)
+		if returned_sid and returned_sid ~= run.resume_session then
+			failure.raise("process_failed", self.label .. " resumed a different session than requested.")
+		end
+		self.session_id = run.resume_session
+		run.vendor_session = run.resume_session
+		self:apply_mode(run, result.modes)
+		return
+	end
 	local result, err = request_with_timeout(
 		self.peer,
 		"session/new",

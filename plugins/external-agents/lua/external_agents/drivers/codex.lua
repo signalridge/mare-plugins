@@ -30,12 +30,13 @@ local V2_APPROVAL_METHODS = {
 ---@field answers table<string, string> latest text by phase
 ---@field completion? external_agents.Waiter
 ---@field turn_ready? mare.Token
+---@field turn_ended? boolean
 ---@field sink external_agents.Sink
 local Connection = {}
 Connection.__index = Connection
 
 ---@class external_agents.Driver
-local M = {}
+local M = { can_steer = true }
 
 local function text_field(value, what)
 	if type(value) ~= "string" or value == "" then
@@ -76,6 +77,7 @@ local function connect(agent, spawn)
 end
 
 function Connection:close()
+	self.turn_ended = true
 	if self.turn_ready then
 		self.turn_ready:cancel()
 	end
@@ -103,7 +105,7 @@ function Connection:commit_turn(turn_id)
 end
 
 function Connection:steer_denial(summary, reason)
-	if not reason or reason == "" or not self.thread_id or not self.turn_id or self.peer.failure then
+	if not reason or reason == "" or self.turn_ended or not self.thread_id or not self.turn_id or self.peer.failure then
 		return
 	end
 	local text = ("User denied approval for %s. Reason: %s"):format(summary, reason)
@@ -114,6 +116,31 @@ function Connection:steer_denial(summary, reason)
 			input = { { type = "text", text = text, text_elements = mare.json.array() } },
 		})
 	end)
+end
+
+--- Send follow-up instructions to the active Codex turn.
+---@param text string
+function Connection:steer(text)
+	if self.turn_ended or self.peer.failure then
+		error(self.label .. " run has already ended", 0)
+	end
+	if not self.completion or not self.thread_id or not self.turn_id then
+		error(self.label .. " has not started the turn yet; try again in a moment", 0)
+	end
+	local in_time, ok, res, err =
+		mare.task.timeout(STEER_TIMEOUT_MS, pcall, self.peer.request, self.peer, "turn/steer", {
+			threadId = self.thread_id,
+			expectedTurnId = self.turn_id,
+			input = { { type = "text", text = text, text_elements = mare.json.array() } },
+		})
+	if not in_time then
+		error(("%s did not acknowledge the steer message within %d s"):format(self.label, STEER_TIMEOUT_MS // 1000), 0)
+	elseif not ok then
+		local msg = type(res) == "table" and res.message or tostring(res)
+		error(msg, 0)
+	elseif err then
+		error(("%s refused the steer message (error %s)"):format(self.label, tostring(err.code)), 0)
+	end
 end
 
 function Connection:answer_request(method, params, req_cancel)
@@ -299,6 +326,7 @@ local OBSERVED = {
 		if not TERMINAL_STATUS[params.turn.status] then
 			error("invalid terminal turn status", 0)
 		end
+		self.turn_ended = true
 		self.peer:cancel_all()
 		self.completion:settle({ turn = params.turn })
 	end,
@@ -329,6 +357,34 @@ end
 ---@param run external_agents.Run
 function Connection:start_thread(run)
 	local sandbox, _, approval_policy = level.codex(run)
+	if run.resume_session then
+		local result, err = self.peer:request("thread/resume", {
+			threadId = run.resume_session,
+			cwd = run.cwd,
+			model = run.model,
+			approvalPolicy = approval_policy,
+			approvalsReviewer = "user",
+			sandbox = sandbox,
+		})
+		if err then
+			failure.raise(
+				"misconfigured",
+				("%s could not resume session %s (error %s)."):format(
+					self.label,
+					run.resume_session,
+					tostring(err.code)
+				)
+			)
+		end
+		---@cast result -?
+		local returned_id = text_field(result.thread.id, "thread id")
+		if returned_id ~= run.resume_session then
+			failure.raise("process_failed", self.label .. " resumed a different session than requested.")
+		end
+		self.thread_id = returned_id
+		run.vendor_session = returned_id
+		return
+	end
 	local result, err = self.peer:request("thread/start", {
 		cwd = run.cwd,
 		model = run.model,
@@ -400,6 +456,7 @@ function Connection:turn(run, prompt, sink)
 		failure.raise("process_failed", ("%s refused the task (error %s)."):format(self.label, tostring(err.code)))
 	end
 	local turn = self.completion:wait().turn
+	self.turn_ended = true
 	if turn.status == "failed" then
 		failed_turn(self.label, turn)
 	elseif turn.status == "interrupted" then
@@ -412,6 +469,7 @@ end
 --- Ask Codex to end the running turn.
 ---@return boolean whether there was a turn to interrupt
 function Connection:interrupt()
+	self.turn_ended = true
 	self.peer:cancel_all()
 	if not self.turn_id then
 		return false

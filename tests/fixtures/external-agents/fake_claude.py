@@ -69,7 +69,7 @@ def cancel_when_triggered():
 
 def main():
     argv = sys.argv[1:]
-    record(argv=argv, env={name: os.environ.get(name) for name in SCENARIO.get("env", [])})
+    record(argv=argv, cwd=os.getcwd(), env={name: os.environ.get(name) for name in SCENARIO.get("env", [])})
     if "--version" in argv:
         print(SCENARIO.get("version", "2.1.352 (Claude Code)"))
         return SCENARIO.get("version_exit", 0)
@@ -106,13 +106,19 @@ def main():
                         }
                     )
                     continue
+                if SCENARIO.get("hold_init"):
+                    while not (HOME / "release_init").exists():
+                        time.sleep(0.02)
+                init_resp = {"claude_code_version": "2.1.352"}
+                if "init_session_id" in SCENARIO:
+                    init_resp["session_id"] = SCENARIO["init_session_id"]
                 send(
                     {
                         "type": "control_response",
                         "response": {
                             "subtype": "success",
                             "request_id": req_id,
-                            "response": {"claude_code_version": "2.1.352"},
+                            "response": init_resp,
                         },
                     }
                 )

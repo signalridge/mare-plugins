@@ -4,7 +4,7 @@ local COMMAND_CELLS = 160
 local M = {}
 
 ---@param agent external_agents.Agent
----@param opts {cwd: string, description?: string, model?: string, owner_session: string, confinement: external_agents.Confinement}
+---@param opts {cwd: string, description?: string, model?: string, owner_session: string, resume_session?: string, confinement: external_agents.Confinement}
 ---@return external_agents.Run
 function M.new(agent, opts)
 	local run = {
@@ -14,6 +14,7 @@ function M.new(agent, opts)
 		driver = agent.driver,
 		status = "starting",
 		owner_session = opts.owner_session,
+		resume_session = opts.resume_session,
 		cwd = opts.cwd,
 		description = opts.description,
 		model = opts.model or agent.model,
@@ -30,14 +31,20 @@ end
 ---@param run external_agents.Run
 ---@param activity external_agents.Activity
 ---@param bridge external_agents.Bridge
+---@param on_activity? fun(line: string)
+---@param on_session? fun(session_id: string)
 ---@return external_agents.Sink
-function M.sink(run, activity, bridge)
+function M.sink(run, activity, bridge, on_activity, on_session)
 	local seen = {}
 	return {
 		progress = function(kind, text, id, outcome)
 			if kind == "command" then
 				local line = "$ " .. mare.text.trunc_width(text:gsub("%s+", " "), COMMAND_CELLS)
-				activity:set(id, outcome and ("%s · %s"):format(line, outcome) or line)
+				local shown = outcome and ("%s · %s"):format(line, outcome) or line
+				activity:set(id, shown)
+				if on_activity then
+					on_activity(shown .. "\n")
+				end
 			else
 				activity:stream(id, text)
 			end
@@ -53,7 +60,11 @@ function M.sink(run, activity, bridge)
 			if path:sub(1, #prefix) == prefix then
 				path = path:sub(#prefix + 1)
 			end
-			activity:push((mare.ui.icon_set() == "ascii" and "~ " or "✎ ") .. path)
+			local shown = (mare.ui.icon_set() == "ascii" and "~ " or "✎ ") .. path
+			activity:push(shown)
+			if on_activity then
+				on_activity(shown .. "\n")
+			end
 			if not seen[path] then
 				seen[path] = true
 				run.changed[#run.changed + 1] = path
@@ -62,6 +73,7 @@ function M.sink(run, activity, bridge)
 		usage = function(usage)
 			run.usage = usage
 		end,
+		session = on_session,
 	}
 end
 

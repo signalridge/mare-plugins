@@ -44,6 +44,7 @@
 ---@field driver "codex"|"claude-code"|"acp"
 ---@field status "starting"|"running"|"completed"|"failed"|"cancelled"
 ---@field owner_session string id of the session that started the run
+---@field resume_session? string vendor session id to resume for this run
 ---@field cwd string canonical
 ---@field description? string
 ---@field model? string
@@ -72,16 +73,19 @@
 ---@field question fun(items: mare.UiQuestionItem[], cancel: mare.Token): table<string, mare.UiQuestionAnswer>?
 ---@field changed fun(path: string)
 ---@field usage fun(usage: {input: integer, output: integer, cached: integer})
+---@field session? fun(session_id: string)
 
 --- One vendor protocol. Drivers run in the supervisor and start processes only through `spawn`; they
 --- raise `external_agents.Failure`.
 ---@class external_agents.Driver
+---@field can_steer? boolean whether live runs accept follow-up instructions via `steer`
 ---@field probe async fun(agent: external_agents.Agent, spawn: fun(args: string[], extra_env?: table<string, string>): mare.Process): string? the CLI's version
 ---@field open async fun(agent: external_agents.Agent, spawn: fun(args: string[], extra_env?: table<string, string>): mare.Process): external_agents.Connection
 
 ---@class external_agents.Connection
 ---@field start_thread async fun(self: external_agents.Connection, run: external_agents.Run)
 ---@field turn async fun(self: external_agents.Connection, run: external_agents.Run, prompt: string, sink: external_agents.Sink)
+---@field steer? async fun(self: external_agents.Connection, text: string)
 ---@field interrupt fun(self: external_agents.Connection): boolean whether a turn was running
 ---@field answer fun(self: external_agents.Connection): string?
 ---@field close fun(self: external_agents.Connection)
@@ -106,7 +110,14 @@
 ---@field connection? external_agents.Connection
 ---@field stopping mare.Token
 ---@field stop_code? "permissions_changed"|"cancelled"
----@field stop fun(self: external_agents.Job, code: "permissions_changed"|"cancelled")
+---@field stop_grace_ms? integer
+---@field stop_immediate? boolean
+---@field turn_ended? boolean
+---@field reserved_session_key? string
+---@field start_recorded? boolean
+---@field on_activity? fun(line: string)
+---@field on_finish? fun(run: external_agents.Run)
+---@field stop fun(self: external_agents.Job, code: "permissions_changed"|"cancelled", opts?: {grace_ms?: integer, immediate?: boolean})
 ---@field failure? external_agents.Failure
 ---@field closed mare.Token
 

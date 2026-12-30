@@ -60,7 +60,7 @@ def resolve_when_triggered():
 
 
 def main():
-    record(argv=sys.argv[1:], env={name: os.environ.get(name) for name in SCENARIO.get("env", [])})
+    record(argv=sys.argv[1:], cwd=os.getcwd(), env={name: os.environ.get(name) for name in SCENARIO.get("env", [])})
     if "--version" in sys.argv:
         print(SCENARIO.get("version", "codex-cli 0.181.0"))
         return SCENARIO.get("version_exit", 0)
@@ -82,7 +82,16 @@ def main():
                 continue
             if SCENARIO.get("exit_on_thread"):
                 return 7
-            reply = {"thread": {"id": THREAD}}
+            if SCENARIO.get("hold_thread_start"):
+                while not (HOME / "release_thread").exists():
+                    time.sleep(0.02)
+            reply = {"thread": {"id": SCENARIO.get("thread_id", THREAD)}}
+        elif method == "thread/resume":
+            if "resume_error" in SCENARIO:
+                send({"id": frame["id"], "error": SCENARIO["resume_error"]})
+                continue
+            resumed = SCENARIO.get("resume_thread_id", (frame.get("params") or {}).get("threadId", THREAD))
+            reply = {"thread": {"id": resumed}}
         elif method == "turn/start":
             if SCENARIO.get("grandchild"):
                 record(grandchild=subprocess.Popen(["sleep", "300"]).pid)
