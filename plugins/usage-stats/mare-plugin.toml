@@ -1,5 +1,5 @@
 name = "usage-stats"
-version = "1.1.4"
+version = "1.2.0"
 description = "Token usage and cost across saved sessions by day, project, and model."
 category = "ui"
 requires = ">=1.1.2"
