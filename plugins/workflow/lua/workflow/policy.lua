@@ -79,7 +79,13 @@ function M.call_label(args)
 	if type(args) ~= "table" then
 		return nil
 	end
-	return args.resume and "resume " .. tostring(args.resume) or type(args.meta) == "table" and args.meta.name or nil
+	if args.resume then
+		return "resume " .. tostring(args.resume)
+	end
+	if type(args.name) == "string" and args.name ~= "" then
+		return args.name
+	end
+	return type(args.meta) == "table" and args.meta.name or nil
 end
 
 function M.now_ms()
@@ -404,6 +410,67 @@ function M.task_terminal_status(status)
 		return "interrupted"
 	end
 	return "failed"
+end
+
+--- Validate workflow run parameters: exactly one of `script`, `name`, or `resume`.
+--- `name` takes its script and meta from the saved workflow library, and `resume` takes its
+--- script, args, and meta from the recorded run.
+function M.validate_run_params(params)
+	if mare.mode == "child" then
+		return "subagents cannot start nested workflows (depth limit 1)"
+	end
+	if type(params) ~= "table" then
+		return "arguments must be an object"
+	end
+	local modes = 0
+	if params.script ~= nil then
+		modes = modes + 1
+	end
+	if params.name ~= nil then
+		modes = modes + 1
+	end
+	if params.resume ~= nil then
+		modes = modes + 1
+	end
+	if modes > 1 then
+		return "pass only one of script, name or resume"
+	end
+	if modes == 0 then
+		return "script, name or resume is required"
+	end
+	if params.resume ~= nil then
+		if type(params.resume) ~= "string" or not params.resume:find("%S") then
+			return "resume must be the run_id of a recorded run"
+		end
+		for _, key in ipairs({ "meta", "args" }) do
+			if params[key] ~= nil then
+				return ("resume uses the recorded script, meta and args; do not pass %s"):format(key)
+			end
+		end
+		return nil
+	end
+	if params.name ~= nil then
+		if type(params.name) ~= "string" or not params.name:find("%S") then
+			return "name must be a non-empty saved workflow identifier"
+		end
+		if params.meta ~= nil then
+			return "name uses the meta from the saved workflow header; do not pass meta"
+		end
+		if params.args ~= nil and not M.is_plain_object(params.args) then
+			return "args must be a JSON object"
+		end
+		return nil
+	end
+	if type(params.script) ~= "string" or not params.script:find("%S") then
+		return "script must be a non-empty string (or pass name or resume)"
+	end
+	local ok_meta, meta_err = require("workflow.schema").validate_meta(params.meta)
+	if not ok_meta then
+		return tostring(meta_err)
+	end
+	if params.args ~= nil and not M.is_plain_object(params.args) then
+		return "args must be a JSON object"
+	end
 end
 
 return M

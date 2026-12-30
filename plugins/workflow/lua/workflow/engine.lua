@@ -1,7 +1,6 @@
 -- Workflow engine: tracks active runs and drives one run through the VM, wiring member
 -- bookkeeping, the agent() callback and background jobs from their own modules.
 local config = require("workflow.config")
-local schema = require("workflow.schema")
 local events = require("workflow.events")
 local records = require("workflow.records")
 local vm = require("workflow.vm")
@@ -13,10 +12,10 @@ local agent_spawn = require("workflow.agent_spawn")
 local background = require("workflow.background")
 local pause_mod = require("workflow.pause")
 local resume_mod = require("workflow.resume")
+local library_mod = require("workflow.library")
 
 local M = {}
 
-local is_plain_object = policy.is_plain_object
 local now_ms = policy.now_ms
 local copy_value = policy.copy_value
 local truncate_chars = policy.truncate_chars
@@ -35,6 +34,7 @@ function M.new(deps)
 	local svc = deps.svc
 	local summary = deps.summary
 	local custom_runner = deps.runner
+	local library = deps.library or library_mod.new()
 
 	local E = {}
 	local active_runs = {}
@@ -160,37 +160,7 @@ function M.new(deps)
 		return { is_error = true, content = "Error: workflow run failed: " .. tostring(reason) }
 	end
 
-	--- A run starts from exactly one of `script` and `resume`; a resume takes its script, args and
-	--- meta from the recorded run.
-	local function validate_run_params(params)
-		if mare.mode == "child" then
-			return "subagents cannot start nested workflows (depth limit 1)"
-		end
-		if type(params) ~= "table" then
-			return "arguments must be an object"
-		end
-		if params.resume ~= nil then
-			if type(params.resume) ~= "string" or not params.resume:find("%S") then
-				return "resume must be the run_id of a recorded run"
-			end
-			for _, key in ipairs({ "script", "meta", "args" }) do
-				if params[key] ~= nil then
-					return ("resume uses the recorded script, meta and args; do not pass %s"):format(key)
-				end
-			end
-			return nil
-		end
-		if type(params.script) ~= "string" or not params.script:find("%S") then
-			return "script must be a non-empty string (or pass resume)"
-		end
-		local ok_meta, meta_err = schema.validate_meta(params.meta)
-		if not ok_meta then
-			return tostring(meta_err)
-		end
-		if params.args ~= nil and not is_plain_object(params.args) then
-			return "args must be a JSON object"
-		end
-	end
+	local validate_run_params = policy.validate_run_params
 
 	--- `exec_opts.run_id` names the run; `resume_of` and `replay` are set when it resumes another one.
 	local function execute_run(params, exec_opts)
@@ -392,7 +362,7 @@ function M.new(deps)
 			meta = meta,
 			background = run.background,
 			started_at_ms = run.started_at_ms,
-			source = { kind = "inline" },
+			source = exec_opts.source or { kind = "inline" },
 			resumable = run.resumable,
 			resume_of = resume_of,
 			job_id = run.job_id,
@@ -733,7 +703,19 @@ function M.new(deps)
 				end
 			end,
 		})
-		if params.resume then
+		if params.name then
+			local saved, load_err = library.resolve(params.name)
+			if not saved then
+				return refusal(load_err)
+			end
+			params = {
+				script = saved.script,
+				meta = saved.meta,
+				args = params.args,
+				run_in_background = params.run_in_background,
+			}
+			attempt.source = saved.source
+		elseif params.resume then
 			local denied
 			release, denied = resume.admit(params.resume)
 			if not release then
@@ -774,6 +756,7 @@ function M.new(deps)
 			run_id = attempt.run_id,
 			resume_of = attempt.resume_of,
 			replay = attempt.replay,
+			source = attempt.source,
 			cancel = tctx.cancel,
 			cwd = cwd,
 			background = false,

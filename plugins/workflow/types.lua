@@ -80,10 +80,22 @@ function Workflow:tool_name() end
 ---@return mare.WorkflowSnapshot
 function Workflow:snapshot() end
 
+---@class mare.SavedWorkflowEntry
+---@field name string
+---@field scope string
+---@field description string
+---@field when_to_use? string
+---@field problem? string
+---@field shadowed? boolean
+
 --- Return a detached read-only inspection view for a single workflow run.
 ---@param run_id string
 ---@return mare.WorkflowRunSnapshot Raises structured error (`workflows.unknown_run`).
 function Workflow:inspect(run_id) end
+
+--- List saved workflows discovered in user, trusted project, and package directories.
+---@return mare.SavedWorkflowEntry[]
+function Workflow:list_saved() end
 
 ---@class mare.WorkflowConfig
 ---@field tool_enabled? boolean Whether workflow tool & prompt guidance are active (default false)
