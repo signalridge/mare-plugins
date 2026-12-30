@@ -21,6 +21,8 @@ local MODULES = {
 	"external_agents.drivers.codex_requests",
 	"external_agents.drivers.claude",
 	"external_agents.drivers.claude_requests",
+	"external_agents.drivers.acp",
+	"external_agents.drivers.acp_requests",
 }
 local READ_ONLY, AUTO, FULL = "read-only", "workspace-write", "danger-full-access"
 local FILE_WRITE_TOOLS = { "Write", "Edit", "MultiEdit", "NotebookEdit" }
@@ -98,6 +100,7 @@ local function start(scenario, opts)
 	host:load(support.load_lua("plugins/external-agents/init.lua"), {
 		agents = {
 			codex = { enabled = false },
+			gemini = { enabled = false },
 			claude = {
 				command = opts.command or FAKE,
 				env = env,

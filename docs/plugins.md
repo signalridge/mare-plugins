@@ -405,17 +405,17 @@ Prompts the user through Mare's interactive UI with 1 to 4 structured questions,
 
 ### `external-agents`
 
-Delegates a self-contained task to a coding agent CLI installed on this machine (Codex or Claude Code). See [plugins/external-agents/README.md](../plugins/external-agents/README.md).
+Delegates a self-contained task to a coding agent CLI installed on this machine (Codex, Claude Code, Gemini CLI, or any ACP v1 agent). See [plugins/external-agents/README.md](../plugins/external-agents/README.md).
 
-- **Category**: `tools` (`recommended.cmd = { "codex", "claude" }`)
+- **Category**: `tools` (`recommended.cmd = { "codex", "claude", "gemini" }`)
 - **Injects**: `tools`, `session`, `approvals`
 - **Tools**:
-  - `delegate_<id>` (`delegate_codex`, `delegate_claude` by default), one per configured agent whose command is installed: required `prompt`; optional `description`, `cwd` (inside the workspace), `model`. Unconfined, so mare asks before each call. The card streams the agent's activity while it runs. Vendor approval requests go through `approvals` category `external_agent` as single-use decisions; questions use `ui.questions`, declining secret ones.
+  - `delegate_<id>` (`delegate_codex`, `delegate_claude`, `delegate_gemini` by default), one per configured agent whose command is installed: required `prompt`; optional `description`, `cwd` (inside the workspace), `model`. Unconfined, so mare asks before each call. The card streams the agent's activity while it runs. Vendor approval requests go through `approvals` category `external_agent` as single-use decisions; questions use `ui.questions`, declining secret ones.
 - **Command**: `/external-agents` lists the configured agents and whether each one is ready.
 - **Options**:
-  - `agents` (`map`, default `{}`): agents by id. `codex` and `claude` adjust the built-in presets; any other id needs `driver` (`"codex"` or `"claude-code"`) and `command`. Other fields: `label`, `description`, `model`, `env`, `env_include`, `enabled`, `native_settings`.
+  - `agents` (`map`, default `{}`): agents by id. `codex`, `claude`, and `gemini` adjust the built-in presets; any other id needs `driver` (`"codex"`, `"claude-code"`, or `"acp"`) and `command`. Other fields: `args` (ACP only), `modes` (`{ read_only?, auto?, full_access? }`, ACP only), `label`, `description`, `model`, `env`, `env_include`, `enabled`, `native_settings`.
 - **Error codes**: `external_agent.not_installed`, `.auth_required`, `.misconfigured`, `.unsupported`, `.process_failed`, `.protocol_error`, `.permissions_changed`, `.cancelled`; `invalid_arguments` for a refused `cwd`.
-- **Requirements**: Codex CLI `0.181.0` or later, or Claude Code CLI `2.1.314` or later, signed in.
+- **Requirements**: Codex CLI `0.181.0` or later, Claude Code CLI `2.1.314` or later, Gemini CLI `0.30.0` or later, or an ACP v1 agent.
 
 ### `hooks`
 

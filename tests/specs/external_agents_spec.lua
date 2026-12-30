@@ -19,6 +19,8 @@ local MODULES = {
 	"external_agents.tool",
 	"external_agents.drivers.codex",
 	"external_agents.drivers.codex_requests",
+	"external_agents.drivers.acp",
+	"external_agents.drivers.acp_requests",
 }
 local READ_ONLY, AUTO, FULL = "read-only", "workspace-write", "danger-full-access"
 local temp_dirs = {}
@@ -84,6 +86,7 @@ local function start(scenario, opts)
 		agents = {
 			codex = { command = opts.command or FAKE, env = env, env_include = opts.env_include },
 			claude = { enabled = false },
+			gemini = { enabled = false },
 			absent = opts.absent,
 		},
 	})
