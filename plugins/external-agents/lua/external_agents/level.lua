@@ -61,12 +61,13 @@ function M.cwd(cwd, confinement)
 	return path
 end
 
---- Codex: the `sandbox` mode of `thread/start` and the `sandboxPolicy` of `turn/start`.
+--- Codex: the `sandbox` mode of `thread/start`, the `sandboxPolicy` of `turn/start`, and
+--- `approvalPolicy` (`on-request` under `read-only` and `auto`, `never` under `full-access`).
 ---@param run external_agents.Run
----@return string sandbox, table sandbox_policy
+---@return string sandbox, table sandbox_policy, string approval_policy
 function M.codex(run)
 	if run.level == "full-access" then
-		return "danger-full-access", { type = "dangerFullAccess" }
+		return "danger-full-access", { type = "dangerFullAccess" }, "never"
 	elseif run.level == "auto" then
 		return "workspace-write",
 			{
@@ -75,9 +76,10 @@ function M.codex(run)
 				networkAccess = run.network,
 				excludeTmpdirEnvVar = run.exclude_tmpdir_env_var,
 				excludeSlashTmp = run.exclude_slash_tmp,
-			}
+			},
+			"on-request"
 	end
-	return "read-only", { type = "readOnly", networkAccess = false }
+	return "read-only", { type = "readOnly", networkAccess = false }, "on-request"
 end
 
 return M

@@ -2,7 +2,7 @@
 -- mare's current permission mode.
 return {
 	name = "external-agents",
-	inject = { "tools", "session" },
+	inject = { "tools", "session", "approvals" },
 	config_schema = {
 		agents = {
 			type = "map",

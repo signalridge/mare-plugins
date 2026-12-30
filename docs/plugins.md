@@ -408,9 +408,9 @@ Prompts the user through Mare's interactive UI with 1 to 4 structured questions,
 Delegates a self-contained task to a coding agent CLI installed on this machine (Codex). See [plugins/external-agents/README.md](../plugins/external-agents/README.md).
 
 - **Category**: `tools` (`recommended.cmd = { "codex" }`)
-- **Injects**: `tools`, `session`
+- **Injects**: `tools`, `session`, `approvals`
 - **Tools**:
-  - `delegate_<id>` (`delegate_codex` by default), one per configured agent whose command is installed: required `prompt`; optional `description`, `cwd` (inside the workspace), `model`. Unconfined, so mare asks before each call. The card streams the agent's activity while it runs.
+  - `delegate_<id>` (`delegate_codex` by default), one per configured agent whose command is installed: required `prompt`; optional `description`, `cwd` (inside the workspace), `model`. Unconfined, so mare asks before each call. The card streams the agent's activity while it runs. Vendor approval requests go through `approvals` category `external_agent` as single-use decisions; questions use `ui.questions`, declining secret ones.
 - **Command**: `/external-agents` lists the configured agents and whether each one is ready.
 - **Options**:
   - `agents` (`map`, default `{}`): agents by id. `codex` adjusts the built-in preset; any other id needs `driver = "codex"` and `command`. Other fields: `label`, `description`, `model`, `env`, `env_include`, `enabled`.
