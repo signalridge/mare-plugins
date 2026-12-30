@@ -25,6 +25,7 @@ local wf_plugin = support.load_plugin("workflow", {
 	"workflow.agent_spawn",
 	"workflow.background",
 	"workflow.pause",
+	"workflow.library",
 	"workflow.engine",
 	"workflow.commands",
 })

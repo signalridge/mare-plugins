@@ -1,5 +1,7 @@
--- The /workflow command: toggle the tool, list recent runs, and resume a recorded run.
+-- The /workflow command: toggle the tool, list/run saved workflows, list recent runs, and resume or pause a run.
 local records = require("workflow.records")
+local policy = require("workflow.policy")
+local library_mod = require("workflow.library")
 
 local M = {}
 
@@ -108,17 +110,39 @@ local function build_phase_preview(run)
 	return mare.ui.Lines(lines)
 end
 
+local function build_saved_preview(entry)
+	local lines = {
+		mare.ui.Line({ mare.ui.Span(entry.scope .. ":" .. sanitize(entry.name)):hl("MareBold") }),
+	}
+	if entry.shadowed then
+		lines[#lines + 1] = mare.ui.Line({ mare.ui.Span("shadowed by a higher-precedence workflow"):hl("MareDim") })
+	end
+	if entry.problem then
+		lines[#lines + 1] = mare.ui.Line({ mare.ui.Span("error: " .. sanitize(entry.problem)):hl("MareError") })
+	elseif entry.description and entry.description ~= "" then
+		lines[#lines + 1] = mare.ui.Line({ mare.ui.Span(sanitize(entry.description)):hl("MareMuted") })
+	end
+	if type(entry.when_to_use) == "string" and entry.when_to_use ~= "" then
+		lines[#lines + 1] = mare.ui.Line({ mare.ui.Span("when to use: " .. sanitize(entry.when_to_use)):hl("MareDim") })
+	end
+	if entry.path then
+		lines[#lines + 1] = mare.ui.Line({ mare.ui.Span(sanitize(entry.path)):hl("MareDim") })
+	end
+	return mare.ui.Lines(lines)
+end
+
 --- Build the `/workflow` command controller.
---- `deps`: `{svc, engine, summary, get_enabled, set_enabled, plan_mode_of}`.
+--- `deps`: `{svc, engine, summary, library?, get_enabled, set_enabled, plan_mode_of}`.
 function M.new(deps)
 	local svc = deps.svc
 	local engine = deps.engine
 	local summary = deps.summary
+	local library = deps.library or library_mod.new()
 	local get_enabled = deps.get_enabled
 	local set_enabled = deps.set_enabled
 	local plan_mode_of = deps.plan_mode_of
 
-	local usage = "Usage: /workflow on|off|status|resume [run_id]|pause [run_id]"
+	local usage = "Usage: /workflow on|off|status|list|run <name> [json-args]|resume [run_id]|pause [run_id]"
 
 	-- Follow plan_mode the same way schedule does (plugins/schedule/lua/schedule/policy.lua):
 	-- fail closed if state() errors or returns a non-table.
@@ -350,10 +374,123 @@ function M.new(deps)
 		end
 	end
 
+	local function run_saved(rest)
+		if is_planning() then
+			notify("workflows cannot start in plan mode", "warning")
+			return
+		end
+		if not (svc.jobs and type(svc.jobs.track) == "function") then
+			notify("Running a workflow with /workflow run needs the jobs service.", "warning")
+			return
+		end
+		local name, raw_args = rest:match("^(%S+)%s*(.*)$")
+		if not name then
+			notify("Usage: /workflow run <name> [json-args]", "warning")
+			return
+		end
+		local parsed_args = nil
+		if raw_args and raw_args:find("%S") then
+			local decoded, dec_err = mare.json.decode_unique(raw_args)
+			if decoded == nil or not policy.is_plain_object(decoded) then
+				notify(
+					"Invalid workflow args (expected a JSON object): " .. tostring(dec_err or "not an object"),
+					"warning"
+				)
+				return
+			end
+			parsed_args = decoded
+		end
+		local origin = {
+			cwd = mare.cwd,
+			permissions = nil,
+			declared_tools = nil,
+			model = nil,
+		}
+		local res = engine.run({ name = name, args = parsed_args, run_in_background = true }, origin)
+		if res and res.is_error then
+			notify(tostring(res.content or "workflow run failed"), "error")
+		elseif res and res.content then
+			notify(tostring(res.content), "info")
+		end
+	end
+
+	local function format_saved_list(entries)
+		local lines = { ("Saved workflows (%d):"):format(#entries) }
+		for _, e in ipairs(entries) do
+			local tags = {}
+			if e.shadowed then
+				tags[#tags + 1] = "shadowed"
+			end
+			if e.problem then
+				tags[#tags + 1] = "invalid: " .. sanitize(e.problem)
+			end
+			local suffix = #tags > 0 and ("  [" .. table.concat(tags, ", ") .. "]") or ""
+			local desc = (not e.problem and e.description ~= "") and ("  " .. sanitize(e.description)) or ""
+			lines[#lines + 1] = ("  %s  %s%s%s"):format(e.scope, sanitize(e.name), desc, suffix)
+		end
+		return table.concat(lines, "\n")
+	end
+
+	local function run_list()
+		local entries = library.list()
+		if #entries == 0 then
+			notify("No saved workflows found.", "info")
+			return
+		end
+		if not (mare.ui and type(mare.ui.select) == "function") then
+			notify(format_saved_list(entries), "info")
+			return
+		end
+		local items = {}
+		for i, e in ipairs(entries) do
+			local flags = {}
+			if e.shadowed then
+				flags[#flags + 1] = "shadowed"
+			end
+			if e.problem then
+				flags[#flags + 1] = "invalid"
+			end
+			local tail = #flags > 0 and ("  [" .. table.concat(flags, ", ") .. "]") or ""
+			local detail = e.problem and sanitize(e.problem) or sanitize(e.description)
+			items[i] = {
+				label = ("%s  %s%s"):format(e.scope, sanitize(e.name), tail),
+				detail = detail,
+				preview = build_saved_preview(e),
+			}
+		end
+		local idx, reason = mare.ui.select({
+			title = ("Saved workflows (%d)"):format(#entries),
+			items = items,
+		})
+		if reason == "unavailable" then
+			notify(format_saved_list(entries), "info")
+			return
+		end
+		local chosen = idx and entries[idx] or nil
+		if not chosen then
+			return
+		end
+		if chosen.problem then
+			notify(("Saved workflow %s:%s is invalid: %s"):format(chosen.scope, chosen.name, chosen.problem), "warning")
+			return
+		end
+		local ref = chosen.shadowed and (chosen.scope .. ":" .. chosen.name) or chosen.name
+		local action = mare.ui.select({
+			title = ("%s (%s)"):format(sanitize(chosen.name), chosen.scope),
+			items = {
+				{ label = "Close", detail = "Return without starting a run" },
+				{ label = "Run", detail = "Run " .. ref .. " in the background" },
+			},
+		})
+		if action == 2 then
+			run_saved(ref)
+		end
+	end
+
 	local C = {}
 
 	function C.complete()
-		return { "on", "off", "status", "resume", "pause" }
+		return { "on", "off", "status", "list", "run", "resume", "pause" }
 	end
 
 	function C.run(arg)
@@ -367,6 +504,10 @@ function M.new(deps)
 			set_enabled(false)
 		elseif cmd == "" or (cmd == "status" and rest == "") then
 			run_status()
+		elseif cmd == "list" and rest == "" then
+			run_list()
+		elseif cmd == "run" then
+			run_saved(rest)
 		elseif cmd == "resume" then
 			run_resume(rest)
 		elseif cmd == "pause" then
@@ -378,8 +519,8 @@ function M.new(deps)
 
 	function C.register(sub)
 		sub.commands:register("workflow", {
-			description = "Toggle, inspect, resume or pause multi-agent workflow orchestration (/workflow on|off|status|resume|pause)",
-			args = "[on|off|status|resume [run_id]|pause [run_id]]",
+			description = "Toggle, inspect, run saved, resume or pause multi-agent workflow orchestration (/workflow on|off|status|list|run|resume|pause)",
+			args = "[on|off|status|list|run <name> [json-args]|resume [run_id]|pause [run_id]]",
 			complete = C.complete,
 			run = C.run,
 		})

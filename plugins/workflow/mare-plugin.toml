@@ -9,7 +9,7 @@ license = "MIT"
 [provides]
 tools = ["workflow"]
 commands = ["/workflow"]
-hooks = ["session/loaded", "session/changed", "option/changed"]
+hooks = ["session/loaded", "session/changed", "option/changed", "trust/changed"]
 services = ["workflows"]
 
 [web]

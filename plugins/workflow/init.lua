@@ -133,6 +133,34 @@ return {
 					result = WORKFLOW_RUN_SCHEMA,
 					errors = { "unknown_run" },
 				},
+				list_saved = {
+					doc = "List saved workflows discovered in user, trusted project, and package directories.",
+					expose = "both",
+					access = "peer",
+					scope = "host",
+					params = {
+						type = "object",
+						properties = {},
+						additionalProperties = false,
+					},
+					order = {},
+					result = {
+						type = "array",
+						items = {
+							type = "object",
+							additionalProperties = false,
+							required = { "name", "scope", "description" },
+							properties = {
+								name = { type = "string" },
+								scope = { type = "string" },
+								description = { type = "string" },
+								when_to_use = { type = "string" },
+								problem = { type = "string" },
+								shadowed = { type = "boolean" },
+							},
+						},
+					},
+				},
 			},
 		},
 	},
@@ -217,6 +245,7 @@ return {
 		local summary_mod = require("workflow.summary")
 		local engine_mod = require("workflow.engine")
 		local commands_mod = require("workflow.commands")
+		local library_mod = require("workflow.library")
 		local notice = require("workflow.notice")
 		local call_label = require("workflow.policy").call_label
 		local lib = require("mare_lib")
@@ -257,11 +286,13 @@ return {
 		end
 
 		local summary = summary_mod.create(ctx, svc)
+		local library = library_mod.new()
 		local engine = engine_mod.new({
 			ctx = ctx,
 			get_cfg = get_cfg,
 			svc = svc,
 			summary = summary,
+			library = library,
 		})
 
 		local function publish_enabled(notify_msg)
@@ -292,7 +323,7 @@ return {
 		local registered_tool_name = cfg.tool_name
 		ctx.tools:register(registered_tool_name, {
 			snippet = "Run a deterministic Lua multi-agent orchestration script",
-			description = 'Execute a Lua orchestration script that fans out work to child subagents via agent(prompt, opts), pipeline(items, ...), parallel(fns), phase(title), log(msg), and args. Allowed agent() opts: label, type (default: "general"; e.g. "general", "explore", "plan"), phase, model, effort, tools, system, cwd, schema. End the script with `return <json-value>`. When the user asks to continue a run that was interrupted, cancelled, paused or failed, call with `resume = <run_id>` instead of `script`; its finished agents are not run again.',
+			description = 'Execute a Lua orchestration script that fans out work to child subagents via agent(prompt, opts), pipeline(items, ...), parallel(fns), phase(title), log(msg), and args. Allowed agent() opts: label, type (default: "general"; e.g. "general", "explore", "plan"), phase, model, effort, tools, system, cwd, schema. End the script with `return <json-value>`. When the user asks to continue a run that was interrupted, cancelled, paused or failed, call with `resume = <run_id>` instead of `script`; its finished agents are not run again. A saved workflow runs with `name = <name>`.',
 			allow_nested = false,
 			side_effect = "external",
 			idempotent = false,
@@ -307,15 +338,19 @@ return {
 			parameters = {
 				type = "object",
 				additionalProperties = false,
-				-- `script` with `meta`, or `resume` alone; the engine checks the combination
+				-- `script` with `meta`, `name` alone, or `resume` alone; the engine checks the combination
 				properties = {
 					script = {
 						type = "string",
-						description = "Lua orchestration script ending with `return <value>`. Required unless `resume` is given.",
+						description = "Lua orchestration script ending with `return <value>`. Required unless `name` or `resume` is given.",
+					},
+					name = {
+						type = "string",
+						description = "Name of a saved workflow (optionally `user:`, `project:`, or `package:` qualified). Takes its script and meta from the file header. Do not combine with script, meta or resume.",
 					},
 					resume = {
 						type = "string",
-						description = "run_id of a recorded run of this session to continue with its recorded script, meta and args, reusing the results of its finished agents. A completed run returns its stored result. Do not combine with script, meta or args.",
+						description = "run_id of a recorded run of this session to continue with its recorded script, meta and args, reusing the results of its finished agents. A completed run returns its stored result. Do not combine with script, name, meta or args.",
 					},
 					meta = {
 						type = "object",
@@ -365,6 +400,10 @@ return {
 					if not enabled then
 						return nil
 					end
+					local saved = library.guidance_text()
+					if saved then
+						return PROMPT_GUIDANCE .. "\n\n" .. saved
+					end
 					return PROMPT_GUIDANCE
 				end,
 			})
@@ -374,6 +413,7 @@ return {
 			svc = svc,
 			engine = engine,
 			summary = summary,
+			library = library,
 			get_enabled = function()
 				return enabled
 			end,
@@ -401,6 +441,13 @@ return {
 		ctx:on("session/changed", function()
 			engine.on_session_changed()
 			summary.rebuild()
+		end)
+		ctx:on("trust/changed", function()
+			library.invalidate()
+			library.list()
+			if svc.context and type(svc.context.invalidate) == "function" then
+				pcall(svc.context.invalidate, svc.context)
+			end
 		end)
 		ctx:on("option/changed", function(ev)
 			if type(ev) ~= "table" or type(ev.name) ~= "string" then
@@ -438,8 +485,12 @@ return {
 				end
 				return run
 			end,
+			list_saved = function()
+				return library.list_saved()
+			end,
 		})
 
+		library.list()
 		summary.rebuild()
 		publish_enabled(nil)
 	end,

@@ -408,6 +408,7 @@ function M.reconstruct(session)
 			status = "interrupted",
 			recorded_in_session = true,
 			background = r.background == true,
+			source = r.source,
 			resumable = r.resumable == true,
 			resume_of = r.resume_of,
 			job_id = r.job_id,
