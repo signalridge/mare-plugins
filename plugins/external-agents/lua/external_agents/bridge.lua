@@ -81,7 +81,7 @@ function Bridge:approve(run, ask, cancel)
 		elseif choice == "abort" then
 			return { decision = "abort", reason = "aborted by the user", source = "user" }
 		elseif choice == "deny" then
-			local why = ask_reason(run.label, cancel)
+			local why = ask.supports_reason ~= false and ask_reason(run.label, cancel) or nil
 			if cancel and cancel:is_cancelled() then
 				return { decision = "deny", reason = "approval cancelled", source = "cancelled" }
 			end

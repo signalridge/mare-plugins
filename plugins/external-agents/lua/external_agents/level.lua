@@ -218,4 +218,97 @@ function M.claude(run)
 		add_dirs
 end
 
+local function is_absolute(path)
+	return path:sub(1, 1) == "/" or path:match("^%a:[/\\]") ~= nil or path:sub(1, 2) == "\\\\"
+end
+
+local function rel_below(root, target)
+	local r = root:gsub("[/\\]+$", "")
+	if r == "" then
+		r = "/"
+	end
+	if r == "/" then
+		return target:sub(1, 1) == "/" and target ~= "/" and target:sub(2) or nil
+	end
+	if target:sub(1, #r) ~= r then
+		return nil
+	end
+	local sep = target:sub(#r + 1, #r + 1)
+	if sep ~= "/" and sep ~= "\\" then
+		return nil
+	end
+	local rel = target:sub(#r + 2)
+	return rel ~= "" and rel or nil
+end
+
+local function normalize_posix(path)
+	local parts = {}
+	for seg in path:gmatch("[^/]+") do
+		if seg == ".." then
+			if #parts > 0 then
+				parts[#parts] = nil
+			end
+		elseif seg ~= "." then
+			parts[#parts + 1] = seg
+		end
+	end
+	return "/" .. table.concat(parts, "/")
+end
+
+local function path_matches_root(root, target)
+	local r = root:gsub("[/\\]+$", "")
+	if r == "" then
+		r = "/"
+	end
+	local t = target:gsub("[/\\]+$", "")
+	if t == "" then
+		t = "/"
+	end
+	return r == t or rel_below(r, t) ~= nil
+end
+
+--- Whether any candidate path lies inside `run.deny_read` (lexically or after resolving symlinks).
+---@param run external_agents.Run
+---@param candidates string[]
+---@return boolean
+function M.is_path_denied(run, candidates)
+	local deny_read = run.deny_read or {}
+	if #deny_read == 0 or not candidates or #candidates == 0 then
+		return false
+	end
+	local roots = {}
+	for _, entry in ipairs(deny_read) do
+		if type(entry) == "string" and entry ~= "" then
+			roots[#roots + 1] = normalize_posix(entry)
+			local ok, real = pcall(mare.fs.realpath, entry)
+			if ok and type(real) == "string" and real ~= "" then
+				roots[#roots + 1] = normalize_posix(real)
+			end
+		end
+	end
+	for _, raw in ipairs(candidates) do
+		if type(raw) == "string" and raw ~= "" then
+			local full = is_absolute(raw) and raw or (run.cwd .. "/" .. raw)
+			local lexical = normalize_posix(full)
+			for _, root in ipairs(roots) do
+				if path_matches_root(root, lexical) then
+					return true
+				end
+			end
+			local ok, real = pcall(mare.fs.realpath, full)
+			if ok and type(real) == "string" and real ~= "" then
+				local norm = normalize_posix(real)
+				for _, root in ipairs(roots) do
+					if path_matches_root(root, norm) then
+						return true
+					end
+				end
+			elseif not ok and tostring(real):find("path metadata is denied", 1, true) then
+				return true
+			end
+		end
+	end
+	return false
+end
+
 return M
