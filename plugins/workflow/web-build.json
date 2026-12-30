@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "plugin": "workflow",
-  "dist_digest": "sha256:30368b6fda4b4e2329f3c7614e033acba946024280c6dc0b4a17534ea3dcb104",
+  "dist_digest": "sha256:abacaf5b263ad50ebe351551460263fb30a8ef9e70532abe27d1ff53b6580744",
   "files": [
     {
       "path": "index.html",
-      "size": 31124,
-      "sha256": "sha256:6aca7da8190f16263d2045c1788a6cadf1e8d52994626e27d3c0884272fa11e9"
+      "size": 31766,
+      "sha256": "sha256:da22f29a29b9f41e8f3027de565a562a22cb5569c7511455c248ac57ee434672"
     }
   ]
 }
