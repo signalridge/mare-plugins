@@ -118,7 +118,7 @@ function M.new(deps)
 	local set_enabled = deps.set_enabled
 	local plan_mode_of = deps.plan_mode_of
 
-	local usage = "Usage: /workflow on|off|status|resume [run_id]"
+	local usage = "Usage: /workflow on|off|status|resume [run_id]|pause [run_id]"
 
 	-- Follow plan_mode the same way schedule does (plugins/schedule/lua/schedule/policy.lua):
 	-- fail closed if state() errors or returns a non-table.
@@ -246,10 +246,53 @@ function M.new(deps)
 		end
 	end
 
+	local function run_pause(rest)
+		local run_id = nil
+		if rest ~= "" then
+			run_id = rest:match("^%s*(%S+)%s*$")
+			if not run_id then
+				notify("Usage: /workflow pause [run_id]", "warning")
+				return
+			end
+		else
+			local ids = engine.active_ids and engine.active_ids() or {}
+			if #ids == 0 then
+				notify("No active workflow runs to pause.", "info")
+				return
+			elseif #ids == 1 then
+				run_id = ids[1]
+			elseif mare.ui and type(mare.ui.select) == "function" then
+				local by_id = {}
+				for _, run in ipairs(summary.list()) do
+					by_id[run.run_id] = run
+				end
+				local items = {}
+				for _, id in ipairs(ids) do
+					local run = by_id[id]
+					local c = run and counts_of(run) or { completed = 0, total = 0 }
+					items[#items + 1] = {
+						label = ("%s  %d/%d"):format(sanitize(run and run.name or id), c.completed or 0, c.total or 0),
+						detail = id,
+					}
+				end
+				local idx = mare.ui.select({ title = "Pause workflow run", items = items })
+				if not idx or not ids[idx] then
+					return
+				end
+				run_id = ids[idx]
+			else
+				notify("Multiple workflow runs are active; pass /workflow pause <run_id>.", "warning")
+				return
+			end
+		end
+		local ok, msg = engine.pause(run_id)
+		notify(tostring(msg or (ok and "Pausing workflow." or "Cannot pause workflow.")), ok and "info" or "warning")
+	end
+
 	local C = {}
 
 	function C.complete()
-		return { "on", "off", "status", "resume" }
+		return { "on", "off", "status", "resume", "pause" }
 	end
 
 	function C.run(arg)
@@ -265,6 +308,8 @@ function M.new(deps)
 			notify(format_status(), "info")
 		elseif cmd == "resume" then
 			run_resume(rest)
+		elseif cmd == "pause" then
+			run_pause(rest)
 		else
 			notify(usage, "warning")
 		end
@@ -272,8 +317,8 @@ function M.new(deps)
 
 	function C.register(sub)
 		sub.commands:register("workflow", {
-			description = "Toggle, inspect or resume multi-agent workflow orchestration (/workflow on|off|status|resume)",
-			args = "[on|off|status|resume [run_id]]",
+			description = "Toggle, inspect, resume or pause multi-agent workflow orchestration (/workflow on|off|status|resume|pause)",
+			args = "[on|off|status|resume [run_id]|pause [run_id]]",
 			complete = C.complete,
 			run = C.run,
 		})

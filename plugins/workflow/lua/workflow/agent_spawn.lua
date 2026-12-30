@@ -117,6 +117,8 @@ function M.new(rs)
 	local run = rs.run
 	local run_id = rs.run_id
 	local cancel = rs.cancel
+	local pause_stop = rs.pause_stop or cancel
+	local is_paused = rs.is_paused
 	local origin_session = rs.origin_session
 	local phase_meta = rs.phase_meta
 	local tool_ceiling = rs.tool_ceiling
@@ -227,6 +229,20 @@ function M.new(rs)
 			cwd = agent_opts.cwd,
 			schema = agent_opts.schema,
 		})
+		local function park_if_paused()
+			if is_paused and is_paused() then
+				pause_stop:wait()
+				if cancel:is_cancelled() then
+					return { ok = false, error = "workflow run was cancelled" }
+				end
+				return { ok = false, error = "workflow run was paused" }
+			end
+			return nil
+		end
+		local parked = park_if_paused()
+		if parked then
+			return parked
+		end
 		local reused = replay and replay.take(input_hash)
 		-- a reused call starts no child, so its directory may be gone by now
 		if not reused and not custom_runner and agent_opts.cwd ~= nil and type(resolved_cwd) == "string" then
@@ -236,6 +252,13 @@ function M.new(rs)
 					fatal = true,
 					error = ("agent() opts.cwd is not an accessible directory: %s"):format(resolved_cwd),
 				}
+			end
+		end
+		-- Recheck after fs.stat so a pause that began during the yield allocates no seq.
+		if not reused then
+			parked = park_if_paused()
+			if parked then
+				return parked
 			end
 		end
 		seq_counter = seq_counter + 1

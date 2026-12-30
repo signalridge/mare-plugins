@@ -24,6 +24,7 @@ local wf_plugin = support.load_plugin("workflow", {
 	"workflow.members",
 	"workflow.agent_spawn",
 	"workflow.background",
+	"workflow.pause",
 	"workflow.engine",
 	"workflow.commands",
 })
@@ -694,5 +695,131 @@ describe("workflow resume", function()
 		local rendered = mare.json.encode(summary_mod.render_run(detail, false))
 		expect.truthy(rendered:find("resumed from " .. first_id, 1, true), rendered)
 		expect.truthy(rendered:find("1 reused", 1, true), rendered)
+	end)
+
+	it("drains in-flight children on /workflow pause, parks new calls, and resumes from paused", function()
+		local script = [[
+			local r = parallel({
+				function() return agent("first") end,
+				function() return agent("second") end,
+			})
+			return { r[1], r[2], agent("third") }
+		]]
+		local session = new_session()
+		local both_started_tx, both_started_rx = mare.task.channel(1)
+		local release = mare.task.token()
+		local inflight = 0
+		local p = new_process(session, function(spec)
+			if spec.prompt == "first" or spec.prompt == "second" then
+				inflight = inflight + 1
+				if inflight == 2 then
+					both_started_tx:try_send(true)
+				end
+				mare.task.timeout(5000, function()
+					release:wait()
+				end)
+			end
+			return echo(spec)
+		end)
+
+		local notices = {}
+		mare.ui.notify = function(msg, level)
+			notices[#notices + 1] = { msg = msg, level = level }
+		end
+		local started = p.engine.run({ meta = META, script = script, run_in_background = true })
+		expect.falsy(started.is_error, started.content)
+		local paused_id = started.details.run_id
+		mare.task.timeout(5000, function()
+			both_started_rx:recv()
+		end)
+
+		local sum = summary_mod.create({ ui = { register_entry_renderer = function() end } }, { session = session })
+		local cmd = commands_mod.new({
+			svc = { session = session },
+			engine = p.engine,
+			summary = sum,
+			get_enabled = function()
+				return true
+			end,
+			set_enabled = function() end,
+		})
+		cmd.run("pause")
+		expect.truthy(notices[#notices].msg:find("Pausing workflow " .. paused_id, 1, true), notices[#notices].msg)
+
+		release:cancel()
+		local jst = p.jobs[1].handle:wait({ timeout_ms = 5000 })
+		expect.eq(jst.code, 0)
+		local out = p.jobs[1].handle:read({ max_bytes = 65536 }).text
+		expect.match(out, "was paused by the user")
+		expect.match(out, "Do not resume it unless the user asks")
+		expect.eq(sorted(p.prompts), "first,second")
+		expect.eq(#session.of("workflow/agent-start"), 2)
+		expect.eq(#session.of("workflow/agent-value"), 2)
+		expect.eq(session.of("workflow/run-end")[1].status, "paused")
+		expect.eq(#session.of("workflow/run-result"), 0)
+
+		sum.rebuild()
+		local snap = sum.snapshot(true, "workflow")
+		expect.eq(snap.counts.paused, 1)
+		expect.eq(snap.counts.failed, 0)
+
+		local resumed = new_process(session, echo)
+		local res = resumed.engine.run({ resume = paused_id })
+		expect.falsy(res.is_error, res.content)
+		expect.eq(resumed.prompts, { "third" })
+		expect.eq(res.details.result, { "re:first", "re:second", "re:third" })
+	end)
+
+	it("settles as paused when pause wins during the last in-flight child, and cancel beats pause", function()
+		-- Case 1: pause wins during the last in-flight child
+		local session = new_session()
+		local entered_tx, entered_rx = mare.task.channel(1)
+		local release = mare.task.token()
+		local p = new_process(session, function(spec)
+			entered_tx:try_send(true)
+			mare.task.timeout(5000, function()
+				release:wait()
+			end)
+			return echo(spec)
+		end)
+		local started = p.engine.run({ meta = META, script = [[ return agent("only") ]], run_in_background = true })
+		mare.task.timeout(5000, function()
+			entered_rx:recv()
+		end)
+		local ok_pause = p.engine.pause(started.details.run_id)
+		expect.eq(ok_pause, true)
+		release:cancel()
+		local jst = p.jobs[1].handle:wait({ timeout_ms = 5000 })
+		expect.eq(jst.code, 0)
+		expect.eq(session.of("workflow/run-end")[1].status, "paused")
+		expect.eq(#session.of("workflow/agent-value"), 1)
+		expect.eq(#session.of("workflow/run-result"), 0)
+
+		-- Case 2: external cancel (job_kill) beats pause immediately
+		local session2 = new_session()
+		local entered2_tx, entered2_rx = mare.task.channel(1)
+		local hold2 = mare.task.token()
+		local p2 = new_process(session2, function(spec, run_opts)
+			entered2_tx:try_send(true)
+			mare.task.timeout(5000, function()
+				mare.task.select(function()
+					run_opts.cancel:wait()
+				end, function()
+					hold2:wait()
+				end)
+			end)
+			if run_opts.cancel:is_cancelled() then
+				return { ok = false, status = "cancelled", error = "cancelled" }
+			end
+			return echo(spec)
+		end)
+		local started2 = p2.engine.run({ meta = META, script = [[ return agent("held") ]], run_in_background = true })
+		mare.task.timeout(5000, function()
+			entered2_rx:recv()
+		end)
+		p2.engine.pause(started2.details.run_id)
+		p2.jobs[1].handle:kill()
+		p2.jobs[1].handle:wait({ timeout_ms = 5000 })
+		expect.eq(session2.of("workflow/run-end")[1].status, "cancelled")
 	end)
 end)

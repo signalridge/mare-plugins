@@ -82,6 +82,7 @@ interface WorkflowSnapshot {
     failed: number;
     cancelled: number;
     interrupted: number;
+    paused?: number;
   };
   runs: WorkflowRun[];
   truncated?: boolean;
@@ -95,6 +96,7 @@ function statusBadgeClass(status: string): string {
       return "badge-accent";
     case "cancelled":
     case "interrupted":
+    case "paused":
     case "stop_unconfirmed":
       return "badge-warning";
     case "failed":

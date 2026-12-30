@@ -12,6 +12,7 @@ local WORKFLOW_COUNTS_SCHEMA = {
 		failed = { type = "integer" },
 		cancelled = { type = "integer" },
 		interrupted = { type = "integer" },
+		paused = { type = "integer" },
 	},
 }
 
@@ -291,7 +292,7 @@ return {
 		local registered_tool_name = cfg.tool_name
 		ctx.tools:register(registered_tool_name, {
 			snippet = "Run a deterministic Lua multi-agent orchestration script",
-			description = 'Execute a Lua orchestration script that fans out work to child subagents via agent(prompt, opts), pipeline(items, ...), parallel(fns), phase(title), log(msg), and args. Allowed agent() opts: label, type (default: "general"; e.g. "general", "explore", "plan"), phase, model, effort, tools, system, cwd, schema. End the script with `return <json-value>`. When the user asks to continue a run that was interrupted, cancelled or failed, call with `resume = <run_id>` instead of `script`; its finished agents are not run again.',
+			description = 'Execute a Lua orchestration script that fans out work to child subagents via agent(prompt, opts), pipeline(items, ...), parallel(fns), phase(title), log(msg), and args. Allowed agent() opts: label, type (default: "general"; e.g. "general", "explore", "plan"), phase, model, effort, tools, system, cwd, schema. End the script with `return <json-value>`. When the user asks to continue a run that was interrupted, cancelled, paused or failed, call with `resume = <run_id>` instead of `script`; its finished agents are not run again.',
 			allow_nested = false,
 			side_effect = "external",
 			idempotent = false,

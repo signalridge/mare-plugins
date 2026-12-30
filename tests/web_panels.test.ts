@@ -809,11 +809,11 @@ describe("@mare-web/panel-sdk and official web panels", () => {
       run_id: "wf-old",
       name: "Old Run",
       description: "first attempt",
-      status: "interrupted",
+      status: "paused",
       background: false,
       duration_ms: 100,
       resumable: true,
-      counts: { total: 2, running: 0, queued: 0, completed: 1, failed: 0, cancelled: 0, interrupted: 1 },
+      counts: { total: 2, running: 0, queued: 0, completed: 1, failed: 0, cancelled: 0, interrupted: 0 },
       phases: [],
       agents: [],
       logs: [],
@@ -853,7 +853,7 @@ describe("@mare-web/panel-sdk and official web panels", () => {
           return Promise.resolve({
             enabled: true,
             tool_name: "workflow",
-            counts: { total: 2, running: 0, completed: 1, failed: 0, cancelled: 0, interrupted: 1 },
+            counts: { total: 2, running: 0, completed: 1, failed: 0, cancelled: 0, interrupted: 0, paused: 1 },
             runs: [runOld, runNew],
           } as T);
         }
@@ -883,6 +883,8 @@ describe("@mare-web/panel-sdk and official web panels", () => {
         linkBtn!.click();
         await new Promise((r) => setTimeout(r, 15));
         expect(inspectedIds).toContain("wf-old");
+        const pausedBadges = dom.walkNodes().filter((n) => n.textContent === "paused");
+        expect(pausedBadges.some((n) => n.className.includes("badge-warning"))).toBe(true);
       } finally {
         controller.abort();
         cleanup();

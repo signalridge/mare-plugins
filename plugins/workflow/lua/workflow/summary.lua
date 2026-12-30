@@ -28,6 +28,8 @@ local function status_mark(status)
 		return "✓", "MareSuccess"
 	elseif status == "running" then
 		return "◐", "MareAccent"
+	elseif status == "paused" then
+		return "⏸", "MareWarning"
 	elseif status == "cancelled" then
 		return "⊘", "MareWarning"
 	elseif status == "interrupted" or status == "stop_unconfirmed" then
@@ -292,6 +294,7 @@ function M.create(ctx, svc)
 			failed = 0,
 			cancelled = 0,
 			interrupted = 0,
+			paused = 0,
 		}
 		local start_idx = math.max(1, #history - projection.MAX_SNAPSHOT_RUNS + 1)
 		local snapshot_truncated = start_idx > 1

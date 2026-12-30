@@ -72,7 +72,7 @@ function Workflow:tool_name() end
 ---@class mare.WorkflowSnapshot
 ---@field enabled boolean
 ---@field tool_name string
----@field counts {total: integer, running: integer, completed: integer, failed: integer, cancelled: integer, interrupted: integer}
+---@field counts {total: integer, running: integer, completed: integer, failed: integer, cancelled: integer, interrupted: integer, paused?: integer}
 ---@field runs mare.WorkflowRunSnapshot[]
 ---@field truncated? boolean
 

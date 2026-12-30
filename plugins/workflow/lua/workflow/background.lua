@@ -313,7 +313,9 @@ function M.new(deps)
 				buf.append(res.content)
 			end
 			local run_info = res and res.details and res.details.run or nil
-			local all_agents_failed = type(run_info) == "table"
+			local paused = res and res.paused == true
+			local all_agents_failed = not paused
+				and type(run_info) == "table"
 				and (run_info.total or 0) > 0
 				and (run_info.completed or 0) == 0
 				and (
@@ -322,7 +324,7 @@ function M.new(deps)
 					or run_info.stop_unconfirmed == true
 				)
 			local unconf = res and res.stop_unconfirmed == true
-			local failed = not res or res.is_error == true or unconf or all_agents_failed
+			local failed = not paused and (not res or res.is_error == true or unconf or all_agents_failed)
 			local err_note = nil
 			if all_agents_failed and not (res and res.is_error) and not unconf then
 				err_note = "workflow background job failed: all child agents failed"

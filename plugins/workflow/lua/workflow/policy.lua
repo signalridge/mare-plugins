@@ -397,6 +397,9 @@ function M.task_terminal_status(status)
 	if status == "completed" or status == "failed" or status == "cancelled" or status == "interrupted" then
 		return status
 	end
+	if status == "paused" then
+		return "cancelled"
+	end
 	if status == "stop_unconfirmed" then
 		return "interrupted"
 	end
