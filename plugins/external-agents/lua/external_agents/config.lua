@@ -3,6 +3,7 @@ local M = {}
 
 local PRESETS = {
 	codex = { driver = "codex", command = "codex", label = "Codex" },
+	claude = { driver = "claude-code", command = "claude", label = "Claude Code" },
 }
 
 --- The enabled agents in id order; one whose command was not found is marked `missing`. `command`

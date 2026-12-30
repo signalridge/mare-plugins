@@ -3,13 +3,13 @@ version = "1.1.4"
 description = "Delegate tasks to a coding agent CLI installed on this machine, under its own mapped sandbox."
 category = "tools"
 requires = ">=1.2.2"
-keywords = ["codex", "delegation", "agent", "sandbox"]
+keywords = ["codex", "claude", "delegation", "agent", "sandbox"]
 license = "MIT"
 
 [recommended]
-cmd = ["codex"]
+cmd = ["codex", "claude"]
 
 [provides]
-tools = ["delegate_codex"]
+tools = ["delegate_codex", "delegate_claude"]
 commands = ["/external-agents"]
 hooks = ["app/shutdown", "sandbox/changed", "session/changed"]

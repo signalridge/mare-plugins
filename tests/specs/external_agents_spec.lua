@@ -83,6 +83,7 @@ local function start(scenario, opts)
 	host:load(support.load_lua("plugins/external-agents/init.lua"), {
 		agents = {
 			codex = { command = opts.command or FAKE, env = env, env_include = opts.env_include },
+			claude = { enabled = false },
 			absent = opts.absent,
 		},
 	})
