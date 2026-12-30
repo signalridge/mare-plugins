@@ -573,6 +573,8 @@ function M.new(deps)
 		-- nil for a run that resumes nothing: it has no reuse to report
 		local reused = resume_of and run.reused or nil
 		local reran = resume_of and run.total - run.reused or nil
+		run.has_result = result_text ~= nil
+		run.reused = reused
 
 		writer.run_end({
 			run_id = run_id,

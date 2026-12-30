@@ -357,6 +357,9 @@ function M.project_run(run, max_logs, max_log_bytes, max_agents, max_agent_text_
 		duration_ms = duration_ms,
 		error = run_err,
 		stop_unconfirmed = run.stop_unconfirmed == true,
+		resumable = run.resumable == true,
+		resume_of = optional_string(run.resume_of),
+		reused = finite_num(run.reused),
 		counts = {
 			total = total_agents,
 			running = running_count,
@@ -453,6 +456,17 @@ function M.shrink_run_to_fit(run_out, max_bytes, container, id_hooks)
 	end
 
 	if est_total > max_bytes then
+		if type(run_out.result_text) == "string" then
+			local old_len = #run_out.result_text
+			local avail = math.max(0, max_bytes - (est_total - old_len))
+			if avail < 64 then
+				run_out.result_text = nil
+				est_total = est_total - old_len
+			else
+				run_out.result_text = clip_utf8_bytes(run_out.result_text, avail)
+				est_total = est_total - old_len + #run_out.result_text
+			end
+		end
 		if type(run_out.description) == "string" and #run_out.description > 128 then
 			run_out.description = clip_utf8_bytes(run_out.description, 128)
 		end

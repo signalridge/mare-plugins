@@ -25,6 +25,7 @@ local wf_plugin = support.load_plugin("workflow", {
 	"workflow.agent_spawn",
 	"workflow.background",
 	"workflow.engine",
+	"workflow.commands",
 })
 local team_plugin =
 	support.load_plugin("team", { "team.journal", "team.board", "team.store", "team.view", "team.snapshot" })

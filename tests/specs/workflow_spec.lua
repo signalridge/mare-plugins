@@ -25,6 +25,7 @@ local wf_plugin = support.load_plugin("workflow", {
 	"workflow.agent_spawn",
 	"workflow.background",
 	"workflow.engine",
+	"workflow.commands",
 })
 
 local config = require("workflow.config")

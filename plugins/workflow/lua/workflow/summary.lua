@@ -49,12 +49,16 @@ function M.compact_text(run)
 	local dur = format_duration(run.duration_ms or 0)
 	local parts = {
 		("%s %s"):format(sym, tostring(run.name or "workflow")),
+		run.resume_of and ("resumed from " .. tostring(run.resume_of)) or "",
 		clean_text(run.description or ""),
 		("%d agent%s"):format(c.total, c.total == 1 and "" or "s"),
 	}
 	local tallies = {}
 	if c.completed > 0 then
 		tallies[#tallies + 1] = c.completed .. " ✓"
+	end
+	if (tonumber(run.reused) or 0) > 0 then
+		tallies[#tallies + 1] = tostring(run.reused) .. " reused"
 	end
 	if c.failed > 0 then
 		tallies[#tallies + 1] = c.failed .. " ✗"
@@ -375,6 +379,17 @@ function M.create(ctx, svc)
 			projection.MAX_AGENT_TEXT_BYTES,
 			id_hooks
 		)
+		if run.has_result and svc.session then
+			local list = records.list(svc.session, "workflow/run-result")
+			if type(list) == "table" then
+				for _, r in ipairs(list) do
+					if r.run_id == run.run_id and type(r.result_text) == "string" then
+						out.result_text = sanitize_utf8(r.result_text)
+						break
+					end
+				end
+			end
+		end
 		projection.shrink_run_to_fit(out, projection.MAX_PAYLOAD_BYTES, out, id_hooks)
 		return out
 	end
@@ -450,8 +465,9 @@ function M.create(ctx, svc)
 			end
 			return M.render_run(run, expanded)
 		end
+		local resumed = d.resume_of and (" (resumed from " .. tostring(d.resume_of) .. ")") or ""
 		return mare.ui.Line({
-			mare.ui.Span(("workflow %s"):format(tostring(d.name or d.run_id or ""))):hl("MareDim"),
+			mare.ui.Span(("workflow %s%s"):format(tostring(d.name or d.run_id or ""), resumed)):hl("MareDim"),
 		})
 	end
 

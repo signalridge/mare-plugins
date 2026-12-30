@@ -1,0 +1,285 @@
+-- The /workflow command: toggle the tool, list recent runs, and resume a recorded run.
+local records = require("workflow.records")
+
+local M = {}
+
+local MAX_STATUS_RUNS = 10
+
+local function notify(msg, level)
+	pcall(mare.ui.notify, msg, level or "info")
+end
+
+local function relative_age(started_at_ms, now_ms)
+	if type(started_at_ms) ~= "number" or type(now_ms) ~= "number" then
+		return "-"
+	end
+	local sec = math.max(0, math.floor((now_ms - started_at_ms) / 1000))
+	if sec < 60 then
+		return sec .. "s ago"
+	elseif sec < 3600 then
+		return (sec // 60) .. "m ago"
+	elseif sec < 86400 then
+		return (sec // 3600) .. "h ago"
+	end
+	return (sec // 86400) .. "d ago"
+end
+
+local function counts_of(run)
+	if type(run.counts) == "table" then
+		return run.counts
+	end
+	return records.count_agents(run.agents or {})
+end
+
+local function sanitize(s)
+	return mare.text.sanitize(tostring(s or ""))
+end
+
+local function build_phase_preview(run)
+	local lines = {
+		mare.ui.Line({ mare.ui.Span(run.run_id .. "  " .. sanitize(run.name)):hl("MareBold") }),
+		mare.ui.Line({ mare.ui.Span("status: " .. tostring(run.status or "unknown")):hl("MareDim") }),
+	}
+	if run.resume_of then
+		lines[#lines + 1] = mare.ui.Line({ mare.ui.Span("resumed from: " .. sanitize(run.resume_of)):hl("MareDim") })
+	end
+	if type(run.description) == "string" and run.description ~= "" then
+		lines[#lines + 1] = mare.ui.Line({ mare.ui.Span(sanitize(run.description)):hl("MareMuted") })
+	end
+
+	local order = {}
+	local by_title = {}
+	local function ensure(title)
+		local key = (type(title) == "string" and title ~= "") and title or "(default)"
+		local entry = by_title[key]
+		if not entry then
+			entry = { title = key, total = 0, completed = 0, failed = 0, cancelled = 0, interrupted = 0, running = 0 }
+			by_title[key] = entry
+			order[#order + 1] = entry
+		end
+		return entry
+	end
+	if type(run.meta) == "table" and type(run.meta.phases) == "table" then
+		for _, mp in ipairs(run.meta.phases) do
+			if type(mp) == "table" and type(mp.title) == "string" and mp.title ~= "" then
+				ensure(mp.title)
+			end
+		end
+	end
+	for _, agent in ipairs(run.agents or {}) do
+		local entry = ensure(agent.phase)
+		entry.total = entry.total + 1
+		local st = agent.status
+		if st == "completed" then
+			entry.completed = entry.completed + 1
+		elseif st == "running" or st == "queued" then
+			entry.running = entry.running + 1
+		elseif st == "cancelled" then
+			entry.cancelled = entry.cancelled + 1
+		elseif st == "interrupted" or st == "stop_unconfirmed" then
+			entry.interrupted = entry.interrupted + 1
+		else
+			entry.failed = entry.failed + 1
+		end
+	end
+	if #order > 0 then
+		lines[#lines + 1] = mare.ui.Line({ mare.ui.Span(""):hl("MareDim") })
+		lines[#lines + 1] = mare.ui.Line({ mare.ui.Span("phases:"):hl("MareBold") })
+		for _, p in ipairs(order) do
+			local extra = {}
+			if p.running > 0 then
+				extra[#extra + 1] = p.running .. " running"
+			end
+			if p.failed > 0 then
+				extra[#extra + 1] = p.failed .. " failed"
+			end
+			if p.cancelled > 0 then
+				extra[#extra + 1] = p.cancelled .. " cancelled"
+			end
+			if p.interrupted > 0 then
+				extra[#extra + 1] = p.interrupted .. " interrupted"
+			end
+			local suffix = #extra > 0 and (" (" .. table.concat(extra, ", ") .. ")") or ""
+			lines[#lines + 1] = mare.ui.Line({
+				mare.ui.Span(("  %s: %d/%d%s"):format(sanitize(p.title), p.completed, p.total, suffix)):hl("MareMuted"),
+			})
+		end
+	end
+	return mare.ui.Lines(lines)
+end
+
+--- Build the `/workflow` command controller.
+--- `deps`: `{svc, engine, summary, get_enabled, set_enabled, plan_mode_of}`.
+function M.new(deps)
+	local svc = deps.svc
+	local engine = deps.engine
+	local summary = deps.summary
+	local get_enabled = deps.get_enabled
+	local set_enabled = deps.set_enabled
+	local plan_mode_of = deps.plan_mode_of
+
+	local usage = "Usage: /workflow on|off|status|resume [run_id]"
+
+	-- Follow plan_mode the same way schedule does (plugins/schedule/lua/schedule/policy.lua):
+	-- fail closed if state() errors or returns a non-table.
+	local function is_planning()
+		local plan_mode = plan_mode_of and plan_mode_of() or nil
+		if not plan_mode then
+			return false
+		end
+		local ok, state = pcall(plan_mode.state, plan_mode)
+		if not ok or type(state) ~= "table" then
+			return true
+		end
+		return state.active == true or state.pending == true
+	end
+
+	local function format_status()
+		local runs = summary.list()
+		local now = math.floor(mare.task.now())
+		local lines = {
+			("Workflow is %s (recorded runs in session: %d)."):format(get_enabled() and "on" or "off", #runs),
+		}
+		local start_idx = math.max(1, #runs - MAX_STATUS_RUNS + 1)
+		for i = #runs, start_idx, -1 do
+			local run = runs[i]
+			local c = counts_of(run)
+			local flag = run.resumable and "  resumable" or ""
+			lines[#lines + 1] = ("  %s  %s  %s  %d/%d  %s%s"):format(
+				tostring(run.run_id),
+				tostring(run.status or "unknown"),
+				sanitize(run.name or run.run_id),
+				c.completed or 0,
+				c.total or 0,
+				relative_age(run.started_at_ms, now),
+				flag
+			)
+		end
+		lines[#lines + 1] = usage
+		return table.concat(lines, "\n")
+	end
+
+	local function resumable_runs()
+		local runs = summary.list()
+		local out = {}
+		for i = #runs, 1, -1 do
+			local run = runs[i]
+			if run.resumable and not engine.is_active(run.run_id) then
+				out[#out + 1] = run
+			end
+		end
+		return out
+	end
+
+	local function pick_run(candidates)
+		if not (mare.ui and type(mare.ui.select) == "function") then
+			notify("No picker UI available; pass /workflow resume <run_id>.", "warning")
+			return nil
+		end
+		local now = math.floor(mare.task.now())
+		local items = {}
+		for _, run in ipairs(candidates) do
+			local c = counts_of(run)
+			items[#items + 1] = {
+				label = ("%s  %s  %d/%d  %s"):format(
+					tostring(run.status or "unknown"),
+					sanitize(run.name or run.run_id),
+					c.completed or 0,
+					c.total or 0,
+					relative_age(run.started_at_ms, now)
+				),
+				detail = tostring(run.run_id),
+				preview = build_phase_preview(run),
+			}
+		end
+		local idx = mare.ui.select({
+			title = "Resume workflow run",
+			items = items,
+		})
+		if not idx or not candidates[idx] then
+			return nil
+		end
+		return candidates[idx].run_id
+	end
+
+	local function run_resume(rest)
+		if is_planning() then
+			notify("workflows cannot start in plan mode", "warning")
+			return
+		end
+		if not (svc.jobs and type(svc.jobs.track) == "function") then
+			notify("Resuming a workflow with /workflow resume needs the jobs service.", "warning")
+			return
+		end
+		local run_id = nil
+		if rest ~= "" then
+			run_id = rest:match("^%s*(%S+)%s*$")
+			if not run_id then
+				notify("Usage: /workflow resume [run_id]", "warning")
+				return
+			end
+		else
+			local candidates = resumable_runs()
+			if #candidates == 0 then
+				notify("No resumable workflow runs in this session.", "info")
+				return
+			end
+			run_id = pick_run(candidates)
+			if not run_id then
+				return
+			end
+		end
+		-- Explicit command-origin context: engine.run uses the stored cwd, permissions=nil keeps live
+		-- policy (background.start falls back to mare.proc.sandbox.current()), and nil declared_tools
+		-- and model make the ceiling come from llm:current() only.
+		local origin = {
+			cwd = nil,
+			permissions = nil,
+			declared_tools = nil,
+			model = nil,
+		}
+		local res = engine.run({ resume = run_id, run_in_background = true }, origin)
+		if res and res.is_error then
+			notify(tostring(res.content or "workflow resume failed"), "error")
+		elseif res and res.content then
+			notify(tostring(res.content), "info")
+		end
+	end
+
+	local C = {}
+
+	function C.complete()
+		return { "on", "off", "status", "resume" }
+	end
+
+	function C.run(arg)
+		local raw = tostring(arg or ""):match("^%s*(.-)%s*$")
+		local cmd, rest = raw:match("^(%S+)%s*(.*)$")
+		cmd = cmd and cmd:lower() or ""
+		rest = rest or ""
+		if cmd == "on" and rest == "" then
+			set_enabled(true)
+		elseif cmd == "off" and rest == "" then
+			set_enabled(false)
+		elseif cmd == "" or (cmd == "status" and rest == "") then
+			notify(format_status(), "info")
+		elseif cmd == "resume" then
+			run_resume(rest)
+		else
+			notify(usage, "warning")
+		end
+	end
+
+	function C.register(sub)
+		sub.commands:register("workflow", {
+			description = "Toggle, inspect or resume multi-agent workflow orchestration (/workflow on|off|status|resume)",
+			args = "[on|off|status|resume [run_id]]",
+			complete = C.complete,
+			run = C.run,
+		})
+	end
+
+	return C
+end
+
+return M

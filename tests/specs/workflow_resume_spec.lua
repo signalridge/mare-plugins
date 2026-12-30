@@ -25,12 +25,15 @@ local wf_plugin = support.load_plugin("workflow", {
 	"workflow.agent_spawn",
 	"workflow.background",
 	"workflow.engine",
+	"workflow.commands",
 })
 
 local canon = require("workflow.canon")
+local commands_mod = require("workflow.commands")
 local config = require("workflow.config")
 local engine_mod = require("workflow.engine")
 local records = require("workflow.records")
+local summary_mod = require("workflow.summary")
 
 local META = { name = "fan-out", description = "Fan out and join" }
 
@@ -466,5 +469,230 @@ describe("workflow resume", function()
 		-- the closing run-end must not draw the run a second time
 		expect.truthy(renderers["workflow/run-start"].compact({ data = { run_id = lost } }))
 		expect.eq(renderers["workflow/run-end"].compact({ data = { run_id = lost, background = true } }), nil)
+	end)
+
+	it("refuses /workflow resume while plan mode is active, pending or unreadable, or when jobs is absent", function()
+		local notices = {}
+		mare.ui.notify = function(msg, level)
+			notices[#notices + 1] = { msg = msg, level = level }
+		end
+		local started = 0
+		local plan_state = { active = true, pending = false }
+		local plan_err = false
+		local svc = { jobs = {
+			track = function()
+				return { job_id = "job-1" }
+			end,
+		} }
+		local cmd = commands_mod.new({
+			svc = svc,
+			engine = {
+				is_active = function()
+					return false
+				end,
+				run = function()
+					started = started + 1
+					return { content = "started" }
+				end,
+			},
+			summary = {
+				list = function()
+					return { { run_id = "wf-1", name = "demo", status = "failed", resumable = true, agents = {} } }
+				end,
+			},
+			get_enabled = function()
+				return true
+			end,
+			set_enabled = function() end,
+			plan_mode_of = function()
+				return {
+					state = function()
+						if plan_err then
+							error("plan mode unavailable")
+						end
+						return plan_state
+					end,
+				}
+			end,
+		})
+
+		cmd.run("resume wf-1")
+		expect.match(notices[#notices].msg, "plan mode")
+		plan_state = { active = false, pending = true }
+		cmd.run("resume wf-1")
+		expect.match(notices[#notices].msg, "plan mode")
+		plan_state = { active = false, pending = false }
+		plan_err = true
+		cmd.run("resume")
+		expect.match(notices[#notices].msg, "plan mode")
+		expect.eq(started, 0)
+
+		plan_err = false
+		svc.jobs = nil
+		cmd.run("resume wf-1")
+		expect.match(notices[#notices].msg, "needs the jobs service")
+		expect.eq(started, 0)
+	end)
+
+	it("resumes from /workflow resume picker with command-origin context and lists latest 10 in status", function()
+		local orig_select = mare.ui.select
+		local notices = {}
+		mare.ui.notify = function(msg, level)
+			notices[#notices + 1] = { msg = msg, level = level }
+		end
+		local _restore <close> = setmetatable({}, {
+			__close = function()
+				mare.ui.select = orig_select
+			end,
+		})
+
+		local root = mare.cwd
+		local session = new_session()
+		local script = [[
+			agent("done", { tools = { "read", "bash" }, cwd = "sub" })
+			return agent("pending", { cwd = "sub" })
+		]]
+		new_process(session, function(spec)
+			return spec.prompt == "pending" and failed() or echo(spec)
+		end).engine.run({ meta = META, script = script }, { cwd = root, declared_tools = { "read", "bash" } })
+		local old_id = run_id_of(session, 1)
+		session.drop("workflow/run-end")
+
+		local summary = summary_mod.create({ ui = { register_entry_renderer = function() end } }, { session = session })
+		summary.rebuild()
+		local second = new_process(session, echo)
+		local picked_opts = nil
+		mare.ui.select = function(opts)
+			picked_opts = opts
+			return 1
+		end
+		local seen_origin = nil
+		local orig_run = second.engine.run
+		local wrapped_engine = {
+			is_active = second.engine.is_active,
+			run = function(params, origin)
+				seen_origin = origin
+				return orig_run(params, origin)
+			end,
+		}
+		local cmd = commands_mod.new({
+			svc = {
+				session = session,
+				jobs = {
+					track = function()
+						return { job_id = "job-check" }
+					end,
+				},
+			},
+			engine = wrapped_engine,
+			summary = summary,
+			get_enabled = function()
+				return true
+			end,
+			set_enabled = function() end,
+			plan_mode_of = function()
+				return nil
+			end,
+		})
+
+		cmd.run("resume")
+		expect.truthy(picked_opts and #picked_opts.items == 1)
+		expect.match(picked_opts.items[1].label, "interrupted")
+		expect.match(picked_opts.items[1].label, "fan%-out")
+		expect.match(picked_opts.items[1].label, "1/2")
+		expect.truthy(picked_opts.items[1].preview)
+		expect.eq(seen_origin, {})
+		second.jobs[1].handle:wait({ timeout_ms = 5000 })
+		expect.eq(second.prompts, { "pending" })
+		expect.eq(second.specs[1].cwd, root:gsub("/$", "") .. "/sub")
+		expect.match(notices[#notices].msg, "job%-1")
+
+		-- cancel picker starts nothing
+		local before_count = #second.jobs
+		mare.ui.select = function()
+			return nil, "cancelled"
+		end
+		cmd.run("resume")
+		expect.eq(#second.jobs, before_count)
+
+		-- status caps at latest 10 runs and marks resumable
+		local many = {}
+		for i = 1, 12 do
+			many[i] = {
+				run_id = ("wf-%02d"):format(i),
+				name = "run-" .. i,
+				status = "completed",
+				resumable = i % 2 == 0,
+				started_at_ms = math.floor(mare.task.now()) - (12 - i) * 60000,
+				agents = {},
+				counts = { completed = 1, total = 2 },
+			}
+		end
+		local status_cmd = commands_mod.new({
+			svc = {},
+			engine = second.engine,
+			summary = {
+				list = function()
+					return many
+				end,
+			},
+			get_enabled = function()
+				return true
+			end,
+			set_enabled = function() end,
+		})
+		status_cmd.run("status")
+		local msg = notices[#notices].msg
+		expect.truthy(msg:find("wf-12", 1, true), msg)
+		expect.truthy(msg:find("wf-03", 1, true), msg)
+		expect.falsy(msg:find("wf-02", 1, true), msg)
+		expect.truthy(msg:find("resumable", 1, true), msg)
+		expect.truthy(msg:find("Usage: /workflow on|off|status", 1, true), msg)
+	end)
+
+	it("exposes resumable/resume_of/reused in snapshot and loads result_text lazily in inspect only", function()
+		local session = new_session()
+		local p = new_process(session, function(spec)
+			return spec.prompt == "b" and failed() or echo(spec)
+		end)
+		p.engine.run({ meta = META, script = [[ local a = agent("a") return agent("b") or a ]] })
+		local first_id = run_id_of(session, 1)
+		session.drop("workflow/run-end")
+		session.drop("workflow/run-result")
+
+		local p2 = new_process(session, echo)
+		p2.engine.run({ resume = first_id })
+		local second_id = run_id_of(session, 2)
+
+		local result_reads = 0
+		local orig_list = session.list_records
+		session.list_records = function(self, kind)
+			if kind == "workflow/run-result" then
+				result_reads = result_reads + 1
+			end
+			return orig_list(self, kind)
+		end
+
+		local sum = summary_mod.create({ ui = { register_entry_renderer = function() end } }, { session = session })
+		sum.rebuild()
+		expect.eq(result_reads, 0)
+
+		local snap = sum.snapshot(true, "workflow")
+		expect.eq(result_reads, 0)
+		local snap_run = snap.runs[2]
+		expect.eq(snap_run.resumable, true)
+		expect.eq(snap_run.resume_of, first_id)
+		expect.eq(snap_run.reused, 1)
+		expect.eq(snap_run.result_text, nil)
+
+		local detail = sum.inspect(second_id)
+		expect.eq(result_reads, 1)
+		expect.eq(detail.resume_of, first_id)
+		expect.eq(detail.reused, 1)
+		expect.match(detail.result_text, "re:b")
+
+		local rendered = mare.json.encode(summary_mod.render_run(detail, false))
+		expect.truthy(rendered:find("resumed from " .. first_id, 1, true), rendered)
+		expect.truthy(rendered:find("1 reused", 1, true), rendered)
 	end)
 end)

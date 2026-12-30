@@ -59,6 +59,10 @@ function Workflow:tool_name() end
 ---@field duration_ms? integer
 ---@field error? string
 ---@field stop_unconfirmed boolean
+---@field resumable? boolean
+---@field resume_of? string
+---@field reused? integer
+---@field result_text? string Inspect only: read lazily from `workflow/run-result`.
 ---@field counts mare.WorkflowRunCounts
 ---@field phases mare.WorkflowPhaseSnapshot[]
 ---@field agents mare.WorkflowAgentSnapshot[]
