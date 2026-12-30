@@ -28,3 +28,9 @@ MARE_BIN=/path/to/mare just specs
 ```
 
 For full E2E coverage across all plugins, run `just test` with `MARE_BIN` pointing to a `faux`-enabled `mare` build.
+
+## Core Compatibility and Version Pins
+
+`signalridge/mare` runs this repository's specs, API rules, and LuaLS checks against its pull requests (advisory `plugins-compat.yml` workflow) and releases (via release acceptance). To test a `mare-plugins` branch against a core change, trigger `plugins-compat.yml` in `signalridge/mare` via `workflow_dispatch` with `plugins_ref` set to your branch.
+
+`.github/workflows/ci-mare-version.yaml` checks daily for new stable `signalridge/mare` releases and opens or updates a single PR to bump `.mare-version`. CI tool pins in `.github/ci-tools.json` remain on the weekly `.github/workflows/ci-deps-update.yaml` schedule.

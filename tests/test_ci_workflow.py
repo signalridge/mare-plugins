@@ -145,17 +145,62 @@ class CiPolicyTests(unittest.TestCase):
         wf_path = WORKFLOWS_DIR / "ci-deps-update.yaml"
         self.assertTrue(wf_path.is_file(), "missing .github/workflows/ci-deps-update.yaml")
         wf = wf_path.read_text(encoding="utf-8")
-        self.assertRegex(wf, r"(?m)^  schedule:", "ci-deps-update.yaml must run on a schedule")
+        self.assertRegex(
+            wf,
+            r'(?m)^    - cron:\s*"\d+ \d+ \* \* [0-6]"$',
+            "ci-deps-update.yaml must run on a weekly schedule",
+        )
         self.assertRegex(
             wf, r"(?m)^  workflow_dispatch:", "ci-deps-update.yaml must support workflow_dispatch"
         )
-        self.assertIn(".mare-version", wf)
+        self.assertNotIn(
+            ".mare-version",
+            wf,
+            "ci-deps-update.yaml must not update .mare-version (handled by ci-mare-version.yaml)",
+        )
         self.assertIn(".github/ci-tools.json", wf)
         self.assertIn("oven-sh/bun", wf)
         self.assertRegex(
             wf,
             r"uses:\s*peter-evans/create-pull-request@[0-9a-f]{40}",
             "ci-deps-update.yaml must open PRs via SHA-pinned peter-evans/create-pull-request",
+        )
+
+    def test_ci_mare_version_workflow_automates_pin_prs(self) -> None:
+        wf_path = WORKFLOWS_DIR / "ci-mare-version.yaml"
+        self.assertTrue(wf_path.is_file(), "missing .github/workflows/ci-mare-version.yaml")
+        wf = wf_path.read_text(encoding="utf-8")
+        self.assertRegex(
+            wf,
+            r'(?m)^    - cron:\s*"\d+ \d+ \* \* \*"$',
+            "ci-mare-version.yaml must run on a daily schedule",
+        )
+        self.assertRegex(
+            wf, r"(?m)^  workflow_dispatch:", "ci-mare-version.yaml must support workflow_dispatch"
+        )
+        self.assertIn(".mare-version", wf)
+        self.assertNotIn(
+            ".github/ci-tools.json",
+            wf,
+            "ci-mare-version.yaml must not update .github/ci-tools.json (handled by ci-deps-update.yaml)",
+        )
+        self.assertRegex(
+            wf,
+            r"uses:\s*peter-evans/create-pull-request@[0-9a-f]{40}",
+            "ci-mare-version.yaml must open PRs via SHA-pinned peter-evans/create-pull-request",
+        )
+        deps_wf = (WORKFLOWS_DIR / "ci-deps-update.yaml").read_text(encoding="utf-8")
+        branch_re = re.compile(r"(?m)^\s+branch:\s*([^\s#]+)\s*$")
+        mare_branch = branch_re.search(wf)
+        deps_branch = branch_re.search(deps_wf)
+        self.assertIsNotNone(mare_branch, "ci-mare-version.yaml must set a fixed PR branch")
+        self.assertIsNotNone(deps_branch, "ci-deps-update.yaml must set a fixed PR branch")
+        assert mare_branch is not None and deps_branch is not None
+        self.assertNotIn("${{", mare_branch.group(1), "PR branch must be fixed, not templated")
+        self.assertNotEqual(
+            mare_branch.group(1),
+            deps_branch.group(1),
+            "ci-mare-version.yaml and ci-deps-update.yaml must use distinct PR branches",
         )
 
     def test_dependabot_covers_github_actions(self) -> None:
