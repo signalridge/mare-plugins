@@ -90,6 +90,51 @@ function M.new(ctx, drivers)
 	return self
 end
 
+--- Whether `agent`'s driver supports steering an active run.
+---@param agent external_agents.Agent
+---@return boolean
+function Supervisor:can_steer(agent)
+	local driver = self.drivers[agent.driver]
+	return driver ~= nil and driver.can_steer == true
+end
+
+--- Start one delegation without waiting for it to finish.
+---@param run external_agents.Run
+---@param agent external_agents.Agent
+---@param prompt string
+---@param activity external_agents.Activity
+---@param cancel mare.Token
+---@param opts? {on_activity?: fun(line: string), on_finish?: fun(run: external_agents.Run)}
+---@return external_agents.Job
+function Supervisor:start(run, agent, prompt, activity, cancel, opts)
+	local live = {
+		run = run,
+		agent = agent,
+		cwd = run.cwd,
+		prompt = prompt,
+		activity = activity,
+		cancel = cancel,
+		on_activity = opts and opts.on_activity,
+		on_finish = opts and opts.on_finish,
+	}
+	if self.closing then
+		live.procs = {}
+		live.stopping = mare.task.token()
+		live.closed = mare.task.token()
+		live.turn_ended = true
+		function live:stop() end
+		live.failure = stop_failure(agent.label, "cancelled")
+		runs.finish(run, live.failure)
+		if live.on_finish then
+			pcall(live.on_finish, run)
+		end
+		live.closed:cancel()
+		return live
+	end
+	self:enqueue(live)
+	return live
+end
+
 --- Run one delegation to its end; `run` then holds the outcome.
 ---@param run external_agents.Run
 ---@param agent external_agents.Agent
@@ -97,7 +142,8 @@ end
 ---@param activity external_agents.Activity
 ---@param cancel mare.Token
 function Supervisor:delegate(run, agent, prompt, activity, cancel)
-	self:perform({ run = run, agent = agent, cwd = run.cwd, prompt = prompt, activity = activity, cancel = cancel })
+	local live = self:start(run, agent, prompt, activity, cancel)
+	live.closed:wait()
 end
 
 --- Check one agent without a delegation. A check that has passed is only repeated after a failed run.
@@ -106,17 +152,24 @@ end
 function Supervisor:probe(agent)
 	local job = { agent = agent, cwd = mare.cwd, cancel = mare.task.token() }
 	if not self.probed[agent.id] then
-		self:perform(job)
+		self:enqueue(job)
+		job.closed:wait()
 	end
 	return self.versions[agent.id], job.failure
 end
 
-function Supervisor:perform(live)
+function Supervisor:enqueue(live)
 	live.procs = {}
 	live.stopping = mare.task.token()
 	live.closed = mare.task.token()
 	-- The first reason wins: a cancel that follows a narrowing does not relabel it.
-	function live:stop(code)
+	function live:stop(code, opts)
+		if opts and opts.immediate then
+			self.stop_immediate = true
+		end
+		if opts and opts.grace_ms ~= nil then
+			self.stop_grace_ms = opts.grace_ms
+		end
 		if not self.stop_code then
 			self.stop_code = code
 			self.stopping:cancel()
@@ -124,7 +177,6 @@ function Supervisor:perform(live)
 	end
 	self.live[live] = true
 	self.requests:send(live)
-	live.closed:wait()
 end
 
 --- Stop everything and wait for it. The host gives a quitting plugin about 4 s, so the terminate
@@ -160,19 +212,23 @@ function Supervisor:work(live)
 		live.stopping:wait()
 	end)
 	-- A stop that arrives after the turn ended has nothing left to stop.
-	local stop_code = live.stop_code
-	if stop_code and live.connection and live.connection:interrupt() then
-		mare.task.sleep(GRACE_MS, finished)
+	local stop_code = (not finished:is_cancelled()) and live.stop_code or nil
+	live.turn_ended = true
+	local grace = live.stop_grace_ms or GRACE_MS
+	if stop_code and not live.stop_immediate and live.connection and live.connection:interrupt() then
+		mare.task.sleep(grace, finished)
 	end
 	-- No new process may start while the ones it has are being ended.
 	body:abort()
 	on_cancel:abort()
 	if live.connection then
-		live.run.final = live.connection:answer()
+		if live.run then
+			live.run.final = live.connection:answer()
+		end
 		live.connection:close()
 	end
 	for _, proc in ipairs(live.procs) do
-		self:retire(proc, stop_code ~= nil)
+		self:retire(proc, stop_code ~= nil, live.stop_grace_ms, live.stop_immediate)
 	end
 	if cause and not stop_code then
 		-- What the last check found may no longer hold, for example after a sign-out.
@@ -182,6 +238,12 @@ function Supervisor:work(live)
 	live.failure = stop_code and stop_failure(agent.label, stop_code) or cause
 	if live.run then
 		runs.finish(live.run, live.failure)
+		if live.on_finish then
+			local ok, err = pcall(live.on_finish, live.run)
+			if not ok then
+				mare.log("warn", ("external-agents: on_finish failed: %s"):format(tostring(err)))
+			end
+		end
 	end
 	self.live[live] = nil
 	live.closed:cancel()
@@ -228,7 +290,7 @@ function Supervisor:converse(live)
 	live.connection = driver.open(agent, spawn)
 	live.connection:start_thread(run)
 	run.status = "running"
-	live.connection:turn(run, live.prompt, runs.sink(run, live.activity, self.bridge))
+	live.connection:turn(run, live.prompt, runs.sink(run, live.activity, self.bridge, live.on_activity))
 end
 
 ---@return mare.Process
@@ -280,14 +342,17 @@ end
 --- End one process and everything it started. A process that is done gets to close by itself first.
 ---@param proc mare.Process
 ---@param stopped boolean
-function Supervisor:retire(proc, stopped)
-	if not self.closing then
+---@param grace_ms? integer
+---@param immediate? boolean
+function Supervisor:retire(proc, stopped, grace_ms, immediate)
+	local grace = grace_ms or GRACE_MS
+	if not self.closing and not immediate then
 		if not stopped then
 			pcall(proc.close_stdin, proc)
 		end
-		if stopped or not exits_within(proc, GRACE_MS) then
+		if stopped or not exits_within(proc, grace) then
 			proc:kill("TERM")
-			exits_within(proc, GRACE_MS)
+			exits_within(proc, grace)
 		end
 	end
 	proc:kill("KILL")

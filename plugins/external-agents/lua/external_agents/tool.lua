@@ -1,5 +1,6 @@
 -- The model-facing `delegate_<id>` tool and its card.
 local activity = require("external_agents.activity")
+local jobs = require("external_agents.job")
 local level = require("external_agents.level")
 local runs = require("external_agents.run")
 
@@ -30,6 +31,10 @@ local function parameters(label)
 				type = "string",
 				description = ("Optional %s model id. Omit unless the user asked for a specific model."):format(label),
 			},
+			background = {
+				type = "boolean",
+				description = "Run in the background and get a completion notice; read progress with job_output.",
+			},
 		},
 		required = { "prompt" },
 	}
@@ -56,10 +61,14 @@ local function render(_, result, expanded)
 	if type(run) ~= "table" or not run.run_id then
 		return nil
 	end
-	local status = { completed = "Completed", cancelled = "Cancelled" }
-	local outcome = mare.ui
-		.Span(status[run.status] or ("Failed – " .. run.error.code))
-		:hl(run.status == "failed" and "MareError" or "MareDim")
+	local status = {
+		starting = "Started in background",
+		running = "Running in background",
+		completed = "Completed",
+		cancelled = "Cancelled",
+	}
+	local outcome_text = status[run.status] or (run.error and ("Failed – " .. run.error.code) or "Failed")
+	local outcome = mare.ui.Span(outcome_text):hl(run.status == "failed" and "MareError" or "MareDim")
 	local facts = { run.level }
 	if run.model then
 		table.insert(facts, 1, run.model)
@@ -81,9 +90,63 @@ local function render(_, result, expanded)
 	return mare.ui.Lines(nodes)
 end
 
+local function start_background(jobs_svc, agent, supervisor, run, prompt, feed, tctx)
+	local buf = jobs.buffer()
+	local can_steer = supervisor:can_steer(agent)
+	local cancel = mare.task.token()
+	local live = supervisor:start(run, agent, prompt, feed, cancel, {
+		on_activity = function(chunk)
+			buf:append(chunk)
+		end,
+		on_finish = function(finished_run)
+			buf:finish(runs.result(finished_run).content)
+		end,
+	})
+	local handle = jobs.handle(live, run, buf, can_steer)
+	local label = run.description and run.description ~= "" and ("%s: %s"):format(agent.label, run.description)
+		or agent.label
+	local tracked = jobs_svc:track({
+		kind = "external",
+		label = label,
+		description = label,
+		handle = handle,
+		owner = tctx.agent_id,
+		background = true,
+	})
+	local job_id = tracked.job_id or tracked.id
+	if tracked.over_limit then
+		handle:stop({ grace_ms = 500 })
+		if job_id and type(jobs_svc.cancel) == "function" then
+			pcall(jobs_svc.cancel, jobs_svc, job_id, "Background job limit reached")
+		end
+		return {
+			content = ("Too many background jobs running (%d); stop one with job_kill first."):format(
+				tracked.over_limit
+			),
+			is_error = true,
+			error_code = "external_agent.unavailable",
+		}
+	end
+	return {
+		content = jobs.start_text(agent.label, job_id, can_steer),
+		details = {
+			run_id = run.run_id,
+			job_id = job_id,
+			agent = run.agent,
+			label = run.label,
+			driver = run.driver,
+			status = "running",
+			level = run.level,
+			model = run.model,
+			started_at_ms = run.started_at_ms,
+		},
+	}
+end
+
 ---@param agent external_agents.Agent
 ---@param supervisor external_agents.Supervisor
-function M.register(ctx, agent, supervisor)
+---@param jobs_of? fun(): mare.JobsService?
+function M.register(ctx, agent, supervisor, jobs_of)
 	local name = "delegate_" .. agent.id
 	ctx.tools:register(name, {
 		description = description(agent),
@@ -104,6 +167,17 @@ function M.register(ctx, agent, supervisor)
 			if not cwd then
 				return { content = err, is_error = true, error_code = "invalid_arguments" }
 			end
+			local jobs_svc
+			if args.background then
+				jobs_svc = jobs_of and jobs_of()
+				if not jobs_svc then
+					return {
+						content = "Background runs require the jobs service.",
+						is_error = true,
+						error_code = "external_agent.unsupported",
+					}
+				end
+			end
 			local run = runs.new(agent, {
 				cwd = cwd,
 				description = args.description,
@@ -112,6 +186,9 @@ function M.register(ctx, agent, supervisor)
 				confinement = confinement,
 			})
 			local feed = activity.new()
+			if args.background then
+				return start_background(jobs_svc, agent, supervisor, run, args.prompt, feed, tctx)
+			end
 			mare.task.select(function()
 				supervisor:delegate(run, agent, args.prompt, feed, tctx.cancel)
 			end, function()

@@ -25,6 +25,7 @@ local ABORTED_REASONS = { aborted_streaming = true, aborted_tools = true, interr
 ---@field sink? external_agents.Sink
 ---@field session_id? string
 ---@field aborted? boolean
+---@field turn_ended? boolean
 ---@field next_seq integer
 ---@field waiting table<external_agents.Waiter, true>
 ---@field pending_controls table<string, external_agents.Waiter>
@@ -43,7 +44,7 @@ local Connection = {}
 Connection.__index = Connection
 
 ---@class external_agents.Driver
-local M = {}
+local M = { can_steer = true }
 
 local function version_of(text)
 	local major, minor, patch = text:match("(%d+)%.(%d+)%.(%d+)")
@@ -524,6 +525,7 @@ function Connection:receive(frame)
 			end
 		end
 	elseif kind == "result" then
+		self.turn_ended = true
 		local usage = requests.extract_usage(frame)
 		if usage then
 			self.sink.usage(usage)
@@ -583,6 +585,7 @@ function Connection:turn(run, prompt, sink)
 		},
 	})
 	local res = self.completion:wait().result
+	self.turn_ended = true
 	local reason = requests.trimmed(res.terminal_reason)
 	if self.aborted or (reason and ABORTED_REASONS[reason]) then
 		failure.raise("cancelled", self.label .. " interrupted the task before it finished.")
@@ -601,8 +604,30 @@ function Connection:turn(run, prompt, sink)
 	end
 end
 
+--- Send follow-up instructions to the active Claude Code turn as a stream-json user message.
+---@param text string
+function Connection:steer(text)
+	if self.turn_ended or self.aborted or self.failure then
+		error(self.label .. " run has already ended", 0)
+	end
+	if not self.proc or not self.completion then
+		error(self.label .. " has not started the turn yet; try again in a moment", 0)
+	end
+	self:send({
+		type = "user",
+		message = {
+			role = "user",
+			content = { { type = "text", text = text } },
+		},
+	})
+	if self.failure then
+		error(self.failure.message, 0)
+	end
+end
+
 ---@return boolean whether a turn was running
 function Connection:interrupt()
+	self.turn_ended = true
 	self:cancel_all()
 	if not self.proc or not self.completion then
 		return false
@@ -618,6 +643,7 @@ function Connection:interrupt()
 end
 
 function Connection:close()
+	self.turn_ended = true
 	self:cancel_all()
 	if self.reader then
 		self.reader:abort()

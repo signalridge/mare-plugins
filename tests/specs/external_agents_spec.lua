@@ -10,6 +10,7 @@ local MODULES = {
 	"external_agents.activity",
 	"external_agents.bridge",
 	"external_agents.failure",
+	"external_agents.job",
 	"external_agents.jsonl",
 	"external_agents.level",
 	"external_agents.config",
