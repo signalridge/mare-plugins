@@ -73,6 +73,7 @@
 ---@field question fun(items: mare.UiQuestionItem[], cancel: mare.Token): table<string, mare.UiQuestionAnswer>?
 ---@field changed fun(path: string)
 ---@field usage fun(usage: {input: integer, output: integer, cached: integer})
+---@field session? fun(session_id: string)
 
 --- One vendor protocol. Drivers run in the supervisor and start processes only through `spawn`; they
 --- raise `external_agents.Failure`.

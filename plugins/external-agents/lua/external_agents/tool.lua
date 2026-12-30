@@ -38,7 +38,7 @@ local function parameters(label)
 			},
 			session = {
 				type = "string",
-				description = ("Continue an earlier %s run: pass the session or run id from its result instead of starting fresh."):format(
+				description = ("Continue an earlier %s run by session or run id (reuses its working directory unless cwd is given)."):format(
 					label
 				),
 			},
@@ -69,8 +69,9 @@ local function render(_, result, expanded)
 		return nil
 	end
 	local status = {
+		started = "Started in background",
 		starting = "Started in background",
-		running = "Running in background",
+		running = "Started in background",
 		completed = "Completed",
 		cancelled = "Cancelled",
 	}
@@ -98,26 +99,16 @@ local function render(_, result, expanded)
 end
 
 local function start_background(jobs_svc, agent, supervisor, run, prompt, feed, tctx)
+	local busy = supervisor:check_resume(agent, run)
+	if busy then
+		return { content = busy.message, is_error = true, error_code = busy.code }
+	end
 	local buf = jobs.buffer()
 	local can_steer = supervisor:can_steer(agent)
-	local cancel = mare.task.token()
-	local live, start_err = supervisor:start(run, agent, prompt, feed, cancel, {
-		on_activity = function(chunk)
-			buf:append(chunk)
-		end,
-		on_finish = function(finished_run)
-			local content = runs.result(finished_run).content
-			buf:finish(type(content) == "string" and content or "")
-		end,
-	})
-	if start_err then
-		return { content = start_err.message, is_error = true, error_code = start_err.code }
-	end
-	---@cast live -?
-	local handle = jobs.handle(live, run, buf, can_steer)
+	local handle, slot = jobs.handle(run, buf, can_steer)
 	local label = run.description and run.description ~= "" and ("%s: %s"):format(agent.label, run.description)
 		or agent.label
-	local tracked = jobs_svc:track({
+	local ok_track, tracked = pcall(jobs_svc.track, jobs_svc, {
 		kind = "external",
 		label = label,
 		description = label,
@@ -125,12 +116,20 @@ local function start_background(jobs_svc, agent, supervisor, run, prompt, feed, 
 		owner = tctx.agent_id,
 		background = true,
 	})
+	if not ok_track then
+		slot:close()
+		return {
+			content = ("Failed to start background job: %s"):format(tostring(tracked)),
+			is_error = true,
+			error_code = "external_agent.process_failed",
+		}
+	end
 	local job_id = tracked.job_id or tracked.id
 	if tracked.over_limit then
-		handle:stop({ grace_ms = 500 })
 		if job_id and type(jobs_svc.cancel) == "function" then
-			pcall(jobs_svc.cancel, jobs_svc, job_id, "Background job limit reached")
+			pcall(jobs_svc.cancel, jobs_svc, job_id, "Background job limit reached", { silent = true })
 		end
+		slot:close()
 		return {
 			content = ("Too many background jobs running (%d); stop one with job_kill first."):format(
 				tracked.over_limit
@@ -139,6 +138,26 @@ local function start_background(jobs_svc, agent, supervisor, run, prompt, feed, 
 			error_code = "external_agent.unavailable",
 		}
 	end
+	local cancel = mare.task.token()
+	local live, start_err = supervisor:start(run, agent, prompt, feed, cancel, {
+		on_activity = function(chunk)
+			buf:append(chunk)
+		end,
+		on_finish = function(finished_run)
+			local content = runs.result(finished_run).content
+			buf:finish(type(content) == "string" and content or "")
+			slot:close()
+		end,
+	})
+	if start_err then
+		if job_id and type(jobs_svc.cancel) == "function" then
+			pcall(jobs_svc.cancel, jobs_svc, job_id, start_err.message, { silent = true })
+		end
+		slot:close()
+		return { content = start_err.message, is_error = true, error_code = start_err.code }
+	end
+	---@cast live -?
+	slot:attach(live)
 	return {
 		content = jobs.start_text(agent.label, job_id, can_steer),
 		details = {
@@ -147,7 +166,7 @@ local function start_background(jobs_svc, agent, supervisor, run, prompt, feed, 
 			agent = run.agent,
 			label = run.label,
 			driver = run.driver,
-			status = "running",
+			status = "started",
 			level = run.level,
 			model = run.model,
 			started_at_ms = run.started_at_ms,
@@ -175,9 +194,22 @@ function M.register(ctx, agent, supervisor, jobs_of)
 		render = render,
 		execute = function(args, tctx)
 			local confinement = level.current()
-			local cwd, err = level.cwd(args.cwd or tctx.cwd, confinement)
+			local owner_session = ctx.session:info().session_id
+			local resume_session, record_cwd
+			if args.session ~= nil then
+				local resolved, _, rerr = records.resolve(ctx.session, agent, owner_session, args.session)
+				if not resolved then
+					return { content = rerr, is_error = true, error_code = "invalid_arguments" }
+				end
+				resume_session = resolved.vendor_session
+				record_cwd = resolved.cwd
+			end
+			local used_record_cwd = args.cwd == nil and record_cwd ~= nil
+			local target_cwd = args.cwd or record_cwd or tctx.cwd
+			local cwd, err = level.cwd(target_cwd, confinement)
 			if not cwd then
-				return { content = err, is_error = true, error_code = "invalid_arguments" }
+				local msg = used_record_cwd and ("Cannot continue in %s: %s"):format(target_cwd, err) or err
+				return { content = msg, is_error = true, error_code = "invalid_arguments" }
 			end
 			local jobs_svc
 			if args.background then
@@ -189,15 +221,6 @@ function M.register(ctx, agent, supervisor, jobs_of)
 						error_code = "external_agent.unsupported",
 					}
 				end
-			end
-			local owner_session = ctx.session:info().session_id
-			local resume_session
-			if args.session ~= nil then
-				local resolved, _, rerr = records.resolve(ctx.session, agent, owner_session, args.session)
-				if not resolved then
-					return { content = rerr, is_error = true, error_code = "invalid_arguments" }
-				end
-				resume_session = resolved.vendor_session
 			end
 			local run = runs.new(agent, {
 				cwd = cwd,

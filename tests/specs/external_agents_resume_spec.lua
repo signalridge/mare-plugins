@@ -411,4 +411,135 @@ describe("external-agents (continuation)", function()
 		local third = f.call("delegate_codex", { prompt = "after end", session = "thread-1" })
 		expect.falsy(third.is_error, tostring(third.content))
 	end)
+
+	it("reuses the recorded cwd on resume, lets explicit cwd win, and refuses a missing recorded cwd", function()
+		local f = setup({ claude = {} })
+		local sub = mare.cwd .. "/ext-resume-sub-" .. mare.crypto.random_hex(4)
+		mare.fs.mkdir(sub)
+		temp_dirs[#temp_dirs + 1] = sub
+		local real_sub = mare.fs.realpath(sub)
+
+		local first = f.call("delegate_claude", { prompt = "in sub", cwd = real_sub })
+		expect.falsy(first.is_error, tostring(first.content))
+		local vendor_id = first.details.vendor_session
+
+		-- Continuing without cwd reuses sub.
+		f.reset_log("claude")
+		local second = f.call("delegate_claude", { prompt = "still in sub", session = vendor_id })
+		expect.falsy(second.is_error, tostring(second.content))
+		local cwds = f.log("claude", "cwd")
+		expect.eq(cwds[#cwds], real_sub)
+
+		-- Explicit cwd overrides the recorded cwd.
+		f.reset_log("claude")
+		local third = f.call("delegate_claude", { prompt = "back to root", session = vendor_id, cwd = mare.cwd })
+		expect.falsy(third.is_error, tostring(third.content))
+		local cwds3 = f.log("claude", "cwd")
+		expect.eq(cwds3[#cwds3], mare.fs.realpath(mare.cwd))
+
+		-- Removing sub refuses resuming that run without cwd and names the directory.
+		mare.fs.remove(sub, true)
+		f.reset_log("claude")
+		local gone = f.call("delegate_claude", { prompt = "missing sub", session = first.details.run_id })
+		expect.truthy(gone.is_error)
+		expect.eq(gone.error_code, "invalid_arguments")
+		expect.truthy(gone.content:find(real_sub, 1, true) ~= nil, tostring(gone.content))
+		expect.eq(#f.log("claude", "argv"), 0)
+	end)
+
+	it("does not write an end record into a different session after a session switch", function()
+		local f = setup({ codex = { hold = true } })
+		local current_sid = f.session:info().session_id
+		local saved = {}
+		local orig_info = f.session.info
+		local orig_add = f.session.add_record
+		f.session.info = function(self)
+			local info = orig_info(self)
+			info.session_id = current_sid
+			return info
+		end
+		f.session.add_record = function(self, kind, data, opts)
+			if kind == "external-agents/run" then
+				saved[#saved + 1] = { session_id = current_sid, status = data.status }
+			end
+			return orig_add(self, kind, data, opts)
+		end
+
+		local first = f.call("delegate_codex", { prompt = "hold", background = true })
+		expect.falsy(first.is_error, tostring(first.content))
+		local job_id = first.details.job_id
+		wait_until("start record not written", function()
+			return #saved >= 1
+		end)
+		-- Simulate switching to session B before the run finishes.
+		current_sid = "session-B"
+		f.host:get("bus"):emit("session/changed", { session_id = "session-B" })
+		mare.fs.write(f.dirs.codex .. "/release", "go")
+		wait_until("job did not end", function()
+			local j = f.jobs:get(job_id)
+			return j == nil or j.status ~= "running"
+		end)
+		mare.task.sleep(100)
+		for _, entry in ipairs(saved) do
+			expect.falsy(entry.session_id == "session-B", "wrote external-agents/run record into session-B")
+		end
+		f.session.info = orig_info
+		f.session.add_record = orig_add
+	end)
+
+	it("writes a start record and holds the active-session lock for a fresh Claude run", function()
+		local sid = "claude-fresh-lock"
+		local f = setup({
+			claude = {
+				hold = true,
+				session_id = sid,
+				early = { { type = "system", subtype = "init", session_id = sid } },
+			},
+		})
+		local first = f.call("delegate_claude", { prompt = "fresh hold", background = true })
+		expect.falsy(first.is_error, tostring(first.content))
+		local job_id = first.details.job_id
+		wait_until("fresh Claude start record missing", function()
+			for _, rec in ipairs(f.records()) do
+				if rec.vendor_session == sid and rec.status == "running" then
+					return true
+				end
+			end
+		end)
+		local dup = f.call("delegate_claude", { prompt = "concurrent resume", session = sid })
+		expect.truthy(dup.is_error)
+		expect.eq(dup.error_code, "external_agent.already_running")
+
+		mare.fs.write(f.dirs.claude .. "/release", "go")
+		wait_until("fresh Claude job did not finish", function()
+			local j = f.jobs:get(job_id)
+			return j and j.status ~= "running"
+		end)
+		f.set_scenario("claude", { session_id = sid })
+		local next_run = f.call("delegate_claude", { prompt = "after end", session = sid })
+		expect.falsy(next_run.is_error, tostring(next_run.content))
+	end)
+
+	it("uses the same foreign-frame skip rule on resumed Claude runs", function()
+		local f = setup({ claude = {} })
+		local first = f.call("delegate_claude", { prompt = "seed" })
+		expect.falsy(first.is_error, tostring(first.content))
+		local sid = first.details.vendor_session
+		f.set_scenario("claude", {
+			session_id = sid,
+			events = {
+				{ type = "system", subtype = "init", session_id = sid },
+				{
+					type = "assistant",
+					session_id = "other-sub-session",
+					message = { role = "assistant", content = { { type = "text", text = "IGNORE_ME" } } },
+				},
+				{ type = "result", subtype = "success", is_error = false, session_id = sid, result = "KEPT_RESULT" },
+			},
+		})
+		local second = f.call("delegate_claude", { prompt = "resume", session = sid })
+		expect.falsy(second.is_error, tostring(second.content))
+		expect.match(second.content, "KEPT_RESULT")
+		expect.falsy(second.content:find("IGNORE_ME", 1, true))
+	end)
 end)

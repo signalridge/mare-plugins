@@ -104,17 +104,18 @@ The official Claude Agent SDK documentation states: "To load CLAUDE.md project i
 
 Pass `background = true` to run a delegation in the background through mare's `jobs` service (job kind `external`, visible in `/jobs`, the jobs widget, and `/agents`). You receive a completion notice when it ends, with the final answer block written last so it stays in `job_output` and in the notice (including when the run fails or is stopped after producing a partial answer).
 
-- Read progress with `job_output`; retained activity text is bounded to 64 KiB (oldest lines are dropped with a count while the final result is kept intact).
-- Steer a live Codex (`turn/steer`) or Claude Code (`stream-json` user message) run with `job_write`. ACP agents cannot be steered and omit the `job_write` hint from the start message. `job_write` refuses steers before the turn exists, after the run ends, or after the session sandbox policy changes.
+- Read progress with `job_output`: while the run works it shows commands and changed files; the agent's text appears only at the end. Retained activity text is bounded to 64 KiB (oldest lines are dropped with a count while the final result is kept intact).
+- Steer a live Codex (`turn/steer`) or Claude Code (`stream-json` user message) run with `job_write`. A message that reaches Claude Code after its last step may stay unanswered. ACP agents cannot be steered and omit the `job_write` hint from the start message. `job_write` refuses steers before the turn exists, after the run ends, or after the session sandbox policy changes.
 - Narrowing permissions, turning the network off, switching sessions, reloading/unloading the plugin, quitting mare, or calling `job_kill` stops the run and reaps its entire process tree.
 - Requires the `jobs` service; if `jobs` is unavailable, `background = true` fails with `external_agent.unsupported`.
 
 Pass `session = "<vendor session id or run id>"` to continue an earlier run of the same agent in the same mare session (the result trailer prints both ids, so `run_id` still works after compaction):
 
 - Session records (`external-agents/run`) store metadata only (`run_id`, `agent`, `owner_session`, `vendor_session`, `cwd`, `description`, `status`, timestamps) — never prompts or answers. Older sessions without records continue to work normally.
+- When `cwd` is omitted, a resumed run reuses the recorded working directory (checked under the current policy); an explicit `cwd` overrides it.
 - A resumed run always uses the **current** permission mode, sandbox mapping, and working directory check, never the first run's.
 - Only the owning mare session can continue a run: a fork (which gets a new session id), another mare session, another agent's run, or an invalid/option-like session id is refused before any vendor process starts. When lookup fails, the error lists the last 3 resumable runs for that agent in this session.
-- Drivers resume via Codex `thread/resume`, Claude Code `--resume <id>`, or ACP `session/load` (only when `agentCapabilities.loadSession` is advertised; otherwise `external_agent.unsupported`). If the vendor answers with a different session id, the run fails closed before sending the prompt.
+- Drivers resume via Codex `thread/resume`, Claude Code `--resume <id>`, or ACP `session/load` (only when `agentCapabilities.loadSession` is advertised; otherwise `external_agent.unsupported`). Codex and ACP fail closed before sending the prompt if the vendor answers with a different session id. Claude Code reports its session with its first output (which can be after the prompt was sent); a run whose `initialize` response or `system/init`/`result` reports another session is ended immediately.
 - A vendor session that is already active cannot be continued a second time (`external_agent.already_running`).
 
 ## Limits

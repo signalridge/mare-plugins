@@ -121,10 +121,10 @@ end
 --- Send follow-up instructions to the active Codex turn.
 ---@param text string
 function Connection:steer(text)
-	if self.turn_ended or self.peer.failure or not self.completion then
+	if self.turn_ended or self.peer.failure then
 		error(self.label .. " run has already ended", 0)
 	end
-	if not self.thread_id or not self.turn_id then
+	if not self.completion or not self.thread_id or not self.turn_id then
 		error(self.label .. " has not started the turn yet; try again in a moment", 0)
 	end
 	local in_time, ok, res, err =

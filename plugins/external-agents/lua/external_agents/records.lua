@@ -23,8 +23,23 @@ function M.is_valid_session_id(value)
 	return value:match("^[A-Za-z0-9_][A-Za-z0-9._:@-]*$") ~= nil
 end
 
-local function write(session_svc, data)
+--- Whether the live session is still `owner_session`.
+---@param session_svc mare.SessionService?
+---@param owner_session string
+---@return boolean
+function M.is_current_session(session_svc, owner_session)
+	if not (session_svc and type(session_svc.info) == "function") then
+		return false
+	end
+	local ok, info = pcall(session_svc.info, session_svc)
+	return ok and type(info) == "table" and info.session_id == owner_session
+end
+
+local function write(session_svc, owner_session, data)
 	if not (session_svc and type(session_svc.add_record) == "function") then
+		return
+	end
+	if not M.is_current_session(session_svc, owner_session) then
 		return
 	end
 	local ok, res, err = pcall(session_svc.add_record, session_svc, RECORD_KIND, data)
@@ -41,7 +56,7 @@ function M.record_start(session_svc, run)
 	if not run.vendor_session then
 		return
 	end
-	write(session_svc, {
+	write(session_svc, run.owner_session, {
 		run_id = run.run_id,
 		agent = run.agent,
 		owner_session = run.owner_session,
@@ -59,7 +74,7 @@ function M.record_end(session_svc, run)
 	if not run.vendor_session then
 		return
 	end
-	write(session_svc, {
+	write(session_svc, run.owner_session, {
 		run_id = run.run_id,
 		agent = run.agent,
 		owner_session = run.owner_session,
@@ -170,7 +185,7 @@ end
 ---@param agent external_agents.Agent
 ---@param owner_session string
 ---@param target any
----@return {vendor_session: string, run_id: string}? resolved
+---@return {vendor_session: string, run_id: string, cwd?: string}? resolved
 ---@return string? reason "invalid_session"|"foreign"|"other_agent"|"not_found"
 ---@return string? message
 function M.resolve(session_svc, agent, owner_session, target)
@@ -192,7 +207,8 @@ function M.resolve(session_svc, agent, owner_session, target)
 				if not M.is_valid_session_id(rec.vendor_session) then
 					return nil, "invalid_session", "Stored vendor session id is invalid."
 				end
-				return { vendor_session = rec.vendor_session, run_id = rec.run_id }, nil, nil
+				local cwd = type(rec.cwd) == "string" and rec.cwd ~= "" and rec.cwd or nil
+				return { vendor_session = rec.vendor_session, run_id = rec.run_id, cwd = cwd }, nil, nil
 			end
 		end
 	end

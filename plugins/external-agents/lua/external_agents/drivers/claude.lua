@@ -417,13 +417,13 @@ function Connection:receive(frame)
 
 	local sid = requests.trimmed(frame.session_id)
 	if sid then
-		if self.run and self.run.resume_session and sid ~= self.run.resume_session then
-			failure.raise("process_failed", self.label .. " resumed a different session than requested.")
-		end
 		if not self.session_id then
 			self.session_id = sid
 			if self.run then
 				self.run.vendor_session = sid
+			end
+			if self.sink and self.sink.session then
+				self.sink.session(sid)
 			end
 		elseif sid ~= self.session_id then
 			if kind == "result" or (kind == "system" and frame.subtype == "init") then

@@ -111,6 +111,55 @@ function Supervisor:can_steer(agent)
 	return driver ~= nil and driver.can_steer == true
 end
 
+--- Check without reserving whether resuming `run` would conflict with an active run.
+---@param agent external_agents.Agent
+---@param run external_agents.Run
+---@return external_agents.Failure?
+function Supervisor:check_resume(agent, run)
+	if not run.resume_session then
+		return nil
+	end
+	local key = session_key(agent.id, run.resume_session)
+	if self.active_sessions[key] then
+		return {
+			code = "external_agent.already_running",
+			message = ("Session %s is already running for %s. Wait for it to finish or stop it first."):format(
+				run.resume_session,
+				agent.label
+			),
+		}
+	end
+	return nil
+end
+
+--- Claim `sid` as the active vendor session of `live` and persist its start record once.
+---@param live external_agents.Job
+---@param sid string
+function Supervisor:claim_session(live, sid)
+	local run, agent = live.run, live.agent
+	if not run then
+		return
+	end
+	if not records.is_valid_session_id(sid) then
+		failure.raise("protocol_error", agent.label .. " returned an invalid session identifier.")
+	end
+	local key = session_key(agent.id, sid)
+	if live.reserved_session_key == key then
+		return
+	end
+	local holder = self.active_sessions[key]
+	if holder and holder ~= live then
+		failure.raise(
+			"already_running",
+			("Session %s is already running for %s. Wait for it to finish or stop it first."):format(sid, agent.label)
+		)
+	end
+	self.active_sessions[key] = live
+	live.reserved_session_key = key
+	run.vendor_session = sid
+	records.record_start(self.session, run)
+end
+
 --- Start one delegation without waiting for it to finish.
 ---@param run external_agents.Run
 ---@param agent external_agents.Agent
@@ -335,26 +384,13 @@ function Supervisor:converse(live)
 	live.connection = driver.open(agent, spawn)
 	live.connection:start_thread(run)
 	if run.vendor_session then
-		if not records.is_valid_session_id(run.vendor_session) then
-			failure.raise("protocol_error", agent.label .. " returned an invalid session identifier.")
-		end
-		local key = session_key(agent.id, run.vendor_session)
-		local holder = self.active_sessions[key]
-		if holder and holder ~= live then
-			failure.raise(
-				"already_running",
-				("Session %s is already running for %s. Wait for it to finish or stop it first."):format(
-					run.vendor_session,
-					agent.label
-				)
-			)
-		end
-		self.active_sessions[key] = live
-		live.reserved_session_key = key
-		records.record_start(self.session, run)
+		self:claim_session(live, run.vendor_session)
 	end
 	run.status = "running"
-	live.connection:turn(run, live.prompt, runs.sink(run, live.activity, self.bridge, live.on_activity))
+	local sink = runs.sink(run, live.activity, self.bridge, live.on_activity, function(sid)
+		self:claim_session(live, sid)
+	end)
+	live.connection:turn(run, live.prompt, sink)
 end
 
 ---@return mare.Process

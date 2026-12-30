@@ -172,16 +172,44 @@ local function exit_code(run)
 	return 1
 end
 
----@param live external_agents.Job
+---@class external_agents.JobSlot
+---@field live? external_agents.Job
+---@field finished mare.Token
+---@field stopped boolean
+---@field stop_opts? {grace_ms?: integer, immediate?: boolean}
+---@field attach fun(self: external_agents.JobSlot, live: external_agents.Job)
+---@field close fun(self: external_agents.JobSlot)
+
+--- Create a `mare.Job` handle backed by a slot that is attached only once `jobs:track` accepts
+--- the job, so a refused job never spawns a vendor process.
 ---@param run external_agents.Run
 ---@param buf external_agents.OutputBuffer
 ---@param can_steer boolean
----@return table handle
-function M.handle(live, run, buf, can_steer)
+---@param initial_live? external_agents.Job
+---@return table handle, external_agents.JobSlot slot
+function M.handle(run, buf, can_steer, initial_live)
+	---@type external_agents.JobSlot
+	local slot
+	slot = {
+		live = initial_live,
+		finished = initial_live and initial_live.closed or mare.task.token(),
+		stopped = false,
+		stop_opts = nil,
+		attach = function(self, live)
+			self.live = live
+			if self.stopped then
+				live:stop("cancelled", self.stop_opts)
+			end
+		end,
+		close = function(self)
+			self.finished:cancel()
+		end,
+	}
+
 	local handle = {}
 
 	function handle:status()
-		local exited = live.closed:is_cancelled()
+		local exited = slot.finished:is_cancelled() or (slot.live ~= nil and slot.live.closed:is_cancelled())
 		return {
 			state = exited and "exited" or "running",
 			code = exited and exit_code(run) or nil,
@@ -192,7 +220,8 @@ function M.handle(live, run, buf, can_steer)
 	end
 
 	function handle:read(opts)
-		return buf:read(opts and opts.max_bytes, live.closed:is_cancelled())
+		local exited = slot.finished:is_cancelled() or (slot.live ~= nil and slot.live.closed:is_cancelled())
+		return buf:read(opts and opts.max_bytes, exited)
 	end
 
 	function handle:read_at(offset, opts)
@@ -204,18 +233,19 @@ function M.handle(live, run, buf, can_steer)
 	end
 
 	function handle:wait(opts)
-		if not live.closed:is_cancelled() then
+		local exited = slot.finished:is_cancelled() or (slot.live ~= nil and slot.live.closed:is_cancelled())
+		if not exited then
 			local timeout_ms = opts and tonumber(opts.timeout_ms)
 			local cancel = opts and opts.cancel
 			local function wait_done()
 				if cancel then
 					mare.task.select(function()
-						live.closed:wait()
+						slot.finished:wait()
 					end, function()
 						cancel:wait()
 					end)
 				else
-					live.closed:wait()
+					slot.finished:wait()
 				end
 			end
 			if timeout_ms then
@@ -228,37 +258,52 @@ function M.handle(live, run, buf, can_steer)
 	end
 
 	function handle:kill(sig)
-		if not live.closed:is_cancelled() then
-			live:stop("cancelled", sig == "KILL" and { immediate = true } or nil)
+		local opts = sig == "KILL" and { immediate = true } or nil
+		slot.stopped = true
+		slot.stop_opts = opts
+		if slot.live then
+			if not slot.live.closed:is_cancelled() then
+				slot.live:stop("cancelled", opts)
+			end
+		else
+			slot.finished:cancel()
 		end
 	end
 
 	function handle:stop(opts)
-		if live.closed:is_cancelled() then
+		if slot.finished:is_cancelled() or (slot.live ~= nil and slot.live.closed:is_cancelled()) then
 			return { stop_unconfirmed = false }
 		end
 		local grace_ms = (opts and tonumber(opts.grace_ms)) or DEFAULT_GRACE_MS
-		live:stop("cancelled", { grace_ms = math.max(0, math.floor(grace_ms)) })
+		local stop_opts = { grace_ms = math.max(0, math.floor(grace_ms)) }
+		slot.stopped = true
+		slot.stop_opts = stop_opts
+		if not slot.live then
+			slot.finished:cancel()
+			return { stop_unconfirmed = false }
+		end
+		slot.live:stop("cancelled", stop_opts)
 		local ended = mare.task.timeout(math.max(1000, grace_ms * 2 + 2000), function()
-			live.closed:wait()
+			slot.finished:wait()
 		end)
 		return { stop_unconfirmed = not ended }
 	end
 
 	function handle:write(data)
-		if live.closed:is_cancelled() or live.turn_ended then
+		local live = slot.live
+		if slot.finished:is_cancelled() or (live ~= nil and (live.closed:is_cancelled() or live.turn_ended)) then
 			error(("%s run has already ended"):format(run.label), 0)
 		end
 		if not can_steer then
 			error("this agent cannot be steered", 0)
 		end
-		if not live.connection then
+		if not live or not live.connection then
 			error(("%s has not started the session yet; try again in a moment"):format(run.label), 0)
 		end
 		live.connection:steer(data)
 	end
 
-	return handle
+	return handle, slot
 end
 
 ---@param label string

@@ -386,24 +386,81 @@ describe("external-agents (background runs)", function()
 		expect.eq(fa.wait_job_done(ajob).status, "completed")
 	end)
 
-	it("refuses steer before the thread/turn exists", function()
-		local f = setup("codex", { hold = true })
+	it("refuses steer before the thread/turn exists through real job_write", function()
+		local f = setup("codex", { hold_thread_start = true, hold = true })
+		local job_id, start_res = f.start_bg({ description = "early codex steer" })
+		expect.eq(start_res.details.status, "started")
+		local rendered = mare.json.encode(f.tools:get("delegate_codex").render({}, start_res, false))
+		expect.match(rendered, "Started in background")
+		expect.falsy(rendered:find("Running in background", 1, true))
+		wait_until("codex did not receive thread/start", function()
+			return f.has_frame("thread/start")
+		end)
+		local early = f.call("job_write", { job_id = job_id, input = "too early", timeout_ms = 50 })
+		expect.truthy(early.is_error)
+		expect.match(early.content, "has not started the turn yet")
+		expect.falsy(early.content:find("already ended", 1, true))
+		expect.falsy(early.content:find("not running", 1, true))
+		mare.fs.write(f.dir .. "/release_thread", "go")
+		f.release()
+		expect.eq(f.wait_job_done(job_id).status, "completed")
+
+		local fc = setup("claude", { hold_init = true, hold = true })
+		local cjob = fc.start_bg({ description = "early claude steer" })
+		wait_until("claude did not receive initialize", function()
+			for _, frame in ipairs(fc.log("frame")) do
+				if frame.type == "control_request" and frame.request and frame.request.subtype == "initialize" then
+					return true
+				end
+			end
+		end)
+		local cearly = fc.call("job_write", { job_id = cjob, input = "too early", timeout_ms = 50 })
+		expect.truthy(cearly.is_error)
+		expect.match(cearly.content, "has not started the turn yet")
+		expect.falsy(cearly.content:find("already ended", 1, true))
+		mare.fs.write(fc.dir .. "/release_init", "go")
+		fc.release()
+		expect.eq(fc.wait_job_done(cjob).status, "completed")
+
+		-- After close, handle reports ended.
 		local job_mod = require("external_agents.job")
-		local live = {
-			closed = mare.task.token(),
-			turn_ended = false,
-			connection = nil,
-		}
+		local live = { closed = mare.task.token(), turn_ended = false, connection = nil }
 		local run = { label = "Codex", status = "starting", started_at_ms = mare.task.now() }
-		local handle = job_mod.handle(live, run, job_mod.buffer(), true)
-		local ok, err = pcall(handle.write, handle, "early steer")
-		expect.falsy(ok)
-		expect.match(tostring(err), "has not started")
-		-- After close, reports ended.
+		local handle = job_mod.handle(run, job_mod.buffer(), true, live)
 		live.closed:cancel()
 		local ok2, err2 = pcall(handle.write, handle, "late steer")
 		expect.falsy(ok2)
 		expect.match(tostring(err2), "already ended")
+	end)
+
+	it("does not spawn a vendor process or emit a notice when jobs:track refuses or throws", function()
+		local f = setup("codex", {})
+		local cancelled_opts
+		local orig_track = f.jobs.track
+		local orig_cancel = f.jobs.cancel
+		f.jobs.track = function()
+			return { job_id = "ext-over", over_limit = 8 }
+		end
+		f.jobs.cancel = function(_, id, reason, opts)
+			cancelled_opts = { id = id, reason = reason, opts = opts }
+			return {}
+		end
+		local over = f.call("delegate_codex", { prompt = "over limit", background = true })
+		expect.truthy(over.is_error)
+		expect.eq(over.error_code, "external_agent.unavailable")
+		expect.eq(#f.log("argv"), 0, "vendor process must not spawn when over_limit")
+		expect.truthy(cancelled_opts and cancelled_opts.opts and cancelled_opts.opts.silent == true)
+		expect.eq(#f.notes, 0)
+
+		f.jobs.track = function()
+			error("track exploded", 0)
+		end
+		local boom = f.call("delegate_codex", { prompt = "track throws", background = true })
+		expect.truthy(boom.is_error)
+		expect.eq(boom.error_code, "external_agent.process_failed")
+		expect.eq(#f.log("argv"), 0, "vendor process must not spawn when jobs:track throws")
+		f.jobs.track = orig_track
+		f.jobs.cancel = orig_cancel
 	end)
 
 	it("bounds retained activity text while preserving the final answer block", function()

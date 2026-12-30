@@ -71,6 +71,7 @@ def main():
     policies = snapshot_policy_dir(argv)
     record(
         argv=argv,
+        cwd=os.getcwd(),
         env={name: os.environ.get(name) for name in SCENARIO.get("env", [])},
         policies=policies if policies else None,
     )

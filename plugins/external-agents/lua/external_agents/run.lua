@@ -32,8 +32,9 @@ end
 ---@param activity external_agents.Activity
 ---@param bridge external_agents.Bridge
 ---@param on_activity? fun(line: string)
+---@param on_session? fun(session_id: string)
 ---@return external_agents.Sink
-function M.sink(run, activity, bridge, on_activity)
+function M.sink(run, activity, bridge, on_activity, on_session)
 	local seen = {}
 	return {
 		progress = function(kind, text, id, outcome)
@@ -72,6 +73,7 @@ function M.sink(run, activity, bridge, on_activity)
 		usage = function(usage)
 			run.usage = usage
 		end,
+		session = on_session,
 	}
 end
 
