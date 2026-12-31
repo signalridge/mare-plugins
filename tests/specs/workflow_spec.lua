@@ -4398,4 +4398,33 @@ describe("workflow", function()
 		expect.truthy(res.is_error)
 		expect.truthy(tostring(res.content):find("tool_allowed", 1, true) ~= nil)
 	end)
+
+	it("declares target = 'local' on the workflow tool only when mare.target exists", function()
+		local orig_target = (mare --[[@as { target?: table }]]).target
+		local _restore <close> = setmetatable({}, {
+			__close = function()
+				(mare --[[@as { target?: table }]]).target = orig_target
+			end,
+		})
+		local function register_with(target_val)
+			(mare --[[@as { target?: table }]]).target = target_val
+			local tools = {}
+			wf_plugin.apply({
+				tools = {
+					register = function(_, name, def)
+						tools[name] = def
+					end,
+				},
+				bus = { emit = function() end },
+				on = function() end,
+				inject = function() end,
+				effect = function() end,
+				provide = function() end,
+			}, test_cfg({ tool_name = "workflow" }))
+			return tools
+		end
+
+		expect.eq(register_with({}).workflow.target, "local")
+		expect.eq(rawget(register_with(nil).workflow, "target"), nil)
+	end)
 end)

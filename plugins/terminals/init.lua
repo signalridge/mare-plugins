@@ -440,7 +440,7 @@ return {
 			for k, v in pairs(extra or {}) do
 				def[k] = v
 			end
-			ctx.tools:register(name, def)
+			ctx.tools:register(name, Config.local_tool(def))
 		end
 		local function abort_error(msg)
 			error({ message = msg, cancelled = true }, 0)

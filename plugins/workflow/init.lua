@@ -321,7 +321,7 @@ return {
 		end
 
 		local registered_tool_name = cfg.tool_name
-		ctx.tools:register(registered_tool_name, {
+		local workflow_tool_def = {
 			snippet = "Run a deterministic Lua multi-agent orchestration script",
 			description = 'Execute a Lua orchestration script that fans out work to child subagents via agent(prompt, opts), pipeline(items, ...), parallel(fns), phase(title), log(msg), and args. Allowed agent() opts: label, type (default: "general"; e.g. "general", "explore", "plan"), phase, model, effort, tools, system, cwd, schema. End the script with `return <json-value>`. When the user asks to continue a run that was interrupted, cancelled, paused or failed, call with `resume = <run_id>` instead of `script`; its finished agents are not run again. A saved workflow runs with `name = <name>`.',
 			allow_nested = false,
@@ -389,7 +389,13 @@ return {
 			execute = function(args, tctx)
 				return engine.run(args, tctx)
 			end,
-		})
+		}
+		-- Set target = "local" only on mare versions with mare.target (older releases reject unknown tool fields).
+		local target_ns = (mare --[[@as { target?: table }]]).target
+		if type(target_ns) == "table" then
+			(workflow_tool_def --[[@as { target?: string }]]).target = "local"
+		end
+		ctx.tools:register(registered_tool_name, workflow_tool_def)
 
 		ctx:inject({ "context" }, function(sub)
 			sub.context:section({

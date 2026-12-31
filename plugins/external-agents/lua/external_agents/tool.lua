@@ -179,7 +179,7 @@ end
 ---@param jobs_of? fun(): mare.JobsService?
 function M.register(ctx, agent, supervisor, jobs_of)
 	local name = "delegate_" .. agent.id
-	ctx.tools:register(name, {
+	local def = {
 		description = description(agent),
 		snippet = ("Delegate a task to %s (external agent)"):format(agent.label),
 		parameters = parameters(agent.label),
@@ -241,7 +241,13 @@ function M.register(ctx, agent, supervisor, jobs_of)
 			end)
 			return runs.result(run)
 		end,
-	})
+	}
+	-- Set target = "local" only on mare versions with mare.target (older releases reject unknown tool fields).
+	local target_ns = (mare --[[@as { target?: table }]]).target
+	if type(target_ns) == "table" then
+		(def --[[@as { target?: string }]]).target = "local"
+	end
+	ctx.tools:register(name, def)
 end
 
 return M

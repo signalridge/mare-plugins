@@ -17,7 +17,7 @@ The `workflow` tool starts disabled by default (`tool_enabled = false`) and togg
 
 ## Tool (`workflow`)
 
-The plugin registers `workflow` (or a custom `tool_name`) unconditionally at startup, so the name is already occupied in the tool registry while disabled; `/workflow on` and `/workflow off` toggle its `enabled` predicate and prompt guidance. A call passes exactly one of `script` (with `meta`), `name`, or `resume` (`run_in_background` goes with all three; `args` goes with `script` and `name`). Parameters:
+The plugin registers `workflow` (or a custom `tool_name`) unconditionally at startup, so the name is already occupied in the tool registry while disabled; `/workflow on` and `/workflow off` toggle its `enabled` predicate and prompt guidance. On Mare versions that expose `mare.target`, it declares `target = "local"` and is hidden in sessions bound to a remote execution environment. A call passes exactly one of `script` (with `meta`), `name`, or `resume` (`run_in_background` goes with all three; `args` goes with `script` and `name`). Parameters:
 
 - `script` (`string`): Lua orchestration script ending with `return <json-value>`.
 - `name` (`string`): name of a saved workflow (optionally `user:`, `project:`, or `package:` qualified); see [Saved workflows](#saved-workflows). Not allowed together with `script`, `meta` or `resume`.

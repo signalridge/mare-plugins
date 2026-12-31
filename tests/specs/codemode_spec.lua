@@ -600,4 +600,44 @@ describe("codemode", function()
 			view.summary("codemode", { input = string.rep("x", 60) })
 		end)
 	end)
+
+	it("declares target = 'local' only when mare.target exists", function()
+		local orig_target = (mare --[[@as { target?: table }]]).target
+		local _restore <close> = setmetatable({}, {
+			__close = function()
+				(mare --[[@as { target?: table }]]).target = orig_target
+			end,
+		})
+		local function register_with(target_val)
+			(mare --[[@as { target?: table }]]).target = target_val
+			local tools = {}
+			plugin.apply({
+				context = { section = function() end },
+				commands = { register = function() end },
+				tools = {
+					register = function(_, name, def)
+						tools[name] = def
+					end,
+				},
+				cells = {
+					list_tools = function()
+						return { data = {} }
+					end,
+					get = function()
+						return { running = 0, stored_keys = 0, retains_state = true }
+					end,
+				},
+				provide = function() end,
+			}, { timeout_ms = 60000 })
+			return tools
+		end
+
+		local with_target = register_with({})
+		expect.eq(with_target.codemode.target, "local")
+		expect.eq(with_target.codemode_wait.target, "local")
+
+		local without_target = register_with(nil)
+		expect.eq(rawget(without_target.codemode, "target"), nil)
+		expect.eq(rawget(without_target.codemode_wait, "target"), nil)
+	end)
 end)

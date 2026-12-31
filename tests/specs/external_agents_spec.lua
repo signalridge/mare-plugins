@@ -1275,4 +1275,30 @@ describe("external-agents", function()
 		expect.eq(fake.reply("fs-bad-unknown").result, { permissions = {}, scope = "turn" })
 		expect.eq(fake.reply("fs-bad-special").result, { permissions = {}, scope = "turn" })
 	end)
+
+	it("declares target = 'local' on delegate tools only when mare.target exists", function()
+		support.preload_modules("external-agents", MODULES)
+		local tool_mod = require("external_agents.tool")
+		local orig_target = (mare --[[@as { target?: table }]]).target
+		local _restore <close> = setmetatable({}, {
+			__close = function()
+				(mare --[[@as { target?: table }]]).target = orig_target
+			end,
+		})
+		local function register_with(target_val)
+			(mare --[[@as { target?: table }]]).target = target_val
+			local tools = {}
+			tool_mod.register({
+				tools = {
+					register = function(_, name, def)
+						tools[name] = def
+					end,
+				},
+			}, { id = "stub", label = "Stub", driver = "codex" }, {}, nil)
+			return tools
+		end
+
+		expect.eq(register_with({}).delegate_stub.target, "local")
+		expect.eq(rawget(register_with(nil).delegate_stub, "target"), nil)
+	end)
 end)

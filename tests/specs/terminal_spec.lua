@@ -4066,4 +4066,49 @@ describe("terminal", function()
 		expect.eq(o3.dropped, 0)
 		expect.eq(o3.done, true)
 	end)
+
+	it("declares target = 'local' on all terminal tools only when mare.target exists", function()
+		local orig_target = (mare --[[@as { target?: table }]]).target
+		local _restore <close> = setmetatable({}, {
+			__close = function()
+				(mare --[[@as { target?: table }]]).target = orig_target
+			end,
+		})
+		local all_tools = {
+			"terminal_open",
+			"terminal_send",
+			"terminal_read",
+			"terminal_list",
+			"terminal_signal",
+			"terminal_close",
+		}
+		local function register_with(target_val)
+			(mare --[[@as { target?: table }]]).target = target_val
+			local tools = {}
+			plugin.apply({
+				tools = {
+					register = function(_, name, def)
+						tools[name] = def
+					end,
+				},
+				context = { section = function() end },
+				on = function() end,
+				effect = function(_, setup)
+					setup()
+				end,
+				provide = function() end,
+			}, copy_cfg())
+			return tools
+		end
+
+		local with_target = register_with({})
+		for _, name in ipairs(all_tools) do
+			expect.eq(with_target[name].target, "local")
+		end
+
+		local without_target = register_with(nil)
+		for _, name in ipairs(all_tools) do
+			expect.eq(rawget(without_target[name], "target"), nil)
+		end
+	end)
 end)

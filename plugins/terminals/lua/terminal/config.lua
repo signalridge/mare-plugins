@@ -290,4 +290,14 @@ function M.shell(cfg)
 	end
 	return path, args
 end
+
+-- Set target = "local" only on mare versions with mare.target (older releases reject unknown tool fields).
+function M.local_tool(def)
+	local target_ns = (mare --[[@as { target?: table }]]).target
+	if type(target_ns) == "table" then
+		(def --[[@as { target?: string }]]).target = "local"
+	end
+	return def
+end
+
 return M
