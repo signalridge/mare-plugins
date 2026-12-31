@@ -164,7 +164,7 @@ Deterministic Lua multi-agent workflow orchestration running inside a bounded `m
 
 - **Category**: `agent` (`provide = { "workflows" }`)
 - **Injects**: `tools`, `task`, `bus` (follows optional `session`, `context`, `jobs`, `commands`, `ui`, `subagent`, `tasks`, `agent`)
-- **Tool**: `workflow` (or custom `tool_name`; registered unconditionally at startup so its name is reserved while disabled, with `/workflow on|off` or `tool_enabled = true` toggling availability; depth limit 1 rejects calls from child subagents)
+- **Tool**: `workflow` (or custom `tool_name`; registered unconditionally at startup so its name is reserved while disabled, with `/workflow on|off` or `tool_enabled = true` toggling availability; declares `target = "local"` when `mare.target` exists so remote-bound sessions hide it; depth limit 1 rejects calls from child subagents)
   - Required: exactly one of `resume` (`string`, the `run_id` of a recorded run), `name` (`string`, saved workflow identifier with optional `user:`, `project:`, or `package:` qualifier), or `script` (`string`, Lua ending with `return <json-value>`) with `meta` (`{ name, description, when_to_use?, phases? }`, where `name` is lowercase kebab-case 1..64 chars matching `^[a-z][a-z0-9-]*$` with no consecutive `--` and no trailing `-`, and `phases` entries take `{ title, detail?, model? }`).
   - Optional: `args` (JSON object exposed as `args`; not with `resume`), `run_in_background` (`boolean`, requires optional `jobs` service).
   - Script globals: `agent(prompt, opts?)`, `parallel(fns)`, `pipeline(items, stage1, ...)`, `phase(title)`, `log(msg)`, `args`, `json`. `setTimeout`, `clearTimeout`, and `sleep` are hidden from scripts.
@@ -309,7 +309,7 @@ Executes bounded Lua scripts inside Mare capability cells (`ctx.cells`), letting
 
 - **Category**: `tools` (`provide = { "codemode" }`)
 - **Injects**: `tools`, `cells` (follows optional `context` and `commands`)
-- **Tools**:
+- **Tools** (declare `target = "local"` when `mare.target` exists, so remote-bound sessions hide them):
   - `codemode`: required `input` (`string`, 1..65536 bytes, optionally starting with a first-line `-- @exec: {...}` pragma); optional `yield_time_ms` (`integer`, `0..600000`, default `10000` ms), `max_output_tokens` (`integer`, `0..1000000`, default `10000`), `timeout_ms` (`integer` `1..600000` or `false` to disable). Long scripts yield early with a `cell_id`.
   - `codemode_wait`: required `cell_id` (`string`); optional `yield_time_ms` (`0..600000`, default `10000` ms), `max_output_tokens` (`0..1000000`, default `10000`), `terminate` (`boolean`, `true` cancels the cell and confirms cleanup).
 - **Typical two-step flow**:
@@ -327,7 +327,7 @@ Persistent interactive PTY sessions for REPLs and multi-step prompts. See [plugi
 
 - **Category**: `tools` (`provide = { "terminals" }`, `recommended.cmd = { "bash" }`)
 - **Injects**: `tools`, `context`, `task` (follows optional `jobs`)
-- **Tools**:
+- **Tools** (declare `target = "local"` when `mare.target` exists, so remote-bound sessions hide them):
   - `terminal_open`: optional `name`, `cwd`, `type` (registered backend name; defaults to `shell_dialect`).
   - `terminal_send`: required `session_id`, `text` (valid UTF-8, no NUL; the `16384`-byte write cap includes the appended `\r`, so default `submit = true` accepts at most `16383` bytes of `text`); optional `submit` (default `true`), `wait_ms` (`0..timeout_ms`), `run_in_background` (`boolean`, requires `enable_run_in_background = true` and the optional `jobs` service).
   - `terminal_read`: required `session_id`; optional `offset` (`0..scrollback_lines`), `count` (`1..scrollback_lines`, default `500`).
@@ -410,7 +410,7 @@ Delegates a self-contained task to a coding agent CLI installed on this machine 
 - **Category**: `tools` (`recommended.cmd = { "codex", "claude", "gemini" }`)
 - **Injects**: `tools`, `session`, `approvals`
 - **Tools**:
-  - `delegate_<id>` (`delegate_codex`, `delegate_claude`, `delegate_gemini` by default), one per configured agent whose command is installed: required `prompt`; optional `description`, `cwd` (inside the workspace), `model`, `background` (runs via optional `jobs` with kind `external`, `job_output` showing commands/changed files while running and the agent text at the end, and `job_write` steer for Codex/Claude Code), `session` (continues an earlier run of the same agent in the same mare session by vendor session id or `run_id`, reusing its `cwd` unless overridden, using current permissions, and failing closed on mismatch or active duplicate). Unconfined, so mare asks before each call. The card streams the agent's activity while it runs. Vendor approval requests go through `approvals` category `external_agent` as single-use decisions; questions use `ui.questions`, declining secret ones.
+  - `delegate_<id>` (`delegate_codex`, `delegate_claude`, `delegate_gemini` by default), one per configured agent whose command is installed (declares `target = "local"` when `mare.target` exists, so remote-bound sessions hide it): required `prompt`; optional `description`, `cwd` (inside the workspace), `model`, `background` (runs via optional `jobs` with kind `external`, `job_output` showing commands/changed files while running and the agent text at the end, and `job_write` steer for Codex/Claude Code), `session` (continues an earlier run of the same agent in the same mare session by vendor session id or `run_id`, reusing its `cwd` unless overridden, using current permissions, and failing closed on mismatch or active duplicate). Unconfined, so mare asks before each call. The card streams the agent's activity while it runs. Vendor approval requests go through `approvals` category `external_agent` as single-use decisions; questions use `ui.questions`, declining secret ones.
 - **Command**: `/external-agents` lists the configured agents and whether each one is ready.
 - **Options**:
   - `agents` (`map`, default `{}`): agents by id. `codex`, `claude`, and `gemini` adjust the built-in presets; any other id needs `driver` (`"codex"`, `"claude-code"`, or `"acp"`) and `command`. Other fields: `args` (ACP only), `modes` (`{ read_only?, auto?, full_access? }`, ACP only), `label`, `description`, `model`, `env`, `env_include`, `enabled`, `native_settings`.

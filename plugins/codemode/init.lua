@@ -141,7 +141,15 @@ text/image/audio/generatedImage/exit, notify/yield_control, and session-local st
 				timeout_desc
 			)
 		end
-		ctx.tools:register("codemode", {
+		local function register_local_tool(name, def)
+			-- Set target = "local" only on mare versions with mare.target (older releases reject unknown tool fields).
+			local target_ns = (mare --[[@as { target?: table }]]).target
+			if type(target_ns) == "table" then
+				(def --[[@as { target?: string }]]).target = "local"
+			end
+			ctx.tools:register(name, def)
+		end
+		register_local_tool("codemode", {
 			description = codemode_description,
 			allow_nested = false,
 			side_effect = "external",
@@ -197,7 +205,7 @@ text/image/audio/generatedImage/exit, notify/yield_control, and session-local st
 				return require("codemode.present")(ctx.cells:start(code, options), options.max_output_tokens)
 			end,
 		})
-		ctx.tools:register("codemode_wait", {
+		register_local_tool("codemode_wait", {
 			description = "Wait for a running script cell. Returns only output since the previous yield/wait. `yield_time_ms` defaults to 10000 ms; `max_output_tokens` defaults to 10000 tokens (including when `terminate=true`). A completed cell is consumed once; terminate=true cancels and confirms worker cleanup.",
 			allow_nested = false,
 			side_effect = "external",

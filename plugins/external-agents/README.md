@@ -21,7 +21,7 @@ Install the CLI you want to use and sign in:
 - **Gemini CLI**: `0.30.0` or later (`--policy` was added in `0.30.0`), signed in with your Gemini CLI auth method.
 - **Any ACP v1 agent**: configure `driver = "acp"`, `command`, `args`, and (to use it from read-only sessions) `modes.read_only`.
 
-Each tool appears when its command is found on `PATH`; enabling the plugin is the only opt-in. The first delegation checks the CLI's version (and sign-in for Codex and Claude Code), and says what to fix when it cannot be used. For ACP agents, the check runs `initialize` (and `--version` for the Gemini preset) only; it does not verify sign-in until the first session runs.
+Each tool appears when its command is found on `PATH`; enabling the plugin is the only opt-in. On Mare versions that expose `mare.target`, each `delegate_<id>` tool declares `target = "local"` and is hidden in sessions bound to a remote execution environment. The first delegation checks the CLI's version (and sign-in for Codex and Claude Code), and says what to fix when it cannot be used. For ACP agents, the check runs `initialize` (and `--version` for the Gemini preset) only; it does not verify sign-in until the first session runs.
 
 `/external-agents` lists the configured agents with their state (ready with the CLI version when reported, not installed, sign-in needed, misconfigured, unsupported version, not responding) and shows how to fix one that is not ready. A check that passed is reused until a delegation to that agent fails or the plugin is reloaded; one that failed is repeated each time.
 

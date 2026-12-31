@@ -1,6 +1,6 @@
 # terminals
 
-Six tools for persistent interactive PTYs: `terminal_open`, `terminal_send`, `terminal_read`, `terminal_signal`, `terminal_list`, and `terminal_close`. Use one-shot shell tools (`bash` / `powershell`) for one-shot commands. Keep the returned `session_id` and close terminals when finished, including before changing permission mode.
+Six tools for persistent interactive PTYs: `terminal_open`, `terminal_send`, `terminal_read`, `terminal_signal`, `terminal_list`, and `terminal_close`. On Mare versions that expose `mare.target`, all six declare `target = "local"` and are hidden in sessions bound to a remote execution environment. Use one-shot shell tools (`bash` / `powershell`) for one-shot commands. Keep the returned `session_id` and close terminals when finished, including before changing permission mode.
 
 ## Behavior
 
