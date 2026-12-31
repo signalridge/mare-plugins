@@ -2,6 +2,37 @@
 
 All notable changes to mare-plugins will be documented in this file.
 
+## [1.2.0](https://github.com/signalridge/mare-plugins/compare/v1.1.4...v1.2.0) (2026-12-30)
+
+
+### Features
+
+* **external-agents:** background runs and continuation of earlier sessions ([#235](https://github.com/signalridge/mare-plugins/issues/235)) ([27ace38](https://github.com/signalridge/mare-plugins/commit/27ace3875522e400998ec90a2308cc33b07586e9))
+* **external-agents:** bridge Codex approvals and questions into mare ([#223](https://github.com/signalridge/mare-plugins/issues/223)) ([a84822b](https://github.com/signalridge/mare-plugins/commit/a84822b283610ad690cb2ce5a8f2654b66f9d129))
+* **external-agents:** delegate a task to the local Codex CLI ([#219](https://github.com/signalridge/mare-plugins/issues/219)) ([437acd7](https://github.com/signalridge/mare-plugins/commit/437acd73b5dbd5ea070454d25f47e7b04118532f))
+* **external-agents:** delegate tasks to Claude Code ([#229](https://github.com/signalridge/mare-plugins/issues/229)) ([e1c8f07](https://github.com/signalridge/mare-plugins/commit/e1c8f070db7a4424e3569a684802dc2510146152))
+* **external-agents:** delegate to ACP agents and Gemini CLI ([#233](https://github.com/signalridge/mare-plugins/issues/233)) ([ea6c4dc](https://github.com/signalridge/mare-plugins/commit/ea6c4dcfe3d2daad7935cf52a05303a11ce864af))
+* **external-agents:** show what Codex is doing and which agents are ready ([#221](https://github.com/signalridge/mare-plugins/issues/221)) ([3c656a7](https://github.com/signalridge/mare-plugins/commit/3c656a7b59659f89b321f2bf99679e80bf2864bf))
+* **memory:** add agent-managed memory plugin ([#203](https://github.com/signalridge/mare-plugins/issues/203)) ([b17e1b0](https://github.com/signalridge/mare-plugins/commit/b17e1b0981d5366224a9003cd88420b08b2071fb))
+* **otel:** add opt-in OTLP/HTTP JSON export of turns, tool calls and usage ([#204](https://github.com/signalridge/mare-plugins/issues/204)) ([838d291](https://github.com/signalridge/mare-plugins/commit/838d2915e954b7ffb082b3544593abba88b5c571))
+* **provider-vertex:** add Google Vertex AI provider for Claude and Gemini ([#205](https://github.com/signalridge/mare-plugins/issues/205)) ([3ff97a7](https://github.com/signalridge/mare-plugins/commit/3ff97a7e943c0f520085c617e974c5fd0163dedd))
+* **schedule:** keep /loop tasks when their session is resumed ([#217](https://github.com/signalridge/mare-plugins/issues/217)) ([4835fe0](https://github.com/signalridge/mare-plugins/commit/4835fe04b6b9fd09c7e0603219a10bc6c3dc677b))
+* **usage-stats:** add /stats for cross-session usage and cost ([#201](https://github.com/signalridge/mare-plugins/issues/201)) ([94d5588](https://github.com/signalridge/mare-plugins/commit/94d5588711afa663d745a2defb23921f5f936277))
+* **workflow:** add /workflow resume, pause and a run list ([#225](https://github.com/signalridge/mare-plugins/issues/225)) ([1a894c2](https://github.com/signalridge/mare-plugins/commit/1a894c26551212f33aaf61391d5cf82a2a92d2bc))
+* **workflow:** resume earlier runs and keep their results ([#215](https://github.com/signalridge/mare-plugins/issues/215)) ([e13187b](https://github.com/signalridge/mare-plugins/commit/e13187bb869b03eebabf19b84838cc2ca9e9b285))
+* **workflow:** save, list and run workflows by name ([#227](https://github.com/signalridge/mare-plugins/issues/227)) ([d8d2c83](https://github.com/signalridge/mare-plugins/commit/d8d2c83fa0f8a9a526595b14b8a03df97cf8bdcf))
+
+
+### Bug Fixes
+
+* goal, workflow, team, schedule and hooks defects; drop stale plugins.toml ([#211](https://github.com/signalridge/mare-plugins/issues/211)) ([0335eff](https://github.com/signalridge/mare-plugins/commit/0335effa536c4a9be93f2b6f214b71ea1ee8bd54))
+* **goal,todo,plan-mode:** keep live state out of the system prompt and stop unattended goal resumes ([#213](https://github.com/signalridge/mare-plugins/issues/213)) ([a9e41ea](https://github.com/signalridge/mare-plugins/commit/a9e41ea45f5d91c2b802925b498169f0a93d7ee6))
+
+
+### Dependencies
+
+* **actions:** bump the actions group with 2 updates ([#198](https://github.com/signalridge/mare-plugins/issues/198)) ([f3e6d98](https://github.com/signalridge/mare-plugins/commit/f3e6d98b0d22213c26efd1658f91834088e5159c))
+
 ## [1.1.4](https://github.com/signalridge/mare-plugins/compare/v1.1.3...v1.1.4) (2026-12-20)
 
 
